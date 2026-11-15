@@ -319,6 +319,14 @@ also carried `0f5ddf1` (the heating page painted from a saved copy), which had n
 `assets/*.js` checked for the production URL and for no `localhost:7159` / `7071`, then `swa deploy` with the token from
 `az staticwebapp secrets list --name HomeAssistant-Prod-WebApp`.
 
+The 2026-11-15 07:21 GMT NetDaemon-only deploy (`4fe1c7a`, version `20261115072031`: a valve is sent open unless clearly
+open; HOME-ASSISTANT.md gotcha 39) was the same order as one script, run from the main checkout with a clean tree: publish to
+a scratch folder, `addon.cjs ... stop`, a recursive copy without `appsettings.*.json` (34 files), both hashes checked, `addon.cjs
+... start`, then the OTA zip with the key from `az functionapp keys list -g HomeAssistant-Production-RG -n
+homeassistant-prod-functions` (never printed). `app-release/running` reported the new version 8 s after the start, and the
+add-on log showed 11 apps running, no errors, and the app carrying on from the relay (on). The Functions app and the
+frontend were not redeployed: nothing they use changed.
+
 ### The Samba share, and restarting add-ons
 
 - Use the IP, `\\192.168.1.188\config`. `\\homeassistant.local` did not resolve for SMB from this

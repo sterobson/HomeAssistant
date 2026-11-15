@@ -407,7 +407,8 @@ More heating notes:
     boiler-thermostat mode only the valves are exercised. [HeatingControlService.ValveExercise.cs](Backend/App/Services/Climate/HeatingControlService.ValveExercise.cs)
   - **A valve is opened by setting it 5 °C above its own reading and shut by setting it 5 °C below
     (`ValveCommandOffset`), and it counts as open only at 1.5 °C or more above (`ValveOpenMargin`), as shut below its
-    reading, and in between is sent whichever it should be** (2026-11-15). Until then "open" meant setpoint ≥ reading,
+    reading, and in between is sent whichever it should be** (2026-11-15; live since 07:21 GMT that day, NetDaemon
+    `20261115072031`, commit `4fe1c7a`). Until then "open" meant setpoint ≥ reading,
     so a valve shut in a warm room read as open once the room had cooled 5 °C, and was never sent open: den radiator 1
     sat idle for 5 hours with the den calling (HOME-ASSISTANT.md gotcha 39). A TRV less than 1 °C under its setpoint
     often does not heat. The valve health monitor still treats "not shut" as open (`IsValveOpenAfterPass`), as it was
