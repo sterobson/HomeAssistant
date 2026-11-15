@@ -362,7 +362,8 @@ More heating notes:
     boiler is on.
   - **Calling for heat.** A valve room starts calling once it is `HysteresisOffset` (0.2 °C) below its
     target, the point at which its valve would open, and stops once it is 0.2 °C **above** it, the point at which
-    its valve shuts (`_roomsCallingForHeat`; owner, 2026-11-14, not deployed when written; it used to stop at the
+    its valve shuts (`_roomsCallingForHeat`; owner, 2026-11-14; live since 14:57 GMT that day, NetDaemon `20261114145647`, commit
+    `f02a6ca`; it used to stop at the
     target). A room between its target and that point still calls, to finish a run that is on, but cannot start one
     (`current < valveTarget`). Why: Bedroom 3, "in use" overnight through Ellie's phone, ran the boiler 5-7 times a
     night in 17-minute runs, each switching on at 17.7 and off at 18.1 (HOME-ASSISTANT.md gotcha 37). Expect roughly a
@@ -404,6 +405,13 @@ More heating notes:
     setpoint, and at 5 minutes the boiler goes off unless the rooms would have turned it on themselves
     (`_boilerOnForExercise` in `DecideBoiler`). Normal evaluations are skipped while it runs. In
     boiler-thermostat mode only the valves are exercised. [HeatingControlService.ValveExercise.cs](Backend/App/Services/Climate/HeatingControlService.ValveExercise.cs)
+  - **A valve is opened by setting it 5 °C above its own reading and shut by setting it 5 °C below
+    (`ValveCommandOffset`), and it counts as open only at 1.5 °C or more above (`ValveOpenMargin`), as shut below its
+    reading, and in between is sent whichever it should be** (2026-11-15). Until then "open" meant setpoint ≥ reading,
+    so a valve shut in a warm room read as open once the room had cooled 5 °C, and was never sent open: den radiator 1
+    sat idle for 5 hours with the den calling (HOME-ASSISTANT.md gotcha 39). A TRV less than 1 °C under its setpoint
+    often does not heat. The valve health monitor still treats "not shut" as open (`IsValveOpenAfterPass`), as it was
+    tuned on. Tests: `AValve*` in `HeatingBoilerControlTests`.
   - **One command per device per pass.** HA reports a device's new state only a moment after the command, so
     anything that reads a device again in the same pass sees the old state and sends the command again (seen
     2026-10-19 on the kitchen plug, when a separate rules pass followed the room's switch). Each device is now
@@ -576,7 +584,7 @@ cookie. Two consequences:
   `SendCommandAndReturnResponseRawAsync`, which waits up to 20 s and throws on an error *or no answer*.
   `ServiceCallAgainstRealClientTests` drives NetDaemon's real websocket client against a stand-in HA to pin that;
   never test this layer only against a fake that throws.
-- **Zigbee commands go 3 seconds apart (owner, 2026-11-13; not deployed when written).** The Zigbee network can be overloaded
+- **Zigbee commands go 3 seconds apart (owner, 2026-11-13; live since 21:13 GMT that day, NetDaemon `20261113211130`, commit `9d6dc76`).** The Zigbee network can be overloaded
   by too many commands at once, and there are many radiator valves, so `ServiceCallRetrier` holds every `climate` and `switch`
   command to an entity behind [CommandPacer](Backend/App/Services/CommandPacer.cs): at least `CommandPacer.Spacing` (3 s) after
   the one before, the first after a quiet spell at once. Confirmed commands (the **boiler relay**, a switch from the 3D view) go

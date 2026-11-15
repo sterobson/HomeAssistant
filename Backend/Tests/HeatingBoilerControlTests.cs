@@ -467,6 +467,62 @@ public sealed class HeatingBoilerControlTests
         context.Bedroom2Thermostat.TargetTemperature.GetValueOrDefault().ShouldBeGreaterThan(context.Bedroom2Thermostat.CurrentTemperature.GetValueOrDefault());
     }
 
+    // Den radiator 1, 2026-11-15: shut at 18 °C (its 23.3 °C reading - 5) the evening before, it had cooled to a reading
+    // of 17.3 °C by the time the den called for heat. "Setpoint at or above the reading" counted it open, so it was
+    // never sent open, and the TRV, 0.7 °C under its setpoint, sat idle for 5 hours (HOME-ASSISTANT.md gotcha 39).
+
+    [TestMethod]
+    public async Task AValveWhoseShutSetpointTheRoomHasCooledPast_IsStillSentOpen()
+    {
+        BoilerTestContext context = BoilerTestContext.CreateWithTargets(BoilerControlPath.Relay, livingRoomTarget: 20, bedroom2Target: 20);
+        context.LivingRoomThermostat.CurrentTemperature = 17.3;
+        context.LivingRoomThermostat.SetTargetTemperature(18);
+
+        await context.Service.EvaluateAllSchedules("the room calls for heat");
+
+        context.LivingRoomThermostat.TargetTemperature.ShouldBe(17.3 + HeatingControlService.ValveCommandOffset,
+            "a setpoint barely above the reading does not make a TRV heat, so the valve is sent open");
+    }
+
+    [TestMethod]
+    public async Task AValveClearlyOpen_IsNotSentOpenAgain()
+    {
+        BoilerTestContext context = BoilerTestContext.CreateWithTargets(BoilerControlPath.Relay, livingRoomTarget: 20, bedroom2Target: 20);
+        context.LivingRoomThermostat.CurrentTemperature = 17;
+        context.LivingRoomThermostat.SetTargetTemperature(17 + HeatingControlService.ValveOpenMargin);
+        context.LivingRoomThermostat.SetCount = 0;
+
+        await context.Service.EvaluateAllSchedules("the room calls for heat");
+
+        context.LivingRoomThermostat.SetCount.ShouldBe(0, "a setpoint the margin above the reading is open already, and each command costs TRV battery");
+    }
+
+    [TestMethod]
+    public async Task AValveWhoseSetpointEqualsItsReading_IsSentShut()
+    {
+        // Warm rooms, with bedroom 2 calling so that the boiler is on and valves move.
+        BoilerTestContext context = BoilerTestContext.CreateWithTargets(BoilerControlPath.Relay, livingRoomTarget: 10, bedroom2Target: 20);
+        context.LivingRoomThermostat.CurrentTemperature = 16;
+        context.LivingRoomThermostat.SetTargetTemperature(16);
+
+        await context.Service.EvaluateAllSchedules("bedroom 2 calls for heat");
+
+        context.LivingRoomThermostat.TargetTemperature.ShouldBe(16 - HeatingControlService.ValveCommandOffset,
+            "a TRV at its setpoint sometimes heats, so a valve meant to be shut is sent shut");
+    }
+
+    [TestMethod]
+    public async Task AValveWithNoReadingOfItsOwn_IsSentNothing()
+    {
+        BoilerTestContext context = BoilerTestContext.CreateWithTargets(BoilerControlPath.Relay, livingRoomTarget: 20, bedroom2Target: 20);
+        context.LivingRoomThermostat.CurrentTemperature = null;
+        context.LivingRoomThermostat.SetCount = 0;
+
+        await context.Service.EvaluateAllSchedules("the room calls for heat");
+
+        context.LivingRoomThermostat.SetCount.ShouldBe(0, "with no reading there is nothing to set it relative to (it used to be sent 5 °C)");
+    }
+
     // A room someone is in starts the boiler whatever the total deficit, like a boost (owner, 2026-10-19: the den's
     // TV was on and its 21 °C "in use" track active, but 1 °C short on its own never started the boiler).
 

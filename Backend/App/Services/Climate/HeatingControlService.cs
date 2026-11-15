@@ -28,6 +28,15 @@ internal partial class HeatingControlService
     private readonly IDeviceSettingsPersistenceService _deviceSettings;
     private const int _recheckEveryXMinutes = 5;
     internal const double HysteresisOffset = 0.2;
+    // A valve is opened by setting it ValveCommandOffset above its own reading and shut by setting it that far below.
+    internal const double ValveCommandOffset = 5;
+    // A valve counts as open only while its setpoint is at least this far above its own reading. Ten days of recorder
+    // history (to 2026-11-15) had every TRV heating whenever its setpoint was 1 °C or more above its reading, 62% of the
+    // time at 0.5-1 °C and 8% at 0-0.5 °C; below its reading it never heated. Without the margin, a valve shut at
+    // reading - 5 in a warm room read as open once the room had cooled 5 °C, so it was never sent open again: den
+    // radiator 1 sat idle at 18 °C against its 17.3 °C reading for 5 hours while the den called for heat
+    // (HOME-ASSISTANT.md gotcha 39).
+    internal const double ValveOpenMargin = 1.5;
     // The boiler is switched on once the rooms with a radiator valve are, between them, this many
     // degrees Celsius short of their targets, and off again only when none is short at all.
     internal const double BoilerDeficitThresholdCelsius = 3;
@@ -882,7 +891,10 @@ internal partial class HeatingControlService
                 _warmUpRates?.Observe(entityId, desiredOn, currentTemperature, deviceTarget.Temperature, _timeProvider.GetUtcNow(), WarmUpRates.HeaterMinimumMinutes);
             }
 
-            if (desiredOn != isOn && await toggle(desiredOn))
+            // A valve's toggle sends a command only when the valve is not clearly where it should be, which includes a
+            // valve neither clearly open nor clearly shut, so it is asked either way. A plug is asked only when it reads
+            // otherwise, so one that is unavailable is not sent "off" on every pass.
+            if ((device is ICustomClimateControlEntity || desiredOn != isOn) && await toggle(desiredOn))
             {
                 if (device is ICustomClimateControlEntity)
                 {
@@ -977,7 +989,7 @@ internal partial class HeatingControlService
     private static string? DescribeDetectorChoice(RoomOccupancyDto? occupancy) =>
         occupancy == null ? null : $"{occupancy.IsDefault}:{string.Join(',', occupancy.DetectorIds)}";
 
-    /// <summary>Whether a device is heating: a plug switched on, or a valve whose setpoint is at or above its own reading.</summary>
+    /// <summary>Whether a device is heating: a plug switched on, or a valve that is clearly open (<see cref="IsValveOpen"/>).</summary>
     private static bool IsDeviceOn(object device) => device switch
     {
         ICustomSwitchEntity plug => plug.IsOn(),
@@ -1167,14 +1179,21 @@ internal partial class HeatingControlService
         {
             return async (value) =>
             {
-                if (value && climateControl.TargetTemperature < climateControl.CurrentTemperature)
+                // With no reading of its own there is nothing to set the valve relative to.
+                if (climateControl.CurrentTemperature is not double reading)
                 {
-                    climateControl.SetTargetTemperature(climateControl.CurrentTemperature.GetValueOrDefault() + 5);
+                    return false;
+                }
+
+                // A valve neither clearly open nor clearly shut is sent whichever it should be.
+                if (value && !IsValveOpen(climateControl))
+                {
+                    climateControl.SetTargetTemperature(reading + ValveCommandOffset);
                     return true;
                 }
-                else if (!value && climateControl.TargetTemperature >= climateControl.CurrentTemperature)
+                else if (!value && !IsValveShut(climateControl))
                 {
-                    climateControl.SetTargetTemperature(climateControl.CurrentTemperature.GetValueOrDefault() - 5);
+                    climateControl.SetTargetTemperature(reading - ValveCommandOffset);
                     return true;
                 }
 
@@ -1301,7 +1320,8 @@ internal partial class HeatingControlService
 
             _devicesWantingHeat[entityId] = false;
             SetHeldOffByRules(entityId, false);
-            if (IsDeviceOn(device) && !IsWaitingForBoiler(device) && await toggle(false))
+            bool mayBeHeating = device is ICustomClimateControlEntity valveToShut ? !IsValveShut(valveToShut) : IsDeviceOn(device);
+            if (mayBeHeating && !IsWaitingForBoiler(device) && await toggle(false))
             {
                 if (device is ICustomClimateControlEntity)
                 {
@@ -1920,12 +1940,18 @@ internal partial class HeatingControlService
             })];
     }
 
-    /// <summary>A valve is open when its setpoint is at or above its own reading, which is how the app sets it.</summary>
-    private static bool IsValveOpen(ICustomClimateControlEntity valve) => valve.TargetTemperature >= valve.CurrentTemperature;
+    /// <summary>A valve is open when its setpoint is at least <see cref="ValveOpenMargin"/> above its own reading, where a TRV reliably heats.</summary>
+    private static bool IsValveOpen(ICustomClimateControlEntity valve) => valve.TargetTemperature >= valve.CurrentTemperature + ValveOpenMargin;
 
-    /// <summary>Whether a valve is open once this pass's commands have landed: what it was sent, else what it reads.</summary>
+    /// <summary>A valve is shut when its setpoint is below its own reading, where a TRV never heats. Between the two it is neither.</summary>
+    private static bool IsValveShut(ICustomClimateControlEntity valve) => valve.TargetTemperature < valve.CurrentTemperature;
+
+    /// <summary>
+    /// Whether the valve health monitor should treat a valve as open once this pass's commands have landed: what it was
+    /// sent, else not shut (its setpoint at or above its own reading), as the monitor was tuned on.
+    /// </summary>
     private bool IsValveOpenAfterPass(ICustomClimateControlEntity valve) =>
-        _valvesCommandedThisPass.TryGetValue(valve.EntityId, out bool sentOpen) ? sentOpen : IsValveOpen(valve);
+        _valvesCommandedThisPass.TryGetValue(valve.EntityId, out bool sentOpen) ? sentOpen : !IsValveShut(valve);
 
     /// <summary>
     /// Whether a towel rail is known to be hot: the app runs the boiler and has it on. On the boiler thermostat
