@@ -27,7 +27,10 @@ run(async () => {
     // Not an admin token: user ids are shown as they are.
   }
 
-  const entries = await rest('GET', `/logbook/${encodeURIComponent(start)}?entity=${encodeURIComponent(entityId)}`);
+  // end_time is always passed: without it the logbook, like the history endpoint (HOME-ASSISTANT.md gotcha 1),
+  // silently returns only one day from the start, so --hours 130 showed only the first day (found 2026-11-23).
+  const end = new Date().toISOString();
+  const entries = await rest('GET', `/logbook/${encodeURIComponent(start)}?entity=${encodeURIComponent(entityId)}&end_time=${encodeURIComponent(end)}`);
   if (!entries.length) {
     console.log(`no logbook entries for ${entityId} in the last ${hours} h`);
     return;

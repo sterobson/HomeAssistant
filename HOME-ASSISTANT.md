@@ -59,7 +59,7 @@ row before you finish — that is how this list earns its keep.
 
 | # | Symptom | Cause | Do instead |
 |---|---|---|---|
-| 1 | History returns 0 rows, or *fewer* rows for a wider window | `/api/history/period/{start}` defaults to **start + 1 day**. A 45-day start fetches day 45 only | Always pass `end_time=<now ISO>` |
+| 1 | History returns 0 rows, or *fewer* rows for a wider window | `/api/history/period/{start}` defaults to **start + 1 day**. A 45-day start fetches day 45 only. **`/api/logbook/{start}` does the same**: `who-changed.cjs --hours 130` listed only the first day's changes until it passed `end_time` (found 2026-11-23) | Always pass `end_time=<now ISO>`, to the logbook too |
 | 2 | History empty beyond ~10 days | Recorder retention is **~10 days**; older rows are purged | Probe the edge with a chatty entity before concluding "never reported" |
 | 3 | `last_changed` says the device broke today when it broke days ago | `last_changed` / `last_reported` / `last_updated` are **rewritten on HA restart and on config-entry reload** | Get the real date from recorder history, never the state object |
 | 4 | Hundreds of entities share one `last_updated` minute | HA restarted | Bucket `last_updated[:16]` and count. A 500-entity spike is a restart, not an incident |
@@ -212,7 +212,7 @@ that is a gap to close, not a dead end.
 |---|---|---|---|---|
 | Tuya **TS0001** fingerbot (`_TZ3210_j4pdtz9v`) | **CR2** ✔︎ | **None — toolless** ✔︎ | 1 | Boiler-Fingerbot |
 | SONOFF **SNZB-02D** temp/humidity | **CR2450** ✔︎ | **Small Phillips** ✔︎ | 8 | Every room thermometer — bedrooms 1/2/3, dining, living, kitchen, games room desk, den (added 2026-10-19) |
-| eWeLink **SNZB-01P** button | **CR2477** † | unrecorded | 4 | Dining Room Desk, Games Room Desk, Dining Bookshelf, Christmas Tree |
+| eWeLink **SNZB-01P** button | **CR2477** ✔︎ (owner, 2026-11-19, in the Dining Room Desk button) | unrecorded | 4 | Dining Room Desk, Games Room Desk, Dining Bookshelf, Christmas Tree |
 | SONOFF **SNZB-01M** 4-button remote | **CR2477** (owner, 2026-11-06) | unrecorded | 1 | Den - Multibutton (paired 2026-11-06, IEEE `a4:c1:38:10:a1:af:ff:ff`, updated that evening from firmware `0x00001005` to `0x00001100` / 1.1.0; gotcha 33 for its events, gotcha 34 for the update) |
 | eWeLink **SNZB-02P** temp/humidity | **CR2477** † | unrecorded | 1 | Bathroom — **not** an SNZB-02D, do not fit a CR2450 |
 | SONOFF **TRVZB** radiator valve | **3 × AA** (LR6 alkaline) † | unrecorded | 7 | Bedrooms 1/2/3, dining, living, den (radiators 1 and 2, added 2026-10-18, fresh batteries) |
@@ -795,6 +795,15 @@ tall lamp went off and on four times each, every change attributed to these auto
 At the time the sideboard lamp read 4 W. The den's two WiZ bulbs (tall lamp, games room desk lamp) each have a
 `sensor.*_power` that reads `unknown` even while they are on, so they report no power. The den motion lights plug
 read 0 W for three days, either the lights idling under 1 W (gotcha 28) or never lighting.
+**Checked 2026-11-23 after two reports from the owner** (the tall lamp did not come on with the sideboard lamp "a
+couple of days ago", and did not go off with it on the evening of the 22nd): over the 10 days of recorder history
+(13–23 November) the plug reported 21 rises from 0 W and 22 falls to 0 W, and the tall lamp followed every one, by
+the recorder, the logbook's causes and the automation traces (no step errors). The WiZ core log has no error for the
+tall lamp's bulb (`1812E0`, 192.168.1.223) since 31 October, and the bulb's own `getPilot` answer agreed with HA. The
+only two rises not followed were the tall lamp already on and then switched off by a single click of the multi
+button's button 1, 1 s and 9 s after the sideboard lamp came on (22:06:23 UTC on the 20th, 17:41:11 UTC on the
+22nd). The likely cause of both reports is unconfirmed: the sideboard lamp at its lowest setting reads 0 W, so
+switching it on or off there leaves no trace and moves nothing (gotcha 28). Waiting on the owner for the setting used.
 
 **The motion lights follow the TV**, through two HA automations (not `Backend/App`), created
 2026-10-19 from [tools/ha/automations/](tools/ha/automations/):
@@ -998,6 +1007,29 @@ frozen sensor value, not a real rate; the genuine peak rate was 25.1214p.
 (An earlier note here guessed the stored rates went VAT-exclusive on 1 Oct. That was wrong: Octopus's
 REST `value_inc_vat` for the old tariff is exactly 25.1214 / 3.327, so those were inc-VAT; the 5% step
 is simply two different tariffs.)
+
+**Car charging: Octopus plans a fixed amount, not "to the target"** (read from the recorder, 2026-11-24, after
+the owner reported the car "did not charge to 100%" overnight on Sunday 22 Nov). The Hypervolt Home 3 Pro is
+in activation mode `Octopus`, so Octopus Intelligent decides when it charges. It does this by switching
+`select.hypervolt_charge_mode` between `Boost` and `Super Eco` at each slot's start and end; the device reports
+these changes itself, and nothing in `Backend/App` commands the charger (`HypervoltPro3` only reads its
+current). The Octopus device is `…_000000068fe8` (`…_00000005f18d` is a dead duplicate, `unavailable`). Its
+`intelligent_charge_target` reads **70%** and its target time **05:30**; the `last_changed` of 12 Nov is only
+the reload after the 10 Nov outage (gotcha 3), and the Octopus app is where these are set. The
+`intelligent_dispatching` sensor's attributes hold the plan (`planned_dispatches`, `completed_dispatches`,
+each with `charge_in_kwh`). Read them with `significant_changes_only=0` and attributes included.
+**On 15 Nov, 22 Nov and 23 Nov the first plan after plug-in totalled the same 39.33 kWh**, whatever the car's
+level. Octopus cannot see that level: the provider is `HYPERVOLT`, `vehicle_battery_size_in_kwh` is null and
+`intelligent_state_of_charge` is unknown. The MG SAIC integration, which would show it, has been
+`unavailable` since 10 Nov.
+On 22 Nov Octopus re-planned through the night but kept that total. The charger delivered 38.7 kWh: 19:00–00:00
+GMT at 6.3 kW, then 04:30–05:30, easing to a steady 5.85 kW in the last half hour. It stopped at 05:30:04 with
+the car still drawing 5.85 kW, so the car was not full. **The plan ran out, not the car.** How full the car ends
+up depends on how empty it was.
+The tariff's 6-hour cap (`intelligent_charge_cap_hours`) is not a hard stop: on 15–16 Nov it reached 13.
+On 23 Nov the car was plugged in 15:27–19:02 GMT and drew nothing: the charger reported it unplugged at 19:02
+(no context, so the device itself), and Octopus dropped the plan at 19:14. The charger's CT current of 28–31 A
+overnight was the home battery charging (12.5 kWh by 05:30), not the car.
 
 **Buttons** — four Sonoff/eWeLink buttons bound by IEEE address, not entity ID (gotcha 12):
 living room Christmas tree, dining room desk, dining room bookshelf, games room desk.
