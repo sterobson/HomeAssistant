@@ -3,5 +3,10 @@
     "from": "2026-11-01T00:00:00Z",
     "flowCelsius": 49,
     "note": "Owner, 2026-11-27: the flow temperature 'has been 49°C' through the period analysed (16–25 Nov). When it was first set is not recorded; 1 Nov is a placeholder before any data saved here."
+  },
+  {
+    "from": "2026-11-27T07:11:00Z",
+    "flowCelsius": 55,
+    "note": "Owner, 2026-11-27 at 07:11 GMT: 'as of right now I have just set the boiler temperature to 55°C'."
   }
 ]
