@@ -76,6 +76,8 @@ tree, washing machine and so on) are not here.
 | `dining_room_desk_night_time_notifies_if_plug_is_on.json` | 21:00: phone notification and spoken warning naming each desk plug that is on and drawing 30 W or less (a desk over 30 W is in use); nothing if none. Was made in the HA editor |
 | `den_tall_lamp_default_white_on_power_on.json` | Den tall lamp goes from off or unavailable to on → set 2700 K at 75 % (not while the colour cycle runs) |
 | `den_multibutton_sideboard_lamp_restart.json` | Den multi button 2, single click: sideboard lamp plug off, 5 s, on |
+| `den_multibutton_christmas_tree.json` | Den multi button 3, single click: toggles the Christmas tree plug (the app brings the bookshelf and Lego village with it) |
+| `christmas_tree_off_with_den_tall_lamp.json` | Den tall lamp on → off: Christmas tree plug off (and so the bookshelf and Lego village) |
 
 Both motion-lights pairs also re-check on HA start, on `automation_reloaded` and when the lights plug comes back from
 `unavailable`, guarded by a condition that repeats the threshold. The tall-lamp pair deliberately does not: it fires only on a

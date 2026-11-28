@@ -1,0 +1,18 @@
+{
+  "id": "den_multibutton_christmas_tree",
+  "alias": "Den multibutton: Christmas tree",
+  "description": "A single click on button 3 of the den's SNZB-01M multi button (owner, 2026-11-28) toggles the Christmas tree plug (switch.christmas_tree, a TP-Link HS100; in the den for Christmas 2026, owner). The NetDaemon app (DiningRoomLight.cs) keeps the dining room bookshelf plug and the Lego village in step with the tree, so they follow it on and off within a few seconds, as they do for the bookshelf and Christmas tree buttons. The tree plug is seasonal and unavailable out of season, when the click does nothing. The button is the zha_event's endpoint_id and the click its command (HOME-ASSISTANT.md gotcha 33). Buttons 1 and 2 are den_multibutton_tall_lamp and den_multibutton_sideboard_lamp_restart. Source: tools/ha/automations in the HomeAssistant repo.",
+  "triggers": [
+    {
+      "trigger": "event",
+      "event_type": "zha_event",
+      "event_data": { "device_ieee": "a4:c1:38:10:a1:af:ff:ff", "endpoint_id": 3, "command": "single" }
+    }
+  ],
+  "conditions": [],
+  "actions": [
+    { "action": "switch.toggle", "target": { "entity_id": "switch.christmas_tree" } }
+  ],
+  "mode": "single",
+  "max_exceeded": "silent"
+}

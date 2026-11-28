@@ -179,7 +179,8 @@ showing them unavailable.
 **Do not reload the `zha` entry** to chase one Zigbee device — it drops every Zigbee device
 in the house, heating sensors included, and will not revive a flat battery.
 
-Cloud integrations (`octopus_energy`, `mg_saic`, `hypervolt_charger`, `solax_modbus`) go
+Cloud integrations (`octopus_energy`, `mg_saic`, `hypervolt_charger`, and `solax_modbus`, which is local Modbus TCP to
+the SolaX Wi-Fi dongle but has been seen to fail the same way) go
 `setup_error` after an internet outage and **do not self-heal**. Octopus feeds
 `ElectricityRatePushService` and battery pricing, so stale rates are a real consequence.
 
@@ -744,7 +745,7 @@ whenever either plug was on, and its phone text always said the dining room desk
 list were rendered on HA with made-up states; it had not yet run at 21:00 in its new form. There is no morning
 version.
 
-**The den multi button** (SNZB-01M, `Den - Multibutton`, paired 2026-11-06) drives two automations from
+**The den multi button** (SNZB-01M, `Den - Multibutton`, paired 2026-11-06) drives automations from
 [tools/ha/automations/](tools/ha/automations/), triggered by its `zha_event`s (gotcha 33). **Button 1**
 (`automation.den_multibutton_tall_lamp`): single click switches `light.den_tall_lamp` off if it is on, and on in the default white (2700 K at 75 %) if it is not, since a plain toggle (the first version) brought it back in whatever colour it was last left in, seen 2026-11-06 17:19 when it came back blue after the colour cycle; double click steps its
 brightness 25, 50, 75, 100 % and back to 25; triple click steps its colour through warm white (2700 K), then hues 0, 30,
@@ -759,6 +760,17 @@ sideboard lamp comes back **off** after a power cut, so `den_tall_lamp_on_with_s
 within 10 s of the plug being switched on (changed 2026-11-06; the condition was rendered on HA with made-up values,
 not yet seen on the real plug). Whether that 5 W was a start-up spike or a stale value is not known. The same
 class of click on the C# side is `SonoffMultiButton` (double, triple, hold; one instance per button), not yet used.
+**Button 3** (`automation.den_multibutton_christmas_tree`, owner, 2026-11-28): single click toggles `switch.christmas_tree`.
+The NetDaemon app (`DiningRoomLight.cs`) keeps the dining bookshelf plug and the Lego village in step with the tree, so
+they follow it, as with the two SNZB-01P Christmas buttons. Button 4 is unused.
+**The Christmas tree is in the den for Christmas 2026** (owner, 2026-11-28), next to the tall lamp. Its plug (TP-Link HS100)
+was moved to HA's Games Room area (the den) that day, and the 3D view's `DEVICE_SPOTS` puts it in the den too (the old
+living room spot is in a comment there). Move both back if it returns to the living room. The SNZB-01P button is still
+named "Living Room - Christmas Tree - Button".
+**It goes off with the tall lamp** (`automation.christmas_tree_off_with_den_tall_lamp`, owner, 2026-11-28): when
+`light.den_tall_lamp` goes from on to off, `switch.christmas_tree` is switched off, and the app takes the bookshelf and
+Lego village off with it. Only on to off counts, not the lamp going unavailable. The tall lamp also goes off with the
+sideboard lamp and on a button 2 restart, so those switch the tree off too. Nothing turns the tree on with the lamp.
 **The tall lamp comes on white whatever its last colour** (owner, 2026-11-06,
 `automation.den_tall_lamp_default_white_on_power_on`): whenever `light.den_tall_lamp` goes from off or unavailable to on,
 by any route, it is set to 2700 K at 75 %. It is skipped while the colour cycle runs and when the lamp already is that
@@ -1008,6 +1020,19 @@ frozen sensor value, not a real rate; the genuine peak rate was 25.1214p.
 REST `value_inc_vat` for the old tariff is exactly 25.1214 / 3.327, so those were inc-VAT; the 5% step
 is simply two different tariffs.)
 
+**SolaX inverter: X1-IES-8.0kW, Gen5, firmware "DSP 6 ARM 14.6"** (serial in HA's device registry, left out of this public repo; read from HA's device
+registry, 2026-11-27). HA reaches it through `solax_modbus` (wills106, HACS; 2026.01.2 installed, 2026.11.04 available
+that day) over **Modbus TCP to `192.168.1.194:502`**, polled every 15 s. The router lists that address as a Wi-Fi
+"espressif" device (MAC `D0:CF:13:48:DA:C4`), so it is the SolaX Wi-Fi dongle itself, not a separate RS485 adapter.
+The dongle also carries the inverter's SolaXCloud link, so **one dongle serves both HA and the cloud**. Its model and
+serial (which Axle needs to start SS, SN, SM, XW or XS) are not visible from HA; they are on the dongle's label and in
+the SolaXCloud app. On 2026-11-27 the SolaXCloud app told the owner the inverter needs a firmware upgrade before it can
+join Axle's VPP. SolaX's remote upgrade guide (V1.1, June 2026) says only installer or agent accounts can run upgrades.
+An end user must ask their installer, or ask SolaX to do it remotely. That needs the device online in SolaXCloud, and
+may need the "SolaX Cloud Remote Upgrade Declaration", requested from info@solaxpower.com. A USB upgrade with files
+from SolaX support is the other route. Upgrades restart the inverter, and SolaX's UK export-limiting article lists
+export settings to re-check after a firmware update. See [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
+
 **Car charging: Octopus plans a fixed amount, not "to the target"** (read from the recorder, 2026-11-24, after
 the owner reported the car "did not charge to 100%" overnight on Sunday 22 Nov). The Hypervolt Home 3 Pro is
 in activation mode `Octopus`, so Octopus Intelligent decides when it charges. It does this by switching
@@ -1032,7 +1057,8 @@ On 23 Nov the car was plugged in 15:27–19:02 GMT and drew nothing: the charger
 overnight was the home battery charging (12.5 kWh by 05:30), not the car.
 
 **Buttons** — four Sonoff/eWeLink buttons bound by IEEE address, not entity ID (gotcha 12):
-living room Christmas tree, dining room desk, dining room bookshelf, games room desk.
+living room Christmas tree (named for the living room; the tree is in the den for Christmas 2026), dining room desk,
+dining room bookshelf, games room desk.
 Driven through `zha_event` with `toggle` / `on` / `off` commands mapped to single, double
 and long press.
 

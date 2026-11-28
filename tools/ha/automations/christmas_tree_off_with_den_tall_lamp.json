@@ -1,0 +1,15 @@
+{
+  "id": "christmas_tree_off_with_den_tall_lamp",
+  "alias": "Christmas tree off with den tall lamp",
+  "description": "When the den tall lamp (light.den_tall_lamp, WiZ, the standing lamp) goes from on to off, the Christmas tree plug (switch.christmas_tree; in the den, with the lamp, for Christmas 2026, owner) is switched off too (owner, 2026-11-28). Only on to off counts: a lamp going unavailable (power cut, Wi-Fi) or coming back from unavailable as off does not. The tall lamp also goes off when the sideboard lamp does (den_tall_lamp_off_with_sideboard_lamp) and on a button 2 restart of the sideboard lamp, so both of those switch the tree off as well. The NetDaemon app (DiningRoomLight.cs) keeps the dining bookshelf plug and the Lego village in step with the tree, so they go off with it. Nothing turns the tree back on when the lamp comes on. Source: tools/ha/automations in the HomeAssistant repo.",
+  "triggers": [
+    { "trigger": "state", "entity_id": "light.den_tall_lamp", "from": "on", "to": "off" }
+  ],
+  "conditions": [
+    { "condition": "state", "entity_id": "switch.christmas_tree", "state": "on" }
+  ],
+  "actions": [
+    { "action": "switch.turn_off", "target": { "entity_id": "switch.christmas_tree" } }
+  ],
+  "mode": "single"
+}

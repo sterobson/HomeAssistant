@@ -164,7 +164,9 @@ export const DEVICE_SPOTS = {
   // A Velop mesh node, on Ste's desk against the back wall (owner, 2026-10-22).
   "child node 1": { room: "den", x: 3.2, y: 0.8, height: 0.88, rotation: 0 },
   "child node 2": { room: "kitchen", x: 40.7, y: 16, height: 1.18, rotation: 0 },
-  "christmas tree": { room: "living", x: 43.7, y: 68, height: 0.09, rotation: 0 },
+  // In the den for Christmas 2026, next to the tall lamp (owner, 2026-11-28); in the living room before that, at
+  // { room: "living", x: 43.7, y: 68 }.
+  "christmas tree": { room: "den", x: 1.2, y: 68.4, height: 0.09, rotation: 0 },
   "clock temperature and humidity": { room: "bed1", x: 63.3, y: 60.3, height: 1.4, rotation: 0 },
   "den - climate": { room: "den", x: -3.65, y: 58.5, height: 1.4, rotation: 0 },
   "den - plug - motion lights": { room: "den", x: -3.65, y: 34.9, height: 0.09, rotation: 0 },

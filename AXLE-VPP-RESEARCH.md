@@ -1,7 +1,8 @@
 # Axle Energy VPP: research notes
 
 Researched 2026-11-26 and 27 for the owner, who asked whether to join Axle Energy's virtual power plant with the home
-battery and whether `BatteryControlService` could support it. **No decision has been made and no code has been changed.**
+battery and whether `BatteryControlService` could support it. **On 2026-11-27 the owner signed up with Axle, but joining is
+blocked on an inverter firmware upgrade (see the section near the end). No code has been changed.**
 The owner wants to stay on Intelligent Octopus Go (IOG), so the open question is whether IOG allows it. Everything
 below comes from the vendors' own pages, third-party guides and forums, as fetched on those dates. Re-check them before
 acting, since terms and prices change.
@@ -103,6 +104,50 @@ in writing whether Axle's standard events count as a Demand Response Service und
 Octopus doesn't control, and to ask Axle which market its standard events are sold into. Not hiding it from Octopus
 was the advice given. Only once a written yes exists is it worth building the stand-down and event-day charging above.
 
+## 2026-11-27: signed up, blocked on firmware
+
+The owner set up an account with Axle (axle.energy). Joining the VPP in the SolaXCloud app was refused because "the
+inverter needs a firmware upgrade". From HA: firmware "DSP 6 ARM 14.6" (serial in HA's device registry, left out of this public repo). HA polls the inverter
+over Modbus TCP through the same SolaX Wi-Fi dongle that carries the cloud link (HOME-ASSISTANT.md → SolaX inverter).
+
+- **Who can upgrade:** SolaX's remote upgrade guide (V1.1, June 2026) says only installer or agent accounts can manage
+  upgrades. An end user must ask their installer, or ask SolaX directly, with the inverter's serial and the dongle
+  online. Remote upgrade permission is granted by signing the "SolaX Cloud Remote Upgrade Declaration", requested from
+  info@solaxpower.com. The other route is a USB upgrade, with files from SolaX support. Either way the inverter
+  restarts.
+- **Before the upgrade:** update `solax_modbus` (2026.01.2 → 2026.11.04, so it knows newer firmware), and take an HA
+  backup.
+- **During the upgrade:** the battery app keeps writing to the inverter over the same dongle. Pausing it for the
+  upgrade window is a precaution. No report of Modbus polling breaking a SolaX upgrade was found.
+- **Afterwards, check:** that `solax_modbus` still reads and writes (the battery page, and a mode change read back); the
+  export limit and CT/meter settings (SolaX's own UK article lists these as things to re-check after an update); and
+  that the work modes the app uses still exist.
+- **Not found:** any report of a SolaX or dongle firmware update breaking local Modbus TCP.
+- **Still unchanged:** the IOG clause above, and the app undoing Axle's commands. Nothing in `Backend/App` stands down
+  for events yet.
+
+**Doing the export ourselves (researched 2026-11-27, after the owner asked whether the SolaX link is needed at all).**
+
+- **Home Assistant has an official Axle Energy integration**, added in HA 2026.10. This instance runs 2026.10.2. It is
+  read-only cloud polling, every 10 minutes, and per Axle's feed exposes:
+  - Participation (opted in or out);
+  - Event in progress (on/off);
+  - Event type (import or export);
+  - Event start and Event end;
+  - a calendar holding the current or next event.
+
+  The token comes from the Axle account: Account Settings → Home Assistant → Generate Token. HA's page says it is
+  available "in Events Only mode"; Axle's page says "Events Only and Self Dispatch modes". This removes the "no API"
+  problem above. The app can read the event's times a day ahead, charge to full beforehand, and stand down or export
+  during it.
+- **"Self Dispatch" exists by name** on Axle's Home Assistant page, and Axle's CTO announced a "grid services only" sign-up
+  (FoxESS forum, 21 Nov 2025) that keeps your own optimiser (HA, Predbat). **No page says it is offered for SolaX, or that it
+  avoids connecting the inverter.** Axle's grid page says it "connects to your inverter", and sign-up needs a supported
+  brand plus a smart meter and bill. Payment is £1/kWh exported in the event window, from the smart meter's readings,
+  so the money doesn't depend on who commands the export.
+- **The question for Axle:** can a SolaX X1-IES join in Self Dispatch (or grid services only) mode, with Home Assistant
+  doing the export, and does that still need the SolaXCloud link and so the firmware upgrade? Not yet asked.
+
 ## Sources
 
 - Axle: [SolaX VPP](https://vpp.axle.energy/batteries/solax), [Optimised mode](https://vpp.axle.energy/optimised),
@@ -111,6 +156,9 @@ was the advice given. Only once a written yes exists is it worth building the st
   [Smart Tariffs T&Cs](https://octopus.energy/policies/smart-tariffs-terms-and-condition/),
   [Charge Pack FAQ](https://octopus.energy/help-and-faqs/articles/charge-pack/),
   [How Charge Pack works](https://octopus.energy/blog/how-charge-pack-works/)
+- SolaX: [SolaXCloud remote upgrade guidance V1.1](https://kb.solaxpower.com/solution/detail/8af1b1c89a298dea019a5c54b2d0107f),
+  [USB firmware update](https://solax-technical.zendesk.com/hc/en-us/articles/14090376054543-Firmware-Update-Guide-for-SolaX-Inverters-Using-USB),
+  [export limiting after firmware updates (UK)](https://www.solaxpower.com/blogs/export-limiting-after-firmware-updates-uk-solar-owners.html)
 - Third party: [The Eco Supermarket SolaX + Axle guide](https://theecosupermarket.co.uk/2026/10/13/solax-axle-energy-vpp-guide/),
   [myenergy.expert review](https://myenergy.expert/guides/axle-energy-review),
   [Clearline: Axle explained](https://clearlinehomeenergy.co.uk/blog/axle-energy-explained),
