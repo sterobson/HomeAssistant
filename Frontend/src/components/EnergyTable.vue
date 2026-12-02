@@ -400,6 +400,7 @@ watch(columns, (cols) => {
   margin-left: 0.25rem;
   padding: 0;
   vertical-align: middle;
+  position: relative;
   border: 1px solid var(--text-tertiary);
   border-radius: 50%;
   background: transparent;
@@ -409,6 +410,13 @@ watch(columns, (cols) => {
   font-weight: 600;
   line-height: 1;
   cursor: help;
+}
+
+/* The glyph is small; the tap target is not (about 34 px) */
+.column-info::before {
+  content: '';
+  position: absolute;
+  inset: -8px;
 }
 
 .sort-indicator {

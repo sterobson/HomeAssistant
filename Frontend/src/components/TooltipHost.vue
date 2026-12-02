@@ -34,7 +34,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useTooltip } from '../composables/useTooltip.js'
-import { isModalOver, placeTooltip, tooltipZIndex } from '../utils/tooltipPlacement.js'
+import { isModalOver, isPointUsable, placeTooltip, shiftPlacement, tooltipZIndex } from '../utils/tooltipPlacement.js'
 import { isOutsideTap } from '../utils/tooltipController.js'
 
 const { tooltips, state: current } = useTooltip()
@@ -69,6 +69,25 @@ function zIndexAbove(element) {
   return tooltipZIndex(values)
 }
 
+// Where the thing that owns the tooltip was when it was placed, so a scroll can be followed
+let baseRect = null
+
+function ownerRect() {
+  const element = current.value.ownerEl
+  return element && element.isConnected ? element.getBoundingClientRect() : null
+}
+
+function placeNear(anchor, bounds) {
+  const box = panelRef.value.getBoundingClientRect()
+  return placeTooltip({
+    anchor,
+    size: { width: box.width, height: box.height },
+    viewport: { width: document.documentElement.clientWidth, height: window.innerHeight },
+    insets: readInsets(),
+    bounds
+  })
+}
+
 async function place() {
   await nextTick()
   const panel = panelRef.value
@@ -79,14 +98,8 @@ async function place() {
     tooltips.close()
     return
   }
-  const box = panel.getBoundingClientRect()
-  position.value = placeTooltip({
-    anchor: request.anchor,
-    size: { width: box.width, height: box.height },
-    viewport: { width: document.documentElement.clientWidth, height: window.innerHeight },
-    insets: readInsets(),
-    bounds: request.bounds
-  })
+  baseRect = ownerRect()
+  position.value = placeNear(request.anchor, request.bounds)
   if (request.pinned) {
     // Focus only works once it is visible, which is the render after it has a position
     await nextTick()
@@ -118,11 +131,23 @@ function onPointerDown(event) {
   if (isOutsideTap(event.target, panelRef.value, request.ownerEl)) tooltips.close()
 }
 
-// It is placed in the viewport, so scrolling or resizing leaves it pointing at nothing
+// It is placed in the viewport, so a scroll (of the page or of anything the chart sits in) would leave it pointing at
+// nothing: it follows the thing that owns it, and goes when that has scrolled out of view
 function onScroll(event) {
-  if (!current.value.open) return
-  if (panelRef.value && event.target instanceof Node && panelRef.value.contains(event.target)) return
-  tooltips.close()
+  const request = current.value
+  if (!request.open || !panelRef.value || !position.value) return
+  if (event.target instanceof Node && panelRef.value.contains(event.target)) return
+  const rect = ownerRect()
+  if (!rect || !baseRect) {
+    tooltips.close()
+    return
+  }
+  const moved = shiftPlacement(request.anchor, request.bounds, rect.left - baseRect.left, rect.top - baseRect.top)
+  if (!isPointUsable(moved.anchor, { width: document.documentElement.clientWidth, height: window.innerHeight }, readInsets())) {
+    tooltips.close()
+    return
+  }
+  position.value = placeNear(moved.anchor, moved.bounds)
 }
 
 function onResize() {

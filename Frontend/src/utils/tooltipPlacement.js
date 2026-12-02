@@ -132,3 +132,17 @@ export function isModalOver({ position, zIndex, rect }, tooltipZIndex, viewport)
   if (position !== 'fixed' || !Number.isFinite(zIndex) || zIndex < tooltipZIndex) return false
   return rect.width >= viewport.width * 0.9 && rect.height >= viewport.height * 0.9
 }
+
+/** The anchor and bounds of a tooltip, moved by what the thing that owns them has moved (a scroll). */
+export function shiftPlacement(anchor, bounds, dx, dy) {
+  return {
+    anchor: { ...anchor, x: anchor.x + dx, y: anchor.y + dy },
+    bounds: bounds ? { left: bounds.left + dx, right: bounds.right + dx, top: bounds.top + dy, bottom: bounds.bottom + dy } : null
+  }
+}
+
+/** Whether a point is inside the usable area: a tooltip whose point has scrolled out of view has nothing left to describe. */
+export function isPointUsable(point, viewport, insets = {}) {
+  const area = usableArea(viewport, insets)
+  return point.x >= area.left && point.x <= area.right && point.y >= area.top && point.y <= area.bottom
+}

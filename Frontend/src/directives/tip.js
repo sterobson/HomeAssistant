@@ -64,7 +64,8 @@ function setup(el, binding) {
       click: toggle,
       keydown: event => {
         if (event.key !== 'Enter' && event.key !== ' ') return
-        if (event.target !== el) return
+        // With no text (an action button that only sometimes has a reason to give) the key is the button's own
+        if (record.lines.length === 0 || event.target !== el) return
         event.preventDefault()
         toggle(event)
       }

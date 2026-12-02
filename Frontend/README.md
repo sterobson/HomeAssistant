@@ -474,7 +474,11 @@ opening one replaces whatever was showing, wherever it came from. Behaviour:
 | Show | hover (no close button, never takes the pointer) | a **tap** (not the touch-down, which may be a scroll) |
 | Pin | a click: stays, with a **×** (32 × 32 px) | every tap pins |
 | Move | click another point (hovering does not move a pinned one) | tap another point |
-| Close | ×, Escape, a tap outside it, the page scrolling or resizing, a modal opening over it | the same |
+| Close | ×, Escape, a tap outside it, the window resizing, its point scrolling out of view, a modal opening over it | the same |
+
+A scroll (of the page or of anything the chart sits in) does not close it: it follows the chart that owns it, by that
+element's movement, and goes once its point is off screen. (A tap on the "Next 7 days" overview also scrolls the page
+back up to the chart above, so its tooltip follows the overview off the top of the screen: that tap is for picking the day.)
 
 Escape is handled in the capture phase and stops there, so it closes the tooltip and not a modal under it. Pinned, it is
 `role="dialog"` and takes focus; hovering, `role="tooltip"`. Text wraps to the tooltip's width (max 20 rem): never wrap

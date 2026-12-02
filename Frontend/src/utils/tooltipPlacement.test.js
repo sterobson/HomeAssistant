@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { allowedArea, intersectRects, isModalOver, placeTooltip, tooltipZIndex, usableArea } from './tooltipPlacement.js'
+import { allowedArea, intersectRects, isModalOver, isPointUsable, placeTooltip, shiftPlacement, tooltipZIndex, usableArea } from './tooltipPlacement.js'
 
 const phone = { width: 411, height: 784 }
 const size = { width: 200, height: 100 }
@@ -146,5 +146,21 @@ describe('isModalOver', () => {
     expect(isModalOver({ ...overlay, zIndex: 1000 }, 1050, phone)).toBe(false)
     expect(isModalOver({ ...overlay, position: 'absolute' }, 900, phone)).toBe(false)
     expect(isModalOver({ ...overlay, zIndex: NaN }, 900, phone)).toBe(false)
+  })
+})
+
+describe('following a scroll', () => {
+  it('moves the anchor and the bounds by what the owner moved', () => {
+    const moved = shiftPlacement({ x: 100, y: 200, width: 12, height: 12 }, { left: 10, top: 150, right: 390, bottom: 350 }, 0, -120)
+    expect(moved.anchor).toEqual({ x: 100, y: 80, width: 12, height: 12 })
+    expect(moved.bounds).toEqual({ left: 10, top: 30, right: 390, bottom: 230 })
+    expect(shiftPlacement({ x: 1, y: 2 }, null, 5, 5).bounds).toBeNull()
+  })
+
+  it('says whether the point is still on screen, inside the insets', () => {
+    expect(isPointUsable({ x: 100, y: 100 }, phone)).toBe(true)
+    expect(isPointUsable({ x: 100, y: -10 }, phone)).toBe(false)
+    expect(isPointUsable({ x: 100, y: 770 }, phone, { bottom: 30 })).toBe(false)
+    expect(isPointUsable({ x: 500, y: 100 }, phone)).toBe(false)
   })
 })

@@ -132,8 +132,9 @@ export function externalTooltip({ chart, tooltip, replay }) {
   }
   const state = tooltips.getState()
   if (replay) {
-    // A redraw replays the last event: refresh what is showing for this chart, never open something new
-    if (state.open && state.owner === owner) present(chart, state.pinned)
+    // A redraw replays the last pointer position, which after a click is wherever the mouse has gone since: refresh a
+    // hovering tooltip, never open something new and never move a pinned one
+    if (state.open && state.owner === owner && !state.pinned) present(chart, false)
     return
   }
   if (intents.get(chart) === 'hover') present(chart, false)
@@ -164,9 +165,11 @@ export const chartTooltipPlugin = {
   },
 
   afterDestroy(chart) {
+    // Forget it first: releasing closes the tooltip, and a close would otherwise try to redraw the dead chart
+    livingCharts.delete(ownerOf(chart))
+    livingCharts.delete(stripOwnerOf(chart))
     tooltips.release(ownerOf(chart))
     tooltips.release(stripOwnerOf(chart))
-    livingCharts.delete(ownerOf(chart))
   }
 }
 
@@ -174,7 +177,7 @@ export const chartTooltipPlugin = {
 // point again shows it again
 tooltips.onClose(owner => {
   const chart = livingCharts.get(owner)
-  if (chart && chart.tooltip && chart.tooltip.getActiveElements().length > 0) {
+  if (chart && chart.canvas && chart.canvas.isConnected && chart.tooltip && chart.tooltip.getActiveElements().length > 0) {
     chart.tooltip.setActiveElements([], { x: 0, y: 0 })
     chart.update('none')
   }
