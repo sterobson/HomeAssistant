@@ -10,6 +10,13 @@ namespace HomeAssistant.Services;
 public interface IBatteryPricingApiClient
 {
     Task PostPricingAsync(string houseId, string date, List<PricingSlot> slots);
+
+    /// <summary>
+    /// Octopus's own rates for a day that has a live override laid over what <see cref="PostPricingAsync"/> stored, so the website
+    /// can repeat the published daily pattern on days past the rates it has, and not the override. Stored by the Functions app
+    /// like any other day, under the date key <c>{date}-published</c> (<see cref="PublishedKey"/>): no Functions change.
+    /// </summary>
+    Task PostPublishedPricingAsync(string houseId, string date, List<PricingSlot> slots);
 }
 
 public class BatteryPricingApiClient : IBatteryPricingApiClient
@@ -27,6 +34,12 @@ public class BatteryPricingApiClient : IBatteryPricingApiClient
         _httpClient = httpClient;
         _logger = logger;
     }
+
+    /// <summary>The date key a day's published rates are stored under; the website builds the same one (<c>publishedKey</c> in utils/assumedPricing.js).</summary>
+    public static string PublishedKey(string date) => $"{date}-published";
+
+    public Task PostPublishedPricingAsync(string houseId, string date, List<PricingSlot> slots) =>
+        PostPricingAsync(houseId, PublishedKey(date), slots);
 
     public async Task PostPricingAsync(string houseId, string date, List<PricingSlot> slots)
     {

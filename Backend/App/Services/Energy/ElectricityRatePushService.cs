@@ -127,12 +127,30 @@ internal class ElectricityRatePushService
 
         // Every override the live sensor has put on this day, so the hourly push does not undo them: the published rates
         // know nothing of a smart-charge dispatch, and without this the cheap half hours vanished from the day's prices.
-        foreach (AppliedOverride applied in _overrides.Where(o => o.Date == date.Date).OrderBy(o => o.StartMinute).ToList())
+        List<AppliedOverride> dayOverrides = _overrides.Where(o => o.Date == date.Date).OrderBy(o => o.StartMinute).ToList();
+        string dateStr = date.ToString("yyyy-MM-dd");
+        if (dayOverrides.Count > 0)
+        {
+            // A dispatch is a one-off, so the page must not repeat it on the days past the rates it has: while tomorrow's rates are
+            // not out, today is the last day it knows. It gets the published rates alongside, first, so the push below (whose
+            // event redraws the page) finds them. A copy, since applying an override changes the slots in place. It is left in
+            // place when the overrides end: it is Octopus's own rates, which are what the page wants either way.
+            try
+            {
+                await _pricingApiClient.PostPublishedPricingAsync(_configuration.HouseId, dateStr, PricingSlot.CopyOf(slots));
+            }
+            catch (Exception ex)
+            {
+                // The day's real prices still go out below; the page then repeats them, override included, as before.
+                _logger.LogWarning(ex, "Could not push the published rates for {Date}", dateStr);
+            }
+        }
+
+        foreach (AppliedOverride applied in dayOverrides)
         {
             slots = BatteryControlService.ApplyRateOverride(slots, applied.StartMinute, applied.EndMinute, applied.Pence);
         }
 
-        string dateStr = date.ToString("yyyy-MM-dd");
         await _pricingApiClient.PostPricingAsync(_configuration.HouseId, dateStr, slots);
 
         _logger.LogDebug("Pushed {Count} pricing slots for {Date}", slots.Count, dateStr);

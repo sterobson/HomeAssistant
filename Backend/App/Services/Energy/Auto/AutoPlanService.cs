@@ -21,7 +21,8 @@ public record OverridePlan(IReadOnlyList<BatteryOverride> Overrides, double Defa
 
 public record AutoPlanRequest(DateTimeOffset Now, double SocPercent, AutoAction? CurrentAction, double FloorPercent,
     IReadOnlyList<PricePoint> Prices, IReadOnlyList<VppEvent> Events, Func<DateTime, SlotRule> RuleAt, bool CarChargingNow,
-    double CapacityKwh, double ExportLimitW, double ChargeKw, double DischargeKw);
+    double CapacityKwh, double ExportLimitW, double ChargeKw, double DischargeKw,
+    IReadOnlyList<PricePoint>? PublishedPrices = null);
 
 /// <summary>
 /// The 7-day projection (owner, 2026-12-02): the planner run over every half hour from now to the end of the seventh day
@@ -574,6 +575,7 @@ internal class AutoPlanService : IAutoPlanService
         Dictionary<DateTime, double> load = LoadForecaster.Forecast(today, pastUse, hours);
         Dictionary<DateOnly, double> rawSolarByDay = solar.GroupBy(kv => DateOnly.FromDateTime(kv.Key)).ToDictionary(g => g.Key, g => g.Sum(kv => kv.Value));
         List<PricePoint> prices = [.. request.Prices.OrderBy(p => p.At)];
+        List<PricePoint>? published = request.PublishedPrices == null ? null : [.. request.PublishedPrices.OrderBy(p => p.At)];
         double cheapest = prices.Count > 0 ? prices.Min(p => p.ImportPence) : 0;
 
         List<ExpectedCarCharging.Session> sessions = ExpectedCarCharging.Expand(expectedCar, zone, request.Now, end);
@@ -598,7 +600,7 @@ internal class AutoPlanService : IAutoPlanService
             DateTime localStart = TimeZoneInfo.ConvertTime(start, zone).DateTime;
             DateTime hourKey = new(localStart.Year, localStart.Month, localStart.Day, localStart.Hour, 0, 0);
 
-            (double import, double export) = PriceAt(prices, start, zone);
+            (double import, double export) = PriceAt(prices, start, zone, published);
             bool car = (slots.Count == 0 && request.CarChargingNow) || dispatches.Any(d => d.Start < next && d.End > start);
             if (car)
             {
@@ -657,8 +659,15 @@ internal class AutoPlanService : IAutoPlanService
     /// <summary>
     /// The prices at an instant. Past the last known day, the same local time on that day (Intelligent Octopus Go repeats
     /// daily), however far past: the 7-day projection needs days a week beyond the rates Octopus has published.
+    /// <para>
+    /// <paramref name="published"/> (ordered, null when nothing is overridden) is Octopus's own rates for the same days as
+    /// <paramref name="ordered"/>, which also holds any live override (a smart-charge dispatch the sensor switched to). A day
+    /// past the last known one repeats the published pattern only: an override is a one-off, and while tomorrow's rates are not
+    /// out, today is the last day known and would otherwise hand its dispatch's half hours to every day after.
+    /// </para>
     /// </summary>
-    internal static (double Import, double Export) PriceAt(IReadOnlyList<PricePoint> ordered, DateTimeOffset at, TimeZoneInfo zone)
+    internal static (double Import, double Export) PriceAt(IReadOnlyList<PricePoint> ordered, DateTimeOffset at, TimeZoneInfo zone,
+        IReadOnlyList<PricePoint>? published = null)
     {
         if (ordered.Count == 0)
         {
@@ -678,6 +687,11 @@ internal class AutoPlanService : IAutoPlanService
             }
 
             at = new DateTimeOffset(TimeZoneInfo.ConvertTimeToUtc(shifted, zone), TimeSpan.Zero);
+
+            if (published is { Count: > 0 })
+            {
+                ordered = published;
+            }
         }
 
         PricePoint? point = null;

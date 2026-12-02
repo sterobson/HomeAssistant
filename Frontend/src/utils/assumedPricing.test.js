@@ -1,11 +1,20 @@
 import { describe, expect, it } from 'vitest'
-import { assumedPricingNote, assumedSourceDays, cheapWindows, priceBandsForDays, pricingForDay, shortDateLabel } from './assumedPricing.js'
+import { assumedPricingNote, assumedSourceDays, cheapWindows, priceBandsForDays, pricingForDay, publishedKey, shortDateLabel } from './assumedPricing.js'
 
 // Intelligent Octopus Go as the app stores a day: 7.6p to 05:30, 35.6p to 23:30, 7.6p after
 const IOG = [
   { timeMinutes: 0, importPrice: 7.6, exportPrice: 12 },
   { timeMinutes: 330, importPrice: 35.6, exportPrice: 12 },
   { timeMinutes: 1410, importPrice: 7.6, exportPrice: 12 }
+]
+
+// The same day with a smart-charge dispatch laid over it (10:30 to 11:00 at 7.6p): what the app stores for today while one is on
+const IOG_WITH_DISPATCH = [
+  IOG[0],
+  IOG[1],
+  { timeMinutes: 630, importPrice: 7.6, exportPrice: 12 },
+  { timeMinutes: 660, importPrice: 35.6, exportPrice: 12 },
+  IOG[2]
 ]
 
 // A stand-in for GET battery-pricing: only the days it is given have prices, the rest answer an empty list (as the API does)
@@ -49,6 +58,54 @@ describe('pricingForDay', () => {
   it('treats a failed request like a day with none', async () => {
     const fetchDay = async key => (key === '2026-12-06' ? null : { points: IOG })
     expect((await pricingForDay('2026-12-06', '2026-12-02', fetchDay)).assumedFrom).toBe('2026-12-03')
+  })
+})
+
+// A dispatch is a one-off, so what a later day repeats is the published rates (the app stores them next to today's own prices
+// while it has an override on today), never today's prices with the dispatch in them.
+describe('a live override is not repeated', () => {
+  it('names the published copy of a day by a suffix on its date', () => {
+    expect(publishedKey('2026-12-02')).toBe('2026-12-02-published')
+  })
+
+  it('repeats the published rates, not today with its dispatch, while tomorrow is not published', async () => {
+    const api = apiWith({ '2026-12-02': IOG_WITH_DISPATCH, [publishedKey('2026-12-02')]: IOG })
+    const result = await pricingForDay('2026-12-06', '2026-12-02', api)
+    expect(result).toEqual({ points: IOG, assumedFrom: '2026-12-02' })
+  })
+
+  it('still uses a day own prices, dispatch and all, for the day itself', async () => {
+    const api = apiWith({ '2026-12-02': IOG_WITH_DISPATCH, [publishedKey('2026-12-02')]: IOG })
+    expect(await pricingForDay('2026-12-02', '2026-12-02', api)).toEqual({ points: IOG_WITH_DISPATCH, assumedFrom: null })
+  })
+
+  it('falls back to the day when there is no published copy (an older app, or no override)', async () => {
+    const result = await pricingForDay('2026-12-06', '2026-12-02', apiWith({ '2026-12-02': IOG }))
+    expect(result).toEqual({ points: IOG, assumedFrom: '2026-12-02' })
+  })
+
+  it('draws the overview bands for later days from the published rates: no 10:30 band', () => {
+    const day = (key, startIso, endIso) => ({ key, startMs: Date.parse(startIso), endMs: Date.parse(endIso) })
+    const days = [
+      day('2026-12-02', '2026-12-02T00:00:00Z', '2026-12-03T00:00:00Z'),
+      day('2026-12-05', '2026-12-05T00:00:00Z', '2026-12-06T00:00:00Z')
+    ]
+    const range = { startMs: Date.parse('2026-12-02T00:00:00Z'), endMs: Date.parse('2026-12-06T00:00:00Z') }
+    const known = { '2026-12-02': IOG_WITH_DISPATCH }
+
+    // What the page used to draw: the dispatch repeated on the 5th
+    const before = priceBandsForDays(days, known, range)
+    expect(before.filter(b => b.dayKey === '2026-12-05')).toHaveLength(3)
+
+    const bands = priceBandsForDays(days, known, range, undefined, { '2026-12-02': IOG })
+    // today keeps its dispatch band, the 5th has only the two overnight stretches
+    expect(bands.filter(b => b.dayKey === '2026-12-02')).toHaveLength(3)
+    const fifth = bands.filter(b => b.dayKey === '2026-12-05')
+    expect(fifth.map(b => [b.startMs, b.endMs])).toEqual([
+      [Date.parse('2026-12-05T00:00:00Z'), Date.parse('2026-12-05T05:30:00Z')],
+      [Date.parse('2026-12-05T23:30:00Z'), Date.parse('2026-12-06T00:00:00Z')]
+    ])
+    expect(fifth.every(b => b.assumed && b.sourceKey === '2026-12-02')).toBe(true)
   })
 })
 

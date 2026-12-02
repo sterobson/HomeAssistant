@@ -29,6 +29,7 @@ public class RateOverridePricingTests
         public required IElectricityRatesReader Rates { get; init; }
         public required List<List<PricingSlot>> Pushed { get; init; }
         public required List<string> PushedDates { get; init; }
+        public required List<(string Date, List<PricingSlot> Slots)> PublishedPushed { get; init; }
     }
 
     private static Rig Build(bool homeAssistantKnowsTheDispatch)
@@ -74,12 +75,22 @@ public class RateOverridePricingTests
             TimeMinutes = x.TimeMinutes, ImportPrice = x.ImportPrice, ExportPrice = x.ExportPrice
         })]))).Returns(Task.CompletedTask);
 
+        List<(string Date, List<PricingSlot> Slots)> publishedPushed = [];
+        client.PostPublishedPricingAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<List<PricingSlot>>()).Returns(call =>
+        {
+            publishedPushed.Add((call.ArgAt<string>(1), [.. call.ArgAt<List<PricingSlot>>(2).Select(x => new PricingSlot
+            {
+                TimeMinutes = x.TimeMinutes, ImportPrice = x.ImportPrice, ExportPrice = x.ExportPrice
+            })]));
+            return Task.CompletedTask;
+        });
+
         ElectricityRatePushService sut = new(
             Substitute.For<IScheduler>(), rates, Substitute.For<IElectricityMeter>(), client,
             new WebSynchronisationConfiguration { HouseId = "test-house" }, null!, Substitute.For<IDeviceSettingsPersistenceService>(),
             time, NullLogger<ElectricityRatePushService>.Instance, Substitute.For<IGracefulShutdownService>());
 
-        return new Rig { Sut = sut, Time = time, Rates = rates, Pushed = pushed, PushedDates = dates };
+        return new Rig { Sut = sut, Time = time, Rates = rates, Pushed = pushed, PushedDates = dates, PublishedPushed = publishedPushed };
     }
 
     private static double ImportAt(List<PricingSlot> slots, int minute) =>
@@ -127,6 +138,36 @@ public class RateOverridePricingTests
         await rig.Sut.HandleRateChangeAsync(0.356164);
 
         rig.Pushed.ShouldBeEmpty();
+    }
+
+    [TestMethod]
+    public async Task ADayWithAnOverride_AlsoGetsItsPublishedRates_SoThePageCanRepeatThosePastTheStoredDays()
+    {
+        Rig rig = Build(homeAssistantKnowsTheDispatch: true);
+
+        await rig.Sut.HandleRateChangeAsync(0.076);
+
+        rig.PublishedPushed.Count.ShouldBe(1);
+        rig.PublishedPushed[0].Date.ShouldBe("2026-12-02");
+        ImportAt(rig.PublishedPushed[0].Slots, 10 * 60 + 45).ShouldBe(Day, "the published copy has no dispatch in it");
+        ImportAt(rig.Pushed[^1], 10 * 60 + 45).ShouldBe(Cheap, "the day's own prices still do");
+    }
+
+    [TestMethod]
+    public async Task ADayWithNoOverride_GetsNoPublishedCopy()
+    {
+        Rig rig = Build(homeAssistantKnowsTheDispatch: true);
+
+        await rig.Sut.PushPricingForDateAsync(new DateTime(2026, 12, 2));
+
+        rig.Pushed.Count.ShouldBe(1);
+        rig.PublishedPushed.ShouldBeEmpty();
+    }
+
+    [TestMethod]
+    public void ThePublishedKey_IsTheDateWithASuffix_AsTheWebsiteBuildsIt()
+    {
+        BatteryPricingApiClient.PublishedKey("2026-12-02").ShouldBe("2026-12-02-published");
     }
 
     [TestMethod]

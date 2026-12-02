@@ -683,14 +683,26 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   changes" on future days, and `ProjectionTariffPatternTests` shows it does, with or without tomorrow's rates published,
   through the slots and through the plan itself, so **the gap was the page**: the app pushes rates for today and tomorrow
   only, so the day chart and the overview showed none beyond. They now repeat the latest stored day, marked as assumed:
-  [Frontend/README.md](Frontend/README.md), "Prices on days past the ones the app stores". No backend or DTO change.
-  **Open follow-up, read from the code and not run or fixed:** `ReactToRateChangeAsync` writes a live-rate override
-  (a dispatch at 7.6p) into `_cachedPricingSlots`, which `BuildPricePoints` hands the planner, and
-  `ElectricityRatePushService` stores overrides in today's pushed day. While tomorrow's rates are not published, today is
-  the last day known, so `PriceAt` repeats that override's half hour on every later day, and so do the page's assumed
-  lines and cheap-rate bands (`cheapWindows` would count a daytime 7.6p dip as cheap). With tomorrow published the later
-  days follow tomorrow, which has no override (`ARateOverrideOnToday_IsNotRepeated…`). It lasts only until tomorrow's
-  rates arrive, which is in the afternoon), Octopus planned dispatches, and VPP export events. **The car is not forecast on its own**: only
+  [Frontend/README.md](Frontend/README.md), "Prices on days past the ones the app stores". No Functions or DTO change.
+  **A live override is never repeated on those days** (2026-12-02, found by reading the code, confirmed by a test that failed
+  with 7.6p on 3 December at 10:30, then fixed; unit-tested only, not run against a live house): `ReactToRateChangeAsync`
+  writes a dispatch's rate (7.6p) into `_cachedPricingSlots` and `ElectricityRatePushService` stores it in today's pushed
+  day, and while tomorrow's rates are not published today is the last day known, so `PriceAt` copied that override's half
+  hours onto every later day, and so did the page's assumed lines and cheap-rate bands. Now the controller keeps today's slots
+  as published beside the overridden ones (`_publishedTodaySlots`, set by `ReactToRateChangeAsync` and `ReapplyActiveOverride`,
+  cleared by `RefreshRatesAsync`), `BuildPlanningPrices` hands the planner both (`AutoPlanRequest.PublishedPrices`, null when
+  nothing is overridden), and `PriceAt` looks a future day up in the published list only; today and tomorrow themselves keep
+  the override (`RateOverrideRepeatTests`). The page cannot see that, since its prices are the stored ones, so while a day has an
+  override the push service **also stores that day's published rates under the date key `{date}-published`** (the same
+  `battery-pricing` endpoint and table: Functions needs no change, and an old Functions app stores it harmlessly), posted before
+  the day's own prices so the event that redraws the page finds it, and left in place when the override ends (it is Octopus's own
+  rates). The page prefers that copy for an assumed day and for the overview's repeated cheap bands, and falls back to the day's
+  own prices when there is none (`publishedKey`, `pricingForDay`, `priceBandsForDays`). The Functions app's
+  `battery-pricing-changed` event also fires for the `-published` key (its `date` ends in `-published`, which matches no day the
+  page shows, so only the overview's pattern reloads). `VppEventPlanner` still reads the overridden prices (`BuildPricePoints()`),
+  which is right for it: it looks only as far as the next event and holds the last price flat, it repeats no day. **Deploy
+  order for this part:** the app (it posts the extra key) and the website can go in either order, an old page just keeps
+  repeating the override; the Functions app is unchanged), Octopus planned dispatches, and VPP export events. **The car is not forecast on its own**: only
   a charge already running (first slot) and Octopus's planned dispatches are known, **plus the owner's expected car
   charging** (2026-12-02, built, not yet deployed): the device setting `carCharger.expectedCharging`, recurring windows (days
   they start on, local `start`/`end` "HH:mm" on the Europe/London wall clock, the end the next day when not later than the

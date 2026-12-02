@@ -77,6 +77,10 @@ public class PricingSlot
         return slots;
     }
 
+    /// <summary>Independent copies: <c>BatteryControlService.ApplyRateOverride</c> changes slots in place.</summary>
+    public static List<PricingSlot> CopyOf(List<PricingSlot> slots) =>
+        [.. slots.Select(s => new PricingSlot { TimeMinutes = s.TimeMinutes, ImportPrice = s.ImportPrice, ExportPrice = s.ExportPrice })];
+
     public static List<PricingSlot> ExtendWithPreviousDay(
         List<PricingSlot> today, List<PricingSlot> yesterday)
     {

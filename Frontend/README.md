@@ -555,7 +555,13 @@ price-relative zones resolve on those days from the same prices. The **"Next 7 d
 of every day** (`priceBandsForDays`: the import price in the lower half of the day's range, only when the day has a real
 difference): solid for the days the app has rates for, fainter with a dashed top edge for the repeats, with legend entries
 "Cheap rate" and "Cheap rate, assumed (repeats the last published day)". `BatteryView` fetches today's and tomorrow's rates
-for it (`loadPricePattern`). Seen only against a stub API (rates for today and tomorrow, empty beyond) at 375x812 and
+for it (`loadPricePattern`). **A live override (a smart-charge dispatch on today) is never repeated** (2026-12-02): while tomorrow's
+rates are not out, today is the day repeated and its stored prices carry the dispatch's half hours, so while a day has an override the
+app also stores its published rates under the date `{date}-published` (same `GET battery-pricing`, an empty list when there is none).
+`pricingForDay` asks for that key first for each source day and falls back to the day itself (`publishedKey`), and
+`loadPricePattern` fetches `{today}-published` for the overview's repeated cheap bands (`priceBandsForDays`' last argument). The day
+itself, today or tomorrow, still shows its own prices with the dispatch. Unit-tested only (`assumedPricing.test.js`); not seen in the
+browser. Seen only against a stub API (rates for today and tomorrow, empty beyond) at 375x812 and
 desktop width. `GET vpp-events` is now always asked for 31 days back
 to 9 ahead (`vppEventsPageRange`; the API's default stops 2 days ahead), so a future day's bands show.
 **Battery boosts: one control for every kind** (owner, 2026-12-02: "these should be merged with the boosts"; the action kinds are built, not yet deployed or tried on a

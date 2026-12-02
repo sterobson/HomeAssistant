@@ -174,7 +174,7 @@
 <script setup>
 import { ref, computed, reactive, watch, onMounted, onUnmounted } from 'vue'
 import { pricingEventIsForDay, reconnectDetector } from '../utils/liveRefresh.js'
-import { assumedPricingNote, priceBandsForDays, pricingForDay } from '../utils/assumedPricing.js'
+import { assumedPricingNote, priceBandsForDays, pricingForDay, publishedKey } from '../utils/assumedPricing.js'
 import ScenarioPanel from '../components/ScenarioPanel.vue'
 import ScenarioBanner from '../components/ScenarioBanner.vue'
 import { useBatteryScenario } from '../composables/useBatteryScenario.js'
@@ -456,17 +456,23 @@ async function loadPricing() {
 // The days the app stores rates for (today and tomorrow), for the cheap-rate bands of the "Next 7 days" overview, which
 // repeats the latest of them on the days after, as the planner does.
 const pricePattern = ref({})
+// Today's published rates, when a live override (a smart-charge dispatch) is laid over its stored prices: a later day repeats these,
+// not the dispatch, which is a one-off. Empty when there is no override (the app stores no separate copy then).
+const publishedPricePattern = ref({})
 
 async function loadPricePattern() {
   if (!houseId) return
   const today = dateKeyOf(new Date())
   const tomorrow = getNextDateString(today)
   try {
-    const [first, second] = await Promise.all([batteryApi.getPricing(today), batteryApi.getPricing(tomorrow)])
+    const [first, second, firstPublished] = await Promise.all([
+      batteryApi.getPricing(today), batteryApi.getPricing(tomorrow), batteryApi.getPricing(publishedKey(today)).catch(() => null)
+    ])
     const next = {}
     if (first?.points?.length > 0) next[today] = first.points
     if (second?.points?.length > 0) next[tomorrow] = second.points
     pricePattern.value = next
+    publishedPricePattern.value = firstPublished?.points?.length > 0 ? { [today]: firstPublished.points } : {}
   } catch {
     // Keep the bands from before
   }
@@ -1049,7 +1055,7 @@ const outlook = computed(() =>
 )
 // The cheap-rate window of every day of the overview: the published days' own, the later days a repeat of the latest of them
 const outlookPriceBands = computed(() =>
-  outlook.value ? priceBandsForDays(outlook.value.days, pricePattern.value, { startMs: outlook.value.startMs, endMs: outlook.value.endMs }) : []
+  outlook.value ? priceBandsForDays(outlook.value.days, pricePattern.value, { startMs: outlook.value.startMs, endMs: outlook.value.endMs }, undefined, publishedPricePattern.value) : []
 )
 
 // The days after the one shown can be opened while the prediction reaches them, up to today + 7. Days before today

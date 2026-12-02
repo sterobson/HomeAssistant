@@ -36,10 +36,23 @@ export async function pricingForDay(dateKey, todayKey, fetchDay) {
   const own = await fetchDay(dateKey)
   if (own && Array.isArray(own.points) && own.points.length > 0) return { points: own.points, assumedFrom: null }
   for (const key of assumedSourceDays(dateKey, todayKey)) {
+    // What is repeated is the published pattern: a live override (a smart-charge dispatch) is a one-off, and today, which has
+    // one, is the day repeated while tomorrow's rates are not out. The app stores today's published rates beside its own prices
+    // while it has an override on it; with none stored (no override, or an older app) the day's own are the published ones.
+    const published = await Promise.resolve(fetchDay(publishedKey(key))).catch(() => null) // an extra, never a reason to show nothing
+    if (published && Array.isArray(published.points) && published.points.length > 0) return { points: published.points, assumedFrom: key }
     const source = await fetchDay(key)
     if (source && Array.isArray(source.points) && source.points.length > 0) return { points: source.points, assumedFrom: key }
   }
   return null
+}
+
+/**
+ * The date key the app stores a day's published rates under while a live override is laid over the day's own prices (the same
+ * GET battery-pricing, so no API change; `BatteryPricingApiClient.PublishedKey` in the app builds the same one).
+ */
+export function publishedKey(dateKey) {
+  return `${dateKey}-published`
 }
 
 /**
@@ -89,9 +102,12 @@ function instantOfMinute(dateKey, minute, window, timeZone) {
  * @param {Array<{ key: string, startMs: number, endMs: number }>} days the overview's days (utils/projection.js → outlookModel)
  * @param {Object<string, Array>} knownByDay stored points by 'YYYY-MM-DD' (today, tomorrow)
  * @param {{ startMs: number, endMs: number }} range the part of the axis that is drawn
+ * @param {string} [timeZone]
+ * @param {Object<string, Array>} [publishedByDay] a day's published rates where they differ from its stored points (a live override
+ *   is laid over them): an assumed day repeats these, never the override, which is a one-off. Absent for a day means its points.
  * @returns {Array<{ startMs: number, endMs: number, dayKey: string, assumed: boolean, sourceKey: string }>}
  */
-export function priceBandsForDays(days, knownByDay, range, timeZone = HOUSE_TIME_ZONE) {
+export function priceBandsForDays(days, knownByDay, range, timeZone = HOUSE_TIME_ZONE, publishedByDay = {}) {
   const known = knownByDay && typeof knownByDay === 'object' ? knownByDay : {}
   const knownKeys = Object.keys(known).filter(key => Array.isArray(known[key]) && known[key].length > 0).sort()
   if (knownKeys.length === 0) return []
@@ -104,7 +120,8 @@ export function priceBandsForDays(days, knownByDay, range, timeZone = HOUSE_TIME
     const sourceKey = own ? day.key : latest
     const window = localDayWindow(day.key, timeZone)
     if (!window) continue
-    for (const w of cheapWindows(known[sourceKey])) {
+    const published = publishedByDay && Array.isArray(publishedByDay[sourceKey]) && publishedByDay[sourceKey].length > 0 ? publishedByDay[sourceKey] : null
+    for (const w of cheapWindows(own ? known[sourceKey] : (published ?? known[sourceKey]))) {
       const startMs = Math.max(instantOfMinute(day.key, w.fromMinute, window, timeZone), range.startMs)
       const endMs = Math.min(instantOfMinute(day.key, w.toMinute, window, timeZone), range.endMs)
       if (endMs > startMs) bands.push({ startMs, endMs, dayKey: day.key, assumed: !own, sourceKey })

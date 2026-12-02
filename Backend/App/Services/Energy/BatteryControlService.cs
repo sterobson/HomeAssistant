@@ -124,6 +124,12 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     private List<EnergyRate> _cachedImportRates = [];
     private List<EnergyRate> _cachedExportRates = [];
     private List<PricingSlot> _cachedPricingSlots = [];
+
+    /// <summary>
+    /// Today's slots as Octopus published them, kept while a live override is laid over <see cref="_cachedPricingSlots"/> (null when
+    /// none is). A plan repeats these, not the overridden ones, on the days past the last known one (a dispatch is a one-off).
+    /// </summary>
+    private List<PricingSlot>? _publishedTodaySlots;
     private List<PricingSlot> _cachedNextDayPricingSlots = [];
     private List<PricingSlot> _cachedPreviousDayPricingSlots = [];
     private DateTime _lastRatesRefresh = DateTime.MinValue;
@@ -402,6 +408,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             _cachedImportRates = await _ratesReader.GetElectricityImportRatesAsync(dayStart.ToUniversalTime(), dayEnd.ToUniversalTime());
             _cachedExportRates = await _ratesReader.GetElectricityExportRatesAsync(dayStart.ToUniversalTime(), dayEnd.ToUniversalTime());
             _cachedPricingSlots = PricingSlot.FromEnergyRatesExact(_cachedImportRates, _cachedExportRates, now);
+            _publishedTodaySlots = null;
             _lastRatesRefresh = DateTime.UtcNow;
 
             // Fetch yesterday's rates for cross-midnight zone detection (start of cheap period before midnight)
@@ -456,6 +463,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             return;
         }
 
+        _publishedTodaySlots = PricingSlot.CopyOf(_cachedPricingSlots);
         _cachedPricingSlots = ApplyRateOverride(
             _cachedPricingSlots,
             _activeOverride.StartMinutes,
@@ -1175,13 +1183,33 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             VppEventPlanner.EventExceedsBattery(vppEvent, facts) ? "; that is more than the battery holds, so it is cut to full" : string.Empty);
     }
 
+    /// <summary>
+    /// The prices a plan is made with: <c>Prices</c> are what is charged (today's with any live override laid over them),
+    /// <c>Published</c> are Octopus's own rates, which are what a day past the last known one repeats, and are null when no
+    /// override is in force (they are then the same as <c>Prices</c>).
+    /// </summary>
+    internal (IReadOnlyList<PricePoint> Prices, IReadOnlyList<PricePoint>? Published) BuildPlanningPrices()
+    {
+        List<PricePoint> prices = BuildPricePoints();
+        if (_publishedTodaySlots == null)
+        {
+            return (prices, null);
+        }
+
+        List<PricingSlot> published = PricingSlot.ExtendWithNextDay(
+            PricingSlot.ExtendWithPreviousDay(_publishedTodaySlots, _cachedPreviousDayPricingSlots), _cachedNextDayPricingSlots);
+        return (prices, BuildPricePoints(published));
+    }
+
     /// <summary>The cached pricing slots (yesterday to tomorrow, minutes from today's local midnight) as instants.</summary>
-    private List<PricePoint> BuildPricePoints()
+    private List<PricePoint> BuildPricePoints() => BuildPricePoints(GetExtendedPricingSlots());
+
+    private List<PricePoint> BuildPricePoints(List<PricingSlot> extendedSlots)
     {
         TimeZoneInfo zone = _timeProvider.LocalTimeZone;
         DateTime localMidnight = _timeProvider.GetLocalNow().DateTime.Date;
         List<PricePoint> points = [];
-        foreach (PricingSlot slot in GetExtendedPricingSlots())
+        foreach (PricingSlot slot in extendedSlots)
         {
             DateTime local = localMidnight.AddMinutes(slot.TimeMinutes);
             if (zone.IsInvalidTime(local))
@@ -1509,8 +1537,9 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
         AutoAction current = ToAutoAction(state);
 
         double exportLimitW = ResolveExportLimitW();
-        AutoPlanRequest request = new(nowUtc, soc, current, floor, BuildPricePoints(), _vppEvents.EventsBetween(nowUtc, nowUtc.AddDays(2)),
-            local => RuleAt(zones, capacity, localMidnight, local, defaultZone), isCarCharging, capacity, exportLimitW, VppMaxChargeKw, AutoDischargeKw);
+        (IReadOnlyList<PricePoint> Prices, IReadOnlyList<PricePoint>? Published) planningPrices = BuildPlanningPrices();
+        AutoPlanRequest request = new(nowUtc, soc, current, floor, planningPrices.Prices, _vppEvents.EventsBetween(nowUtc, nowUtc.AddDays(2)),
+            local => RuleAt(zones, capacity, localMidnight, local, defaultZone), isCarCharging, capacity, exportLimitW, VppMaxChargeKw, AutoDischargeKw, planningPrices.Published);
         AutoPlan? plan = await _autoPlans.GetPlanAsync(request, force);
         PublishPlanIfDue(_lastPlanEvent, _lastPlanFacts, _lastPlanPrices);
         return plan?.First;
@@ -1594,11 +1623,12 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             DeviceSettingsDto? settings = await _deviceSettingsPersistence.GetSettingsAsync();
             double floor = ProjectionFloorPercent(zones, activeZone, settings?.Battery?.MinDischargePercent, defaultZone);
             double exportLimitW = ResolveExportLimitW();
+            (IReadOnlyList<PricePoint> Prices, IReadOnlyList<PricePoint>? Published) planningPrices = BuildPlanningPrices();
 
             // The events up to the end of the projection's last day, with a day to spare for the offset.
-            AutoPlanRequest request = new(nowUtc, soc.Value, ToAutoAction(state), floor, BuildPricePoints(),
+            AutoPlanRequest request = new(nowUtc, soc.Value, ToAutoAction(state), floor, planningPrices.Prices,
                 _vppEvents.EventsBetween(nowUtc, nowUtc.AddDays(AutoPlanService.ProjectionDays + 1)),
-                local => RuleAt(zones, capacity, localMidnight, local, defaultZone), isCarCharging, capacity, exportLimitW, VppMaxChargeKw, AutoDischargeKw);
+                local => RuleAt(zones, capacity, localMidnight, local, defaultZone), isCarCharging, capacity, exportLimitW, VppMaxChargeKw, AutoDischargeKw, planningPrices.Published);
             AutoProjection? projection = await _autoPlans.GetProjectionAsync(request, force);
             if (projection != null)
             {
@@ -1779,6 +1809,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                 _cachedImportRates, now, sensorPencePerKwh, dispatchAwareRates: dispatchAwareRates);
 
             _activeOverride = new ActiveRateOverride(currentMinutes, overrideEndMinutes, sensorPencePerKwh, now.Date);
+            _publishedTodaySlots = PricingSlot.CopyOf(slots);
             _cachedPricingSlots = ApplyRateOverride(slots, currentMinutes, overrideEndMinutes, sensorPencePerKwh);
 
             List<ResolvedZone> resolvedZones = BatteryZoneResolver.ResolveAllZones(_currentRules, GetExtendedPricingSlots());
@@ -1874,6 +1905,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     internal void SetCachedPricingSlots(List<PricingSlot> slots)
     {
         _cachedPricingSlots = slots;
+        _publishedTodaySlots = null;
     }
 
     /// <summary>
