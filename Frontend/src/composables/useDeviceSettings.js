@@ -4,6 +4,7 @@ import { getHouseId } from '../utils/cookies.js'
 import { getCache, setCache } from '../utils/apiCache.js'
 import { firstSaveMap } from '../utils/deviceRules.js'
 import { occupancyFirstSaveMap } from '../utils/zoneOccupancy.js'
+import { normaliseNotificationSettings } from '../utils/pushNotifications.js'
 
 // Who runs the boiler: by hand with the boiler thermostat, or the app through the boiler relay (which replaced the
 // fingerbot on 2026-10-31, keeping its value). Values match the BoilerControlPath enum in the API.
@@ -134,6 +135,31 @@ async function saveBoilerControlPath(path) {
   })
 }
 
+// House-wide notification settings the NetDaemon app reads: quiet hours and the high import cost threshold. Always
+// complete: anything not yet saved is the default, so an unsaved house reads the same as the app does.
+const notificationSettings = computed(() => normaliseNotificationSettings(settings.value?.notifications))
+
+// Saves some of the notification settings, keeping everything else in the device settings blob. Writes all four
+// values, so the app never depends on its own defaults for a house that has saved any.
+async function saveNotificationSettings(partial) {
+  await loadSettings()
+
+  requireServerSettings('notification settings')
+
+  const merged = normaliseNotificationSettings({
+    ...(settings.value.notifications || {}),
+    ...partial
+  })
+
+  await saveSettings({
+    ...settings.value,
+    notifications: {
+      ...(settings.value.notifications || {}),
+      ...merged
+    }
+  })
+}
+
 // The per-device heating rules blob: null until someone first saves, then entity ID -> rules.
 const deviceRules = computed(() => settings.value?.heating?.deviceRules ?? null)
 
@@ -228,6 +254,8 @@ export function useDeviceSettings() {
     isPowerMonitorConfigured,
     boilerControlPath,
     saveBoilerControlPath,
+    notificationSettings,
+    saveNotificationSettings,
     deviceRules,
     saveDeviceRules,
     zoneOccupancy,
