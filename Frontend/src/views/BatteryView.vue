@@ -61,6 +61,7 @@
         :vpp-bands="vppBands"
         :decision-segments="decisionSegments"
         :vpp-plan="vppPlanLines"
+        :event-marker="autoEventMarkerForDay"
         :date-key="dateString"
         :planned-segments="plannedSegments"
         :planned-battery-line="plannedBatteryLine"
@@ -76,6 +77,8 @@
         @show-zones-list="showZonesList = true"
       />
     </div>
+
+    <p v-if="vppPlanNote && chartMode === 'battery'" class="plan-note">{{ vppPlanNote }}</p>
 
     <ForecastRecap :active="forecastRecap.active.value" :loading="forecastRecap.loading.value" :failed="forecastRecap.failed.value" :comparison="forecastRecap.comparison.value" />
 
@@ -183,6 +186,7 @@ import {
   projectionToShow
 } from '../utils/projection.js'
 import { inverterWarning } from '../utils/inverterStatus.js'
+import { autoEventMarker, planForZones, planNote, withMarkerOnLine } from '../utils/vppReserve.js'
 
 const props = defineProps({
   showEntitySettings: { type: Boolean, default: false }
@@ -890,7 +894,14 @@ async function loadBatteryPlan() {
   }
 }
 
-const vppPlanLines = computed(() => planLinesForDay(batteryPlan.value, dateString.value))
+// The reserve lines only where the app's overlay can act: never inside an Auto zone, which plans the event itself (the
+// app leaves those points out; this is the guard for an older app, or rules edited since the plan was made). What Auto
+// plans for the event is marked on the predicted line instead.
+const vppPlanLines = computed(() => planLinesForDay(planForZones(batteryPlan.value, resolvedZones.value), dateString.value))
+const vppPlanNote = computed(() => planNote(vppPlanLines.value))
+const autoEventMarkerForDay = computed(() =>
+  autoEventMarker(batteryPlan.value, autoPlan.value, resolvedZones.value, dateString.value, now.value)
+)
 
 // The battery's charge now, for the start of the planned battery % line: the latest live reading, else today's last.
 const liveBatteryPercent = ref(null)
@@ -906,7 +917,10 @@ const predicted = computed(() => projectionToShow(projection.value, now.value) |
 
 const plannedSegments = computed(() => plannedSegmentsForDay(predicted.value, dateString.value, now.value))
 const plannedBatteryLine = computed(() =>
-  plannedBatteryLineForDay(predicted.value, dateString.value, currentBatteryPercent.value, now.value)
+  withMarkerOnLine(
+    plannedBatteryLineForDay(predicted.value, dateString.value, currentBatteryPercent.value, now.value),
+    autoEventMarkerForDay.value
+  )
 )
 const forecastEnergy = computed(() => forecastEnergyByHour(predicted.value, dateString.value, now.value))
 const forecastCost = computed(() => forecastCostByHour(projection.value, dateString.value, now.value))
@@ -1317,6 +1331,13 @@ function handleDelete(ruleId) {
   align-items: center;
   gap: 0.15rem;
   padding: 0 1rem 0.25rem;
+}
+
+.plan-note {
+  margin: 0.5rem 0.75rem 0;
+  font-size: 0.8rem;
+  line-height: 1.4;
+  color: var(--text-secondary);
 }
 
 .vpp-notice {

@@ -131,10 +131,12 @@ import {
   PLAN_RESERVE_DASH,
   decisionStripRect,
   drawDecisionStrip,
+  drawEventMarker,
   drawPlanLines,
   drawPlannedStrip,
   lineSwatch
 } from '../utils/batteryDecisionsCanvas.js'
+import { planLegendLabels } from '../utils/vppReserve.js'
 import {
   Chart as ChartJS,
   LinearScale,
@@ -228,6 +230,12 @@ const props = defineProps({
   // The controller's plan for the next VPP export event on this day (planLinesForDay), or null:
   // { points: [{ minutes, reservePercent, holdPercent }], eventStartMinutes }
   vppPlan: {
+    type: Object,
+    default: null
+  },
+  // What Auto plans for the next event, inside an Auto zone where there are no reserve lines (utils/vppReserve.js →
+  // autoEventMarker): { minutes, percent, label } on this day, or null. Drawn as a ring on the predicted line.
+  eventMarker: {
     type: Object,
     default: null
   },
@@ -585,7 +593,7 @@ function decisionColours() {
 }
 
 // Repaint when the decisions or plan change: both are drawn by the plugin, not datasets.
-watch(() => [props.decisionSegments, props.plannedSegments, props.vppPlan], () => {
+watch(() => [props.decisionSegments, props.plannedSegments, props.vppPlan, props.eventMarker], () => {
   chartRef.value?.chart?.update('none')
 })
 
@@ -633,6 +641,11 @@ const batteryDecisionsPlugin = {
     if (!chartArea || !scales.x) return
     if (hasPlanLines.value && scales.yCharge) {
       drawPlanLines(ctx, chartArea, scales.x, scales.yCharge, props.vppPlan, themeColors.value.vppExport)
+    }
+    if (props.chartMode === 'battery' && props.eventMarker && scales.yCharge) {
+      const c = themeColors.value
+      drawEventMarker(ctx, chartArea, scales.x, scales.yCharge, props.eventMarker,
+        { colour: c.vppExport, labelBackground: c.bgTertiary, labelText: c.textPrimary })
     }
     if (hasDecisionStrip.value) {
       const colours = decisionColours()
@@ -2271,9 +2284,10 @@ const chartData = computed(() => {
       // No points: they exist so the legend names the plan's lines, which batteryDecisionsPlugin draws.
       const colour = themeColors.value.vppExport
       const legendOnly = { data: [], borderColor: colour, backgroundColor: colour, borderWidth: 2, pointRadius: 0, yAxisID: 'yCharge' }
+      const labels = planLegendLabels(props.vppPlan)
       datasets.push(
-        { ...legendOnly, label: 'VPP reserve', borderDash: PLAN_RESERVE_DASH, pointStyle: planSwatches.value.reserve, order: 12 },
-        { ...legendOnly, label: 'Holds at', borderDash: PLAN_HOLD_DASH, pointStyle: planSwatches.value.hold, order: 13 }
+        { ...legendOnly, label: labels.reserve, borderDash: PLAN_RESERVE_DASH, pointStyle: planSwatches.value.reserve, order: 12 },
+        { ...legendOnly, label: labels.hold, borderDash: PLAN_HOLD_DASH, pointStyle: planSwatches.value.hold, order: 13 }
       )
     }
   }

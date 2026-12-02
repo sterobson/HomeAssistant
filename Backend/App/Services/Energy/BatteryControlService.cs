@@ -61,6 +61,14 @@ internal class BatteryControlService
     private readonly List<BatteryDecisionDto> _pendingDecisions = [];
     private DateTimeOffset? _publishedPlanEventStart;
     private DateTimeOffset _publishedPlanAt = DateTimeOffset.MinValue;
+
+    /// <summary>The zones as last resolved, so the plan's points can leave out the stretches inside Auto zones.</summary>
+    private List<ResolvedZone>? _resolvedZones;
+    private string _publishedAutoZonesKey = string.Empty;
+
+    // The export limit, read live from the inverter; a fallback is logged once per outage, and an event's size once.
+    private bool _exportLimitFallbackLogged;
+    private (DateTimeOffset Start, double ExportLimitW, double CapacityKwh)? _loggedEventSize;
     private readonly List<IDisposable> _vppTriggers = [];
     private bool _vppHolding;
     private VppPlanAction _previousVppAction = VppPlanAction.None;
@@ -451,6 +459,7 @@ internal class BatteryControlService
             // Resolve zones from current rules + pricing slots and find the active zone
             List<ResolvedZone> resolvedZones = BatteryZoneResolver.ResolveAllZones(_currentRules, GetExtendedPricingSlots());
             ResolvedZone? activeZone = FindBestZone(resolvedZones, currentMinutes);
+            _resolvedZones = resolvedZones;
             string? activeZoneRuleId = activeZone?.RuleId;
 
             // Graduated target: interpolate from initial battery % toward target over zone duration
@@ -786,8 +795,9 @@ internal class BatteryControlService
 
         DeviceSettingsDto? settings = await _deviceSettingsPersistence.GetSettingsAsync();
         double floorPercent = settings?.Battery?.MinDischargePercent ?? VppDefaultFloorPercent;
-        double exportLimitW = _homeBattery.MaximumExportRateW > 0 ? _homeBattery.MaximumExportRateW : VppDefaultExportLimitW;
+        double exportLimitW = ResolveExportLimitW();
         VppBatteryFacts facts = new(_homeBattery.BatteryCapacitykWh, exportLimitW, floorPercent, VppHouseLoadKw, VppMaxChargeKw);
+        LogEventSizeOnce(nextEvent, facts);
         List<PricePoint> prices = BuildPricePoints();
         (_lastPlanEvent, _lastPlanFacts, _lastPlanPrices) = (nextEvent, facts, prices);
         PublishPlanIfDue(nextEvent, facts, prices);
@@ -805,6 +815,59 @@ internal class BatteryControlService
         }
 
         return plan;
+    }
+
+    /// <summary>
+    /// The inverter's export limit, read live from the entity named in device settings. Falls back to
+    /// <see cref="VppDefaultExportLimitW"/> (the owner's 3.68 kW) when it cannot be read: not configured, unavailable, or
+    /// zero. That fallback would size every event, and the Auto plan's export cap, for the wrong inverter without a sign,
+    /// so it is warned about once per outage, and the return to a live reading is noted.
+    /// </summary>
+    private double ResolveExportLimitW()
+    {
+        double live = _homeBattery.MaximumExportRateW;
+        if (live > 0)
+        {
+            if (_exportLimitFallbackLogged)
+            {
+                _exportLimitFallbackLogged = false;
+                _logger.LogInformation("The inverter's export limit reads {ExportLimitW:F0} W again: sizing VPP events and the Auto plan from it", live);
+            }
+
+            return live;
+        }
+
+        if (!_exportLimitFallbackLogged)
+        {
+            _exportLimitFallbackLogged = true;
+            _logger.LogWarning(
+                "The inverter's export limit cannot be read (not configured in device settings, unavailable or 0): assuming {DefaultW:F0} W for VPP events and the Auto plan, which is wrong for any other inverter setting",
+                VppDefaultExportLimitW);
+        }
+
+        return VppDefaultExportLimitW;
+    }
+
+    /// <summary>
+    /// Says how big the next event is taken to be, once per event and set of figures, so a wrong size (an export limit
+    /// from the fallback, a capacity in the wrong unit, the fixed house draw) can be seen in the log.
+    /// </summary>
+    private void LogEventSizeOnce(VppEvent vppEvent, VppBatteryFacts facts)
+    {
+        (DateTimeOffset, double, double) key = (vppEvent.Start, facts.ExportLimitW, facts.CapacityKwh);
+        if (_loggedEventSize == key || facts.CapacityKwh <= 0)
+        {
+            return;
+        }
+
+        _loggedEventSize = key;
+        double eventKwh = VppEventPlanner.EventEnergyKwh(vppEvent, facts);
+        _logger.LogInformation(
+            "VPP event {Start:u} for {Hours:F1} h is sized at {EventKwh:F1} kWh above the {Floor:F0}% floor: (export limit {ExportLimitW:F0} W{Fallback} + house {HouseKw:F1} kW assumed) x duration / {Efficiency}, in a {Capacity:F1} kWh battery, so {Required:F0}% is needed at its start{Exceeds}",
+            vppEvent.Start, vppEvent.Duration.TotalHours, eventKwh, facts.FloorPercent, facts.ExportLimitW,
+            _exportLimitFallbackLogged ? " (fallback, not read)" : string.Empty, facts.HouseLoadKw, VppEventPlanner.DischargeEfficiency,
+            facts.CapacityKwh, VppEventPlanner.RequiredAtStartPercent(vppEvent, facts),
+            VppEventPlanner.EventExceedsBattery(vppEvent, facts) ? "; that is more than the battery holds, so it is cut to full" : string.Empty);
     }
 
     /// <summary>The cached pricing slots (yesterday to tomorrow, minutes from today's local midnight) as instants.</summary>
@@ -1002,6 +1065,10 @@ internal class BatteryControlService
             && (auto == null || _publishedAutoPlan == null || now - _publishedPlanAt >= TimeSpan.FromMinutes(5));
         bool stale = eventStart != null && now - _publishedPlanAt >= TimeSpan.FromMinutes(15);
 
+        // An edit that moves an Auto zone changes which points may be drawn, so it cannot wait for the next 15 minutes.
+        string autoZonesKey = AutoZonesKey(_resolvedZones);
+        bool zonesChanged = eventStart != null && autoZonesKey != _publishedAutoZonesKey;
+
         // The projection is re-made at most every 15 minutes, so a new one is always worth publishing.
         AutoProjection? projection = _autoPlans.LatestProjection;
         bool projectionChanged = projection != _publishedProjection;
@@ -1010,11 +1077,12 @@ internal class BatteryControlService
         // Sent once after a start (at the end of the first pass, once the Auto plan and projection exist, so the stored plan
         // is not replaced by an empty one), so a warning left by an earlier run is cleared when the inverter is fine now.
         bool inverterChanged = _inverterPublishReady && inverterKey != _publishedInverterKey;
-        if (!changed && !autoChanged && !stale && !projectionChanged && !inverterChanged)
+        if (!changed && !autoChanged && !stale && !projectionChanged && !inverterChanged && !zonesChanged)
         {
             return;
         }
 
+        _publishedAutoZonesKey = autoZonesKey;
         _publishedInverterKey = inverterKey;
         _publishedPlanEventStart = eventStart;
         _publishedPlanAt = now;
@@ -1053,17 +1121,49 @@ internal class BatteryControlService
                 Direction = nextEvent.Direction == VppEventDirection.Export ? "export" : "import",
                 OptedOut = nextEvent.OptedOut
             };
-            plan.Points = [.. VppEventPlanner.Forecast(now, nextEvent, prices, facts, TimeSpan.FromMinutes(15))
+            plan.EventExceedsBattery = VppEventPlanner.EventExceedsBattery(nextEvent, facts);
+            plan.Points = [.. ChartPoints(VppEventPlanner.Forecast(now, nextEvent, prices, facts, TimeSpan.FromMinutes(15)), nextEvent.Start)
                 .Select(p => new BatteryPlanPointDto
                 {
                     At = p.At.UtcDateTime.ToString("O"),
                     ReservePercent = Math.Round(p.ReservePercent, 1),
-                    HoldPercent = Math.Round(p.HoldPercent, 1)
+                    HoldPercent = Math.Round(p.HoldPercent, 1),
+                    ReserveCapped = p.ReserveCapped
                 })];
         }
 
         _ = _decisionApi.PostPlanAsync(_webConfiguration.HouseId, plan);
     }
+
+    /// <summary>
+    /// The reserve and hold points worth drawing: only where <see cref="ApplyVppPlan"/> can act, which is outside Auto
+    /// zones. Inside one, the Auto plan prepares for an event itself and the overlay only adds the discharge during it, so
+    /// a reserve line there would claim an aim the battery is not following (2026-12-02: a house in Auto saw a flat
+    /// dashed 100% all day and thought the planner was aiming for a full battery). An event that starts in an Auto zone
+    /// gets no points at all; the stretches before it that fall in a manual zone keep theirs.
+    /// </summary>
+    private List<VppForecastPoint> ChartPoints(List<VppForecastPoint> points, DateTimeOffset eventStart)
+    {
+        List<ResolvedZone>? zones = _resolvedZones;
+        if (zones == null)
+        {
+            return points;
+        }
+
+        TimeZoneInfo zone = _timeProvider.LocalTimeZone;
+        DateTime localMidnight = _timeProvider.GetLocalNow().DateTime.Date;
+        bool InAuto(DateTimeOffset at) => IsAutoAt(zones, localMidnight, TimeZoneInfo.ConvertTime(at, zone).DateTime);
+
+        return InAuto(eventStart) ? [] : [.. points.Where(p => !InAuto(p.At))];
+    }
+
+    /// <summary>Whether an Auto zone (which plans for VPP events itself) is the one in force at a local time.</summary>
+    internal static bool IsAutoAt(List<ResolvedZone> zones, DateTime localMidnight, DateTime local) =>
+        RuleAt(zones, 0, localMidnight, local) is SlotRule.Free;
+
+    /// <summary>The Auto zones' times, to notice that the rules changed which stretches the plan's points may cover.</summary>
+    private static string AutoZonesKey(List<ResolvedZone>? zones) =>
+        zones == null ? string.Empty : string.Join(",", zones.Where(z => z.Action == BatteryZoneAction.Auto).Select(z => $"{z.StartMinutes}-{z.EndMinutes}"));
 
     /// <summary>
     /// The Auto plan's slot for now. Slots outside the Auto zone follow the battery rule there (no rule: self-use);
@@ -1083,7 +1183,7 @@ internal class BatteryControlService
         double floor = autoZone.TargetPercent > 0 ? autoZone.TargetPercent : VppDefaultFloorPercent;
         AutoAction current = ToAutoAction(state);
 
-        double exportLimitW = _homeBattery.MaximumExportRateW > 0 ? _homeBattery.MaximumExportRateW : VppDefaultExportLimitW;
+        double exportLimitW = ResolveExportLimitW();
         AutoPlanRequest request = new(nowUtc, soc, current, floor, BuildPricePoints(), _vppEvents.EventsBetween(nowUtc, nowUtc.AddDays(2)),
             local => RuleAt(zones, capacity, localMidnight, local), isCarCharging, capacity, exportLimitW, VppMaxChargeKw, AutoDischargeKw);
         AutoPlan? plan = await _autoPlans.GetPlanAsync(request, force);
@@ -1160,7 +1260,7 @@ internal class BatteryControlService
             DateTime localMidnight = _timeProvider.GetLocalNow().DateTime.Date;
             DeviceSettingsDto? settings = await _deviceSettingsPersistence.GetSettingsAsync();
             double floor = ProjectionFloorPercent(zones, activeZone, settings?.Battery?.MinDischargePercent);
-            double exportLimitW = _homeBattery.MaximumExportRateW > 0 ? _homeBattery.MaximumExportRateW : VppDefaultExportLimitW;
+            double exportLimitW = ResolveExportLimitW();
 
             // The events up to the end of the projection's last day, with a day to spare for the offset.
             AutoPlanRequest request = new(nowUtc, soc.Value, ToAutoAction(state), floor, BuildPricePoints(),

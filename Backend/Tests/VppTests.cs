@@ -12,6 +12,7 @@ using NSubstitute;
 using Shouldly;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reactive.Concurrency;
 
 namespace HomeAssistant.Tests;
@@ -520,24 +521,199 @@ public sealed class VppTests
     [TestMethod]
     public void TheForecast_HoldsWhatTheEventNeeds_AndTheReserveAddsTheHousesDraw()
     {
-        List<(DateTimeOffset At, double ReservePercent, double HoldPercent)> points =
+        List<VppForecastPoint> points =
             VppEventPlanner.Forecast(At(14), ExportEvent(At(17)), IogPrices(), Facts, TimeSpan.FromHours(1));
 
         points.Count.ShouldBe(4);
         points[0].ReservePercent.ShouldBe(58.8, 0.1);
         points[0].HoldPercent.ShouldBe(44.1, 0.1);
         points[3].At.ShouldBe(At(17));
+        points.ShouldAllBe(p => !p.ReserveCapped);
     }
 
+    // Kevin's house (2026-12-02): a 15 kWh battery, about 7 kWh deliverable into a 19:30 event, a 20% floor, and Flux-like
+    // prices whose import is never below the export price, so nothing is ever "cheap" to charge for the run-up.
+    private static readonly VppBatteryFacts KevinFacts = new(15, 5600, 20, 1.0, 5.0);
+
+    private static List<PricePoint> FluxPrices()
+    {
+        List<PricePoint> prices = [];
+        for (int day = -1; day <= 2; day++)
+        {
+            prices.Add(new PricePoint(At(2, 0, day), 17, 8));
+            prices.Add(new PricePoint(At(5, 0, day), 29, 15));
+            prices.Add(new PricePoint(At(16, 0, day), 41, 30));
+            prices.Add(new PricePoint(At(19, 0, day), 29, 15));
+        }
+
+        return prices;
+    }
+
+    [TestMethod]
+    public void KevinsReserve_IsFlatAt100WhileTheHouseDrawPlusTheEventDoesNotFit_AndSaysSo()
+    {
+        VppEvent vppEvent = ExportEvent(At(19, 30));
+
+        List<VppForecastPoint> points = VppEventPlanner.Forecast(At(7), vppEvent, FluxPrices(), KevinFacts, TimeSpan.FromMinutes(15));
+
+        // The event needs (5.6 + 1.0) / 0.95 = 6.95 kWh above the 20% floor: 66% at its start. Every hour before it adds a
+        // kWh of house draw, which passes the 15 kWh battery about five hours out.
+        VppEventPlanner.RequiredAtStartPercent(vppEvent, KevinFacts).ShouldBe(66.3, 0.1);
+        points.Where(p => p.At < At(14, 15)).ShouldAllBe(p => p.ReserveCapped && p.ReservePercent == 100);
+        points.Where(p => p.At >= At(14, 30)).ShouldAllBe(p => !p.ReserveCapped && p.ReservePercent < 100);
+
+        // The hold level (the event alone) is what the battery is really kept at, and it was never near 100.
+        points.ShouldAllBe(p => p.HoldPercent < 70);
+        points.Last().At.ShouldBe(At(19, 30));
+        points.Last().ReserveCapped.ShouldBeFalse();
+    }
+
+    [TestMethod]
+    public void AnEventTheBatteryCannotHold_IsFlaggedAsExceedingIt()
+    {
+        VppEventPlanner.EventExceedsBattery(ExportEvent(At(19, 30)), KevinFacts).ShouldBeFalse();
+        VppEventPlanner.EventExceedsBattery(ExportEvent(At(19, 30), hours: 2), KevinFacts).ShouldBeTrue();
+        VppEventPlanner.EventExceedsBattery(ExportEvent(At(19, 30)), new VppBatteryFacts(5, 5600, 20, 1.0, 5.0)).ShouldBeTrue();
+    }
+
+    private static BatteryZoneRule Zone(string id, BatteryZoneAction action, int target, int from, int to) => new()
+    {
+        Id = id,
+        StartTime = new TimeDefinition { Type = TimeDefinitionType.FixedTime, FixedTimeMinutes = from },
+        EndTime = new TimeDefinition { Type = TimeDefinitionType.FixedTime, FixedTimeMinutes = to },
+        Action = action,
+        TargetPercent = target,
+        GraduatedTarget = action == BatteryZoneAction.Auto
+    };
+
+    private static async Task<BatteryPlanDto> PublishedPlanAsync(DateTimeOffset now, VppEvent vppEvent, params BatteryZoneRule[] rules)
+    {
+        (BatteryControlService sut, _, IBatteryDecisionApiClient decisions) = CreateController(now, vppEvent, 80, BatteryState.NormalTOU, false);
+        sut.SetCurrentRules(new BatteryZoneRules { Rules = [.. rules] });
+
+        await sut.SetBatteryState("unit test");
+
+        BatteryPlanDto? published = null;
+        foreach (NSubstitute.Core.ICall call in decisions.ReceivedCalls().Where(c => c.GetMethodInfo().Name == "PostPlanAsync"))
+        {
+            published = (BatteryPlanDto)call.GetArguments()[1]!;
+        }
+
+        return published ?? throw new AssertFailedException("No plan was published");
+    }
+
+    [TestMethod]
+    public async Task AnEventInsideAnAutoZone_PublishesNoReserveOrHoldPoints()
+    {
+        BatteryPlanDto plan = await PublishedPlanAsync(At(8), ExportEvent(At(17)), Zone("auto", BatteryZoneAction.Auto, 20, 0, 1440));
+
+        plan.Event.ShouldNotBeNull();
+        plan.Points.ShouldBeEmpty();
+    }
+
+    [TestMethod]
+    public async Task AnEventInAnAutoZone_PublishesNoPoints_EvenWhenTheRunUpIsManual()
+    {
+        // Manual (no rule) until 12:00, Auto from then on: the event at 17:00 is Auto's to plan.
+        BatteryPlanDto plan = await PublishedPlanAsync(At(8), ExportEvent(At(17)), Zone("auto", BatteryZoneAction.Auto, 20, 720, 1440));
+
+        plan.Points.ShouldBeEmpty();
+    }
+
+    [TestMethod]
+    public async Task UnderManualZones_ThePointsArePublished_WithTheirCappedFlag()
+    {
+        BatteryPlanDto plan = await PublishedPlanAsync(At(6), ExportEvent(At(19, 30)), ExportZone(30).Rules.ToArray());
+
+        plan.Points.Count.ShouldBeGreaterThan(40);
+        plan.Points.Last().At.ShouldBe(At(19, 30).UtcDateTime.ToString("O"));
+
+        // 20.4 kWh and 3.68 kW: 24% for the event on top of the 20% floor, and 13.5 hours of draw from 06:00 does not fit.
+        plan.Points[0].ReserveCapped.ShouldBeTrue();
+        plan.Points[0].ReservePercent.ShouldBe(100);
+        plan.Points.Last().ReserveCapped.ShouldBeFalse();
+        plan.EventExceedsBattery.ShouldBeFalse();
+    }
+
+    [TestMethod]
+    public async Task AnAutoZoneBeforeAManualOne_LeavesAGapInThePoints()
+    {
+        // Auto from 10:00 to 13:00 only; the event at 17:00 is in a manual stretch (no rule), so its points are kept,
+        // except for the Auto stretch where the overlay does nothing.
+        BatteryPlanDto plan = await PublishedPlanAsync(At(8), ExportEvent(At(17)), Zone("auto", BatteryZoneAction.Auto, 20, 600, 780));
+
+        plan.Points.ShouldNotBeEmpty();
+        List<DateTimeOffset> times = plan.Points.Select(p => DateTimeOffset.Parse(p.At)).ToList();
+        times.ShouldContain(At(9, 45));
+        times.ShouldNotContain(At(10));
+        times.ShouldNotContain(At(12, 45));
+        times.ShouldContain(At(13));
+        times.Last().ShouldBe(At(17));
+    }
+
+    [TestMethod]
+    public async Task EditingAnAutoZone_RepublishesThePlanAtOnce()
+    {
+        (BatteryControlService sut, _, IBatteryDecisionApiClient decisions) = CreateController(At(8), ExportEvent(At(17)), 80, BatteryState.NormalTOU, false);
+        await sut.SetBatteryState("unit test");
+        decisions.ReceivedCalls().Count(c => c.GetMethodInfo().Name == "PostPlanAsync").ShouldBe(1);
+
+        sut.SetCurrentRules(new BatteryZoneRules { Rules = [Zone("auto", BatteryZoneAction.Auto, 20, 0, 1440)] });
+        await sut.SetBatteryState("unit test");
+
+        BatteryPlanDto latest = (BatteryPlanDto)decisions.ReceivedCalls().Last(c => c.GetMethodInfo().Name == "PostPlanAsync").GetArguments()[1]!;
+        latest.Points.ShouldBeEmpty();
+    }
+
+    [TestMethod]
+    public async Task AnUnreadableExportLimit_FallsBackToTheDefault_AndIsWarnedAboutOnce()
+    {
+        ILogger<BatteryControlService> logger = Substitute.For<ILogger<BatteryControlService>>();
+        (BatteryControlService sut, IHomeBattery battery, _) = CreateController(At(14), ExportEvent(At(17)), 80, BatteryState.NormalTOU, false, logger);
+        battery.MaximumExportRateW.Returns(0);
+
+        await sut.SetBatteryState("unit test");
+        await sut.SetBatteryState("unit test");
+
+        CountLogs(logger, LogLevel.Warning, "export limit cannot be read").ShouldBe(1);
+        CountLogs(logger, LogLevel.Information, "is sized at").ShouldBe(1);
+
+        // Back to a live reading: noted once, and the next event size is logged again with the real figure.
+        battery.MaximumExportRateW.Returns(5600);
+        await sut.SetBatteryState("unit test");
+        CountLogs(logger, LogLevel.Information, "reads 5600 W again").ShouldBe(1);
+        CountLogs(logger, LogLevel.Information, "is sized at").ShouldBe(2);
+    }
+
+    [TestMethod]
+    public async Task AReadableExportLimit_SizesTheEventFromIt_WithNoWarning()
+    {
+        ILogger<BatteryControlService> logger = Substitute.For<ILogger<BatteryControlService>>();
+        (BatteryControlService sut, IHomeBattery battery, _) = CreateController(At(14), ExportEvent(At(17)), 80, BatteryState.NormalTOU, false, logger);
+        battery.MaximumExportRateW.Returns(5600);
+
+        await sut.SetBatteryState("unit test");
+
+        CountLogs(logger, LogLevel.Warning, "export limit cannot be read").ShouldBe(0);
+        CountLogs(logger, LogLevel.Information, "export limit 5600 W").ShouldBe(1);
+    }
+
+    private static int CountLogs(ILogger<BatteryControlService> logger, LogLevel level, string text) =>
+        logger.ReceivedCalls().Count(call =>
+            call.GetMethodInfo().Name == "Log"
+            && call.GetArguments()[0] is LogLevel logged && logged == level
+            && (call.GetArguments()[2]?.ToString() ?? string.Empty).Contains(text));
+
     private static (BatteryControlService Sut, IHomeBattery Battery, IBatteryDecisionApiClient Decisions) CreateController(
-        DateTimeOffset now, VppEvent? vppEvent, double stateOfCharge, BatteryState state, bool isCarCharging)
+        DateTimeOffset now, VppEvent? vppEvent, double stateOfCharge, BatteryState state, bool isCarCharging,
+        ILogger<BatteryControlService>? logger = null)
     {
         ServiceCollection services = new();
         services.AddSingleton(Substitute.For<IScheduler>());
         services.AddSingleton(Substitute.For<IHomeBattery>());
         services.AddSingleton(Substitute.For<ICarCharger>());
         services.AddSingleton(Substitute.For<IElectricityMeter>());
-        services.AddSingleton(Substitute.For<ILogger<BatteryControlService>>());
+        services.AddSingleton(logger ?? Substitute.For<ILogger<BatteryControlService>>());
         services.AddSingleton(Substitute.For<IBatteryRulesPersistenceService>());
         services.AddSingleton(Substitute.For<IElectricityRatesReader>());
         services.AddSingleton(Substitute.For<IDeviceSettingsPersistenceService>());

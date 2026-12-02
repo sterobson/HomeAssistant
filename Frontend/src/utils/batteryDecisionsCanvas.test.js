@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest'
 import {
   DECISION_STRIP_GAP,
   DECISION_STRIP_HEIGHT,
+  PLAN_CAPPED_ALPHA,
   decisionStateColour,
   decisionStripRect,
   drawDecisionStrip,
+  drawEventMarker,
   drawPlanLines,
   drawPlannedStrip,
   plannedActionColour
@@ -104,6 +106,72 @@ describe('drawPlanLines', () => {
   it('draws nothing without a plan', () => {
     const { ctx, calls } = stubContext()
     drawPlanLines(ctx, chartArea, xScale, yScale, null, 'amber')
+    expect(calls).toEqual([])
+  })
+
+  it('draws the stretch where the reserve was cut to full fainter, as one path with the rest', () => {
+    const { ctx, calls } = stubContext()
+    drawPlanLines(ctx, chartArea, xScale, yScale, {
+      points: [
+        { minutes: 600, reservePercent: 100, holdPercent: 66, reserveCapped: true },
+        { minutes: 615, reservePercent: 100, holdPercent: 66, reserveCapped: true },
+        { minutes: 630, reservePercent: 95, holdPercent: 66 },
+        { minutes: 645, reservePercent: 90, holdPercent: 66 }
+      ]
+    }, 'amber')
+
+    const alphas = calls.filter(c => c[0] === 'set' && c[1] === 'globalAlpha').map(c => c[2])
+    // The reserve: faint (including the step out of the cut), then full; the hold line and the reset: full
+    expect(alphas.slice(0, 2)).toEqual([PLAN_CAPPED_ALPHA, 1])
+    expect(calls.filter(c => c[0] === 'stroke').length).toBe(3)
+    expect(calls.filter(c => c[0] === 'save').length).toBe(calls.filter(c => c[0] === 'restore').length)
+  })
+
+  it('does not join across a gap the app left', () => {
+    const { ctx, calls } = stubContext()
+    drawPlanLines(ctx, chartArea, xScale, yScale, {
+      points: [
+        { minutes: 600, reservePercent: 50, holdPercent: 40 },
+        { minutes: 615, reservePercent: 50, holdPercent: 40 },
+        { minutes: 780, reservePercent: 48, holdPercent: 40, gapBefore: true },
+        { minutes: 795, reservePercent: 47, holdPercent: 40 }
+      ]
+    }, 'amber')
+
+    // Two paths for each of the two lines
+    expect(calls.filter(c => c[0] === 'stroke').length).toBe(4)
+    expect(calls).not.toContainEqual(['lineTo', 820, 260])
+    expect(calls).toContainEqual(['moveTo', 820, 228])
+  })
+})
+
+describe('drawEventMarker', () => {
+  const eventColours = { colour: 'amber', labelBackground: 'white', labelText: 'black' }
+  const marker = { minutes: 1170, percent: 62, label: 'Planned for the event: 62%' }
+
+  it('rings the planned charge at the event start and labels it', () => {
+    const { ctx, calls } = stubContext()
+    drawEventMarker(ctx, chartArea, xScale, yScale, marker, eventColours)
+
+    expect(calls).toContainEqual(['arc', 1210, 172, 5, 0, Math.PI * 2])
+    expect(calls).toContainEqual(['fillText', 'Planned for the event: 62%', expect.any(Number), expect.any(Number)])
+    expect(calls.filter(c => c[0] === 'save').length).toBe(calls.filter(c => c[0] === 'restore').length)
+  })
+
+  it('keeps the label inside the plot area at both edges', () => {
+    for (const minutes of [0, 1440]) {
+      const { ctx, calls } = stubContext()
+      drawEventMarker(ctx, chartArea, xScale, yScale, { ...marker, minutes }, eventColours)
+      const text = calls.find(c => c[0] === 'fillText')
+      expect(text[2]).toBeGreaterThanOrEqual(chartArea.left)
+      expect(text[2] + 25 * 5).toBeLessThanOrEqual(chartArea.right)
+    }
+  })
+
+  it('draws nothing without a marker or with an unreadable one', () => {
+    const { ctx, calls } = stubContext()
+    drawEventMarker(ctx, chartArea, xScale, yScale, null, eventColours)
+    drawEventMarker(ctx, chartArea, xScale, yScale, { ...marker, percent: NaN }, eventColours)
     expect(calls).toEqual([])
   })
 })

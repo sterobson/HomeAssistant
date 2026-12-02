@@ -191,7 +191,8 @@ prompts for it.
 `batteryPlanApi` (since 2026-12-01) has `getDecisions(from, to)` (`GET battery-decisions`, ISO 8601 UTC, at most 40
 days: `{ decisions: [{ at, state, cause, reason, zoneRuleId, vppEventStart, batteryPercent }] }`, oldest first, the
 first possibly from before `from`) and `getPlan()` (`GET battery-plan`: `{ generatedAt, event, points: [{ at,
-reservePercent, holdPercent }] }`, or `null` on 204). A 404 from either reads as nothing, without a toast.
+reservePercent, holdPercent, reserveCapped }], eventExceedsBattery }`, or `null` on 204; `points` is empty when the event
+is in an Auto zone). A 404 from either reads as nothing, without a toast.
 
 `batteryApi.getVppEvents(from, to)` (since 2026-12-01) reads the Axle VPP grid events (`GET vpp-events`, optional
 ISO 8601 UTC `from`/`to`; the API defaults to 31 days ago → 2 days ahead). A 404 reads as no events, so a frontend
@@ -328,8 +329,31 @@ draws ([utils/batteryDecisionsCanvas.js](src/utils/batteryDecisionsCanvas.js), s
 `--text-secondary`, self-use a faint wash, and a decision made for the VPP hatched in `--color-warning` with "VPP" on it
 when wide enough. Hovering (or tapping) it shows an HTML tooltip (state, times, the controller's reason, "For the VPP
 event at 17:00") and clears Chart.js's own. Being outside the plot area, the zone drag and click never see it. The
-plan is drawn as a dashed "VPP reserve" and a dotted "Holds at" line in `--color-warning`, named in the legend by
+plan is drawn as a dashed "Kept for the VPP event" (the reserve: export zones may not export below it) and a dotted
+"Event needs" line (the event's own energy: below it the battery is stopped) in `--color-warning`, named in the legend by
 point-less datasets whose point style is a small canvas of the dash. Not yet seen rendered against real data.
+
+**The reserve lines are honest about when they apply** (2026-12-02, built, not deployed; `utils/vppReserve.js`, pure,
+with tests). They were first named "VPP reserve" and "Holds at", and a house with a 15 kWh battery in an Auto zone saw the
+reserve flat at 100% all day and read it as the planner's aim. It was only the house's draw until the event (1 kW, fixed)
+added to the event's energy and cut to a full battery; Auto was not following it at all. So:
+- **No lines inside an Auto zone.** The app sends no points when the event starts in an Auto zone, and leaves out the
+  stretches before it that fall in one (`BatteryPlanDto.Points`). The page applies the same rule itself (`planForZones`,
+  by `zoneAtMinute`: a manual zone that overlaps an Auto one wins) as a guard against an older app, or rules edited since
+  the plan was made. `normaliseBatteryPlan` therefore keeps a plan with an event and no points (it was null before), and
+  `planLinesForDay` breaks the line wherever the points are more than 20 minutes apart (`gapBefore`) rather than joining
+  across a stretch the app left out, and never interpolates across one at midnight.
+- **What Auto plans is marked instead** (`autoEventMarker`, `plannedPercentAt`): a ring on the predicted line at the event's
+  start with "Planned for the event: 62%" (`drawEventMarker`, in `batteryDecisionsPlugin`, prop `eventMarker`). The charge
+  is read from the **half-hour `slots`** (the end of the slot that ends at the start, so a 19:30 start is exact), never from
+  the hourly projection, which would read it between 19:00 and 20:00. The marker's point is put into the predicted line
+  (`withMarkerOnLine`) so it sits on it. Only for an upcoming, export, not opted-out event that starts in an Auto zone, on
+  the day shown.
+- **A reserve cut to a full battery says so.** Each point carries `reserveCapped` (the backward walk wanted more than a
+  full battery) and the plan `eventExceedsBattery` (the event alone is more than the battery holds above its floor). A
+  capped stretch is drawn faint (`PLAN_CAPPED_ALPHA`), the legend entry becomes "Kept for the VPP event (cut to full)", and a
+  note under the chart explains it (`planLegendLabels`, `planNote`). Both fields are absent from an older app's plan, which
+  reads as not capped.
 
 **Auto zones and the Auto plan** (built 2026-12-01, backend not yet live). A battery rule's `action` is `import`,
 `export` or **`auto`**: inside an Auto zone the NetDaemon app plans the battery itself, and `targetPercent` is the

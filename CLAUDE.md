@@ -557,6 +557,21 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   Two thresholds, deliberately: export zones may not go below the **reserve** (event + house draw until then), but the
   battery is only **stopped** below the **hold** level (the event alone), since a stopped battery feeds the house
   nothing and stopping at the reserve would import at peak to protect energy the event can't use.
+- **The chart's reserve and hold lines only describe what the overlay does (2026-12-02, built, not deployed).** A house with a
+  15 kWh battery in an Auto zone saw the reserve flat at 100% all day and took it for the planner's aim. It was the cap:
+  `VppHouseLoadKw` (a fixed 1.0 kW for every house) × the hours until the event, added to the event's energy, passes a 15 kWh
+  battery about five hours out (66% needed at the start; 14:30 for a 19:30 event), and with Flux-like prices (import never below
+  export, so no slot counts as "cheap" to charge in) nothing takes any of it off. `VppEventPlanner.Forecast` now says when a step
+  was clamped (`VppForecastPoint.ReserveCapped`) and `EventExceedsBattery` when the event alone is more than the battery (pinned
+  by `KevinsReserve_*` in `VppTests`). Under an Auto zone the overlay only adds the discharge during the event, so
+  `PublishPlanIfDue` publishes **no points when the event starts in an Auto zone**, and leaves out the stretches before it
+  that fall in one (`ChartPoints`, using `RuleAt` on the zones cached by each pass, `_resolvedZones`; an edit to an Auto zone
+  republishes at once); the page marks the Auto plan's own charge at the event's start instead, from its half-hour slots, and
+  also hides lines inside Auto zones itself as a guard against an older app (see [Frontend/README.md](Frontend/README.md)).
+  The event's size is from the live export limit (`MaximumExportRateW`, the number entity in device settings) and the
+  configured capacity (0 = no plan at all, no default); the only fallback is 3.68 kW when the limit reads 0, unavailable or
+  unconfigured, which `ResolveExportLimitW` warns about once per outage, and `LogEventSizeOnce` logs each event's size
+  (kWh, % at the start, whether it exceeds the battery). **Still a guess for other houses: the fixed 1 kW house draw.**
 - **Why the battery did what it did** (owner, 2026-12-01): every change of commanded state is recorded with a cause
   (`zone`, `vpp`, `car`, `default`) and a reason (`RecordDecision`, Functions `battery-decisions`), and the plan's
   reserve and hold levels up to the next event are published every 15 minutes (`battery-plan`). The battery chart
@@ -668,7 +683,8 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   size. **Deploy Functions first** (new endpoint and table; the shared DTO is in `BatteryDecisionDto.cs`), then the
   NetDaemon app (an older Functions app answers its POST with 404, so it retries every 5 minutes without harm), then
   the frontend (a 404 reads as "no prediction kept").
-- **Deploy order:** Functions first (it links `VppEventDto`, `AxleStatusDto`, `BatteryDecisionDto`, `InverterStatusDto` and, for the
+- **Deploy order:** Functions first (it links `VppEventDto`, `AxleStatusDto`, `BatteryDecisionDto`, `InverterStatusDto`, `BatteryPlanDto`'s
+  `eventExceedsBattery` and `BatteryPlanPointDto`'s `reserveCapped` and, for the
   projection, `BatteryProjectionPointDto` (with `carKwh`) and `DeviceSettingsDto`'s `carCharger.expectedCharging`, and drops
   unknown energy fields), then the NetDaemon app on each house (it then reports its public key), then the frontend,
   then enter each house's token on the website.
