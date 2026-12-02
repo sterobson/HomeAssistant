@@ -48,6 +48,10 @@ internal class BatteryControlService
 
     private readonly IAutoPlanService _autoPlans;
     private AutoPlan? _publishedAutoPlan;
+    private AutoProjection? _publishedProjection;
+
+    /// <summary>Set when rules or VPP events change, so the next pass re-makes the 7-day projection at once.</summary>
+    private bool _forceProjection;
     private VppEvent? _lastPlanEvent;
     private VppBatteryFacts? _lastPlanFacts;
     private IReadOnlyList<PricePoint>? _lastPlanPrices;
@@ -136,6 +140,7 @@ internal class BatteryControlService
             try
             {
                 _currentRules = await _rulesPersistence.GetRulesAsync();
+                _forceProjection = true;
                 _logger.LogInformation("Battery zone rules updated via SignalR, now have {Count} rules", _currentRules.Rules.Count);
                 await SetBatteryState("rules updated");
             }
@@ -206,6 +211,7 @@ internal class BatteryControlService
         {
             try
             {
+                _forceProjection = true;
                 ScheduleVppTriggers();
                 await SetBatteryState("VPP events changed");
             }
@@ -584,6 +590,11 @@ internal class BatteryControlService
                 );
             }
 
+            // The 7-day projection goes last, once the battery has been told what to do: it must never delay that.
+            await UpdateProjectionAsync(resolvedZones, activeZone, homeBatteryChargePct, desiredHomeBatteryState, isCarCharging,
+                force: _forceProjection || isCarCharging != _previousIsCarCharging);
+            _forceProjection = false;
+
             _previousHomeBatteryChargePct = homeBatteryChargePct;
             _previousIsCarCharging = isCarCharging;
             _previousUnitPriceRate = currentUnitPriceRate;
@@ -825,7 +836,11 @@ internal class BatteryControlService
         bool autoChanged = auto != _publishedAutoPlan
             && (auto == null || _publishedAutoPlan == null || now - _publishedPlanAt >= TimeSpan.FromMinutes(5));
         bool stale = eventStart != null && now - _publishedPlanAt >= TimeSpan.FromMinutes(15);
-        if (!changed && !autoChanged && !stale)
+
+        // The projection is re-made at most every 15 minutes, so a new one is always worth publishing.
+        AutoProjection? projection = _autoPlans.LatestProjection;
+        bool projectionChanged = projection != _publishedProjection;
+        if (!changed && !autoChanged && !stale && !projectionChanged)
         {
             return;
         }
@@ -833,6 +848,7 @@ internal class BatteryControlService
         _publishedPlanEventStart = eventStart;
         _publishedPlanAt = now;
         _publishedAutoPlan = auto;
+        _publishedProjection = projection;
 
         BatteryPlanDto plan = new() { GeneratedAt = now.UtcDateTime.ToString("O") };
         if (auto != null && _homeBattery.BatteryCapacitykWh > 0)
@@ -842,14 +858,7 @@ internal class BatteryControlService
             {
                 At = s.Start.UtcDateTime.ToString("O"),
                 Hours = Math.Round(s.Hours, 3),
-                Action = s.Action switch
-                {
-                    AutoAction.Charge => "charge",
-                    AutoAction.Hold => "hold",
-                    AutoAction.Export => "export",
-                    AutoAction.FeedIn => "feedIn",
-                    _ => "selfUse",
-                },
+                Action = ProjectionPoints.ActionName(s.Action),
                 SocPercent = Math.Round(s.SocEndKwh / capacity * 100, 1),
                 SolarKwh = Math.Round(s.SolarKwh, 3),
                 LoadKwh = Math.Round(s.LoadKwh, 3),
@@ -859,6 +868,11 @@ internal class BatteryControlService
                 Reason = s.Reason
             })];
         }
+        if (projection != null && _homeBattery.BatteryCapacitykWh > 0)
+        {
+            plan.Projection = ProjectionPoints.Hourly(projection, _homeBattery.BatteryCapacitykWh);
+        }
+
         if (nextEvent != null && facts != null && prices != null)
         {
             plan.Event = new VppEventDto
@@ -896,35 +910,101 @@ internal class BatteryControlService
         DateTimeOffset nowUtc = _timeProvider.GetUtcNow();
         DateTime localMidnight = _timeProvider.GetLocalNow().DateTime.Date;
         double floor = autoZone.TargetPercent > 0 ? autoZone.TargetPercent : VppDefaultFloorPercent;
-
-        SlotRule RuleAt(DateTime local)
-        {
-            int minute = (int)Math.Floor((local - localMidnight).TotalMinutes) % 1440;
-            ResolvedZone? zone = FindBestZone(zones, minute < 0 ? minute + 1440 : minute);
-            return zone?.Action switch
-            {
-                BatteryZoneAction.Auto => new SlotRule.Free(),
-                BatteryZoneAction.Import => new SlotRule.ChargeTo(capacity * zone.TargetPercent / 100),
-                BatteryZoneAction.Export => new SlotRule.ExportTo(capacity * zone.TargetPercent / 100),
-                _ => new SlotRule.SelfUseOnly(),
-            };
-        }
-
-        AutoAction current = state switch
-        {
-            BatteryState.ForceCharging => AutoAction.Charge,
-            BatteryState.ForceDischarging => AutoAction.Export,
-            BatteryState.Stopped => AutoAction.Hold,
-            BatteryState.FeedInPriority => AutoAction.FeedIn,
-            _ => AutoAction.SelfUse,
-        };
+        AutoAction current = ToAutoAction(state);
 
         double exportLimitW = _homeBattery.MaximumExportRateW > 0 ? _homeBattery.MaximumExportRateW : VppDefaultExportLimitW;
         AutoPlanRequest request = new(nowUtc, soc, current, floor, BuildPricePoints(), _vppEvents.EventsBetween(nowUtc, nowUtc.AddDays(2)),
-            RuleAt, isCarCharging, capacity, exportLimitW, VppMaxChargeKw, AutoDischargeKw);
+            local => RuleAt(zones, capacity, localMidnight, local), isCarCharging, capacity, exportLimitW, VppMaxChargeKw, AutoDischargeKw);
         AutoPlan? plan = await _autoPlans.GetPlanAsync(request, force);
         PublishPlanIfDue(_lastPlanEvent, _lastPlanFacts, _lastPlanPrices);
         return plan?.First;
+    }
+
+    /// <summary>
+    /// The battery rule in force at a local time, for slots the planner may not choose freely: an Auto zone is free, a
+    /// charge or export zone a target, no zone self-use. Minutes wrap at midnight, so the zones repeat every day, which is
+    /// how far past the days Octopus has published rates for the projection reads them.
+    /// </summary>
+    internal static SlotRule RuleAt(List<ResolvedZone> zones, double capacityKwh, DateTime localMidnight, DateTime local)
+    {
+        int minute = (int)Math.Floor((local - localMidnight).TotalMinutes) % 1440;
+        ResolvedZone? zone = FindBestZone(zones, minute < 0 ? minute + 1440 : minute);
+        return zone?.Action switch
+        {
+            BatteryZoneAction.Auto => new SlotRule.Free(),
+            BatteryZoneAction.Import => new SlotRule.ChargeTo(capacityKwh * zone.TargetPercent / 100),
+            BatteryZoneAction.Export => new SlotRule.ExportTo(capacityKwh * zone.TargetPercent / 100),
+            _ => new SlotRule.SelfUseOnly(),
+        };
+    }
+
+    internal static AutoAction ToAutoAction(BatteryState state) => state switch
+    {
+        BatteryState.ForceCharging => AutoAction.Charge,
+        BatteryState.ForceDischarging => AutoAction.Export,
+        BatteryState.Stopped => AutoAction.Hold,
+        BatteryState.FeedInPriority => AutoAction.FeedIn,
+        _ => AutoAction.SelfUse,
+    };
+
+    /// <summary>
+    /// The least charge the projection keeps: the active Auto zone's target, or else the highest of the Auto zones' (one
+    /// floor serves the whole plan), or with no Auto zone the inverter's own minimum.
+    /// </summary>
+    internal static double ProjectionFloorPercent(List<ResolvedZone> zones, ResolvedZone? activeZone, double? minDischargePercent)
+    {
+        if (activeZone?.Action == BatteryZoneAction.Auto && activeZone.TargetPercent > 0)
+        {
+            return activeZone.TargetPercent;
+        }
+
+        List<ResolvedZone> autoZones = [.. zones.Where(z => z.Action == BatteryZoneAction.Auto)];
+        if (autoZones.Count > 0)
+        {
+            double highest = autoZones.Max(z => z.TargetPercent);
+            return highest > 0 ? highest : VppDefaultFloorPercent;
+        }
+
+        return minDischargePercent ?? VppDefaultFloorPercent;
+    }
+
+    /// <summary>
+    /// Makes the 7-day projection (owner, 2026-12-02), whether or not there is an Auto zone: the planner run from the
+    /// real charge over the forecast solar and use, the prices, Octopus's planned dispatches, VPP export events, and the
+    /// zone rules as they would apply, so it shows Auto's behaviour where there is an Auto zone and what the manual rules
+    /// will do elsewhere. Nothing here may stop the battery being controlled.
+    /// </summary>
+    private async Task UpdateProjectionAsync(List<ResolvedZone> zones, ResolvedZone? activeZone, double? soc, BatteryState state,
+        bool isCarCharging, bool force)
+    {
+        try
+        {
+            double capacity = _homeBattery.BatteryCapacitykWh;
+            if (capacity <= 0 || !soc.HasValue)
+            {
+                return;
+            }
+
+            DateTimeOffset nowUtc = _timeProvider.GetUtcNow();
+            DateTime localMidnight = _timeProvider.GetLocalNow().DateTime.Date;
+            DeviceSettingsDto? settings = await _deviceSettingsPersistence.GetSettingsAsync();
+            double floor = ProjectionFloorPercent(zones, activeZone, settings?.Battery?.MinDischargePercent);
+            double exportLimitW = _homeBattery.MaximumExportRateW > 0 ? _homeBattery.MaximumExportRateW : VppDefaultExportLimitW;
+
+            // The events up to the end of the projection's last day, with a day to spare for the offset.
+            AutoPlanRequest request = new(nowUtc, soc.Value, ToAutoAction(state), floor, BuildPricePoints(),
+                _vppEvents.EventsBetween(nowUtc, nowUtc.AddDays(AutoPlanService.ProjectionDays + 1)),
+                local => RuleAt(zones, capacity, localMidnight, local), isCarCharging, capacity, exportLimitW, VppMaxChargeKw, AutoDischargeKw);
+            AutoProjection? projection = await _autoPlans.GetProjectionAsync(request, force);
+            if (projection != null)
+            {
+                PublishPlanIfDue(_lastPlanEvent, _lastPlanFacts, _lastPlanPrices);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not make the battery projection");
+        }
     }
 
     /// <summary>The inverter's own limit on discharge (SolaX X1-IES-8.0kW).</summary>
