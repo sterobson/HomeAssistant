@@ -212,6 +212,8 @@ commented-out code in `services/heatingApi.js`. The live names are the kebab-cas
 components must be registered explicitly. Theme colours are CSS custom properties, so
 charts read them via `getComputedStyle` in `onMounted` rather than hard-coding hex values.
 
+Every Chart.js chart registers `chartPixelRatioGuard` (`utils/chartPixelRatioGuard.js`, since 2026-12-02): before each draw it puts the canvas's pixel-ratio scale back if the 2D context has lost it, and it redraws on `contextrestored`, `visibilitychange` and `pageshow`. Without it, a context reset to an identity transform (reproduced by `ctx.resetTransform()` plus `chart.render()` at 375×812, ratio 2) draws the whole chart into the top-left quarter, because Chart.js sets the scale only when the canvas size or ratio changes. The guess that Android Chrome does this when the app is backgrounded is inferred from the owner's report, not observed on the phone. A new Chart.js chart must register it too.
+
 `BoilerHistoryModal.vue` (since 2026-10-21, opened from the boiler status on the heating page) is not a Chart.js
 chart: the boiler is one on/off state over time, so it is a timeline strip of stretches positioned by time, with a
 headline total, a hover readout, a legend of the states shown and a table of the changes. The cutting into stretches
