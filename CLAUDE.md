@@ -763,7 +763,7 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
 ## Push notifications (built 2026-12-02, not yet deployed or tried on a real phone)
 
 The owner asked for notifications on the installed web app (PWA), each type switchable. The agreed list is
-[docs/NOTIFICATIONS-PLAN.md](docs/NOTIFICATIONS-PLAN.md) (13 types, who decides, defaults, quiet hours). Three parts:
+[docs/NOTIFICATIONS-PLAN.md](docs/NOTIFICATIONS-PLAN.md) (14 types, who decides, defaults, quiet hours). Three parts:
 
 - **Frontend** ([README](Frontend/README.md)): a hand-written service worker `Frontend/public/sw.js` with only `push` and
   `notificationclick` handlers. **It caches nothing**: no `fetch` handler, no `caches`, so a deploy can never be shadowed by an
@@ -783,9 +783,9 @@ The owner asked for notifications on the installed web app (PWA), each type swit
   send; it posts to `push-send` with `Push:SendKey` from `appsettings.secrets.*` (no key: it decides and sends nothing, and
   says so once in the log). The app holds no VAPID keys.
 
-**The 13 types** (ids shared in `Backend/App/Shared/Notifications/PushNotificationDtos.cs` and `NOTIFICATION_TYPES` in the
+**The 14 types** (ids shared in `Backend/App/Shared/Notifications/PushNotificationDtos.cs` and `NOTIFICATION_TYPES` in the
 frontend; all on by default except `importCostHigh` and `solarWasted`): `vppAnnounced`, `vppCancelled`, `vppStartingSoon`,
-`vppResult`, `inverterIgnoringCommands`, `batteryFloorBeforeCheap`, `importCostHigh`, `solarWasted`, `appOffline`,
+`vppResult`, `inverterIgnoringCommands`, `batteryFloorBeforeCheap`, `importCostHigh`, `solarWasted`, `pricesMissing`, `appOffline`,
 `thermometerSilent`, `valveFault`, `boilerRelayUnavailable`, `deviceBatteryLow`.
 
 Where each reads from:
@@ -800,6 +800,12 @@ Where each reads from:
   faults, relay unavailable in relay mode); the relay must be unavailable 10 minutes. Device batteries: `DeviceBatteryPushService`
   hands each day's readings to `DeviceBatteryLevelStore`; a cell is low when two daily readings in a row are ≤ 20%, and stays
   listed until over 30%.
+- Prices (`pricesMissing`): `BatteryControlService.GetPriceFacts()`, its cached price slots for today and tomorrow (a fetch that finds
+  nothing leaves none; a rate missing on one side is priced **0**), judged by the pure `PriceHealth`: no slots, nothing covering now,
+  NaN/infinite/impossible (> 200p or < -100p), every price on a side ≤ 0 for the rest of the day, or an **exact** zero for 2 h or more.
+  **Negative prices are genuine** (Agile) and never flagged. Tomorrow is due from 17:00; it must last 15 minutes; an import-side problem
+  **breaks through quiet hours** (the overnight cheap-window charge cannot be planned); reminder 12 h; "Prices are back" when it clears.
+  Not covered: the HA import-rate *sensor* unavailable while Octopus REST is fine (it spoils history costs, gotcha 36, not planning).
 - Projection: `IAutoPlanService.LatestProjection` (ignored if over an hour old): `importCostHigh` (Σ import kWh × import pence for the
   local 17:00–midnight slots, checked 12:00–23:00, against the house's threshold, default **200p**), `solarWasted` (≥ 2 kWh of
   `clippedKwh` in today's remaining slots), `batteryFloorBeforeCheap` (a slot within 24 h at ≤ floor + 1.5% **importing at a non-cheap

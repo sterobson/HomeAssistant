@@ -102,6 +102,11 @@ public static partial class NotificationDecider
     /// <summary>A "cleared" message is sent only for an alert sent within this long.</summary>
     public static readonly TimeSpan ClearedValidFor = TimeSpan.FromDays(3);
 
+    /// <summary>Prices must be bad this long before it is worth a message: they are re-read often and a failed fetch usually mends itself.</summary>
+    public static readonly TimeSpan PricesMissingAfter = TimeSpan.FromMinutes(15);
+
+    public static readonly TimeSpan PricesReminderEvery = TimeSpan.FromHours(12);
+
     public const int MaxPerHour = 6;
 
     public const int MaxPerTypePerHour = 2;
@@ -129,6 +134,7 @@ public static partial class NotificationDecider
         .. ThermometerEpisodes(inputs).Select(e => EpisodeKey(NotificationTypes.ThermometerSilent, e.Entity)),
         .. ValveEpisodes(inputs).Select(e => EpisodeKey(NotificationTypes.ValveFault, e.Entity)),
         .. RelayEpisodes(inputs, debounce: false).Select(e => EpisodeKey(NotificationTypes.BoilerRelayUnavailable, e.Entity)),
+        .. PriceEpisodes(inputs, debounce: false).Select(e => EpisodeKey(NotificationTypes.PricesMissing, e.Entity)),
         .. LowBatteryEpisodes(inputs).Select(e => EpisodeKey(NotificationTypes.DeviceBatteryLow, e.Entity))
     ];
 
@@ -152,6 +158,8 @@ public static partial class NotificationDecider
         candidates.AddRange(Episodes(inputs, sent, NotificationTypes.ValveFault, ValveEpisodes(inputs), reminderEvery: null, followUp: null, OneDay));
         candidates.AddRange(Episodes(inputs, sent, NotificationTypes.BoilerRelayUnavailable, RelayEpisodes(inputs, debounce: true), reminderEvery: null,
             followUp: _ => ("The boiler relay is available again", "The app can switch the boiler again."), ThreeHours));
+        candidates.AddRange(Episodes(inputs, sent, NotificationTypes.PricesMissing, PriceEpisodes(inputs, debounce: true), PricesReminderEvery,
+            followUp: _ => ("Prices are back", "The battery has import and export prices to plan with again."), 6 * 3600));
         candidates.AddRange(Merge(Episodes(inputs, sent, NotificationTypes.DeviceBatteryLow, LowBatteryEpisodes(inputs), reminderEvery: null, followUp: null, OneDay),
             MergeLowBatteries));
 
@@ -488,6 +496,32 @@ public static partial class NotificationDecider
         }
 
         return [new Episode("relay", "The boiler relay is unavailable", "The app cannot switch the boiler, so there may be no heating.", HeatingUrl)];
+    }
+
+    /// <summary>
+    /// (9b) The prices the battery plans with are missing or unusable (<see cref="PriceHealth"/>), for 15 minutes (a failed fetch
+    /// often mends itself). One episode for the lot. It breaks through quiet hours when an import price is at fault, because
+    /// without import prices the cheap-window charge cannot be planned, and that is what an owner can still act on at night.
+    /// </summary>
+    private static List<Episode> PriceEpisodes(NotificationInputs inputs, bool debounce)
+    {
+        PriceFacts? prices = inputs.FactsOrNone.Prices;
+        if (prices == null)
+        {
+            return [];
+        }
+
+        DateTime local = TimeZoneInfo.ConvertTime(inputs.Now, inputs.Zone).DateTime;
+        List<PriceProblem> problems = PriceHealth.Assess(prices, local.Hour * 60 + local.Minute, PriceHealth.IsTomorrowDue(local.Hour));
+        if (problems.Count == 0 || (debounce && inputs.Now - inputs.StartOf(NotificationTypes.PricesMissing, "prices") < PricesMissingAfter))
+        {
+            return [];
+        }
+
+        bool import = problems.Any(p => p.Import);
+        string listed = string.Join("; ", problems.Take(3).Select(p => p.Description)) + (problems.Count > 3 ? $"; and {problems.Count - 3} more" : string.Empty);
+        string body = $"{listed}. " + (import ? "The battery can't plan the cheap window until they are back." : "The battery plans with what it has until they are back.");
+        return [new Episode("prices", "Electricity prices are missing", body, BatteryUrl, Bypass: import)];
     }
 
     private static List<Episode> LowBatteryEpisodes(NotificationInputs inputs) =>

@@ -14,7 +14,7 @@ Status: **proposal, for the owner to approve before any more is built.** Written
 
 ## Summary
 
-Thirteen types in five groups. "Decided in" says which program notices it: the NetDaemon app knows the house's state, but cannot
+Fourteen types in five groups. "Decided in" says which program notices it: the NetDaemon app knows the house's state, but cannot
 report its own death, so the offline alert is decided by a timer in the Functions app that runs every 6 hours.
 
 | # | Type | Group | Default | Quiet hours | Decided in |
@@ -27,6 +27,7 @@ report its own death, so the offline alert is decided by a timer in the Function
 | 6 | Battery will run out before the cheap rate | Battery | on | held | NetDaemon |
 | 7 | High import cost tonight | Battery | **off** | held | NetDaemon |
 | 8 | Solar being wasted today | Battery | **off** | held | NetDaemon |
+| 8b | Electricity prices are missing | Battery | on | held, **breaks through** when an import price is at fault | NetDaemon |
 | 9 | The house app stopped reporting | System | on | held | **Functions timer** |
 | 10 | A thermometer went silent | Heating | on | held | NetDaemon |
 | 11 | A radiator valve fault | Heating | on | held | NetDaemon |
@@ -169,6 +170,33 @@ only after the Functions app accepted the send.
 - *At most:* once per local day. *Quiet hours:* held.
 - *Default:* **off.** It only happens in summer, and what the owner can do about it is minor (run something heavy). Kept because
   it costs nothing to offer, but the owner has not asked for it, so it should not buzz anyone unasked.
+
+**8b. Electricity prices are missing** (`pricesMissing`, added 2026-12-02 at the owner's request: "a notification if we don't have
+import or export prices, so they are zero, or null, or NaN")
+- *Purpose:* the battery plans from import and export prices. With none, or rubbish ones, it cannot plan the cheap-window charge.
+- *Where it is decided:* in the NetDaemon app, from the prices the battery controller is planning with
+  (`BatteryControlService`'s cached slots for today and tomorrow, which are Octopus's rates after `FallbackElectricityRatesReader`
+  has used Home Assistant's rates where Octopus's REST returned nothing). A fetch that finds nothing leaves no slots; a slot with
+  a rate missing on one side is priced **0**, so "missing" and "zero" arrive looking alike. Each house's app knows its own tariff.
+- *Trigger* (pure, `PriceHealth`), for the rest of today and, from 17:00, tomorrow, **continuously for 15 minutes**:
+  - no slots at all (today; tomorrow once due: an hour past when Agile publishes, and fixed tariffs have them long before);
+  - nothing covering now, or tomorrow's first price starting after 00:30;
+  - a price that is NaN or infinite, or impossible (over 200p/kWh or below -100p);
+  - every price on a side zero or below for the rest of the day (2 hours or more left, or it proves nothing);
+  - an **exact** zero held for 2 hours or more in a row.
+- *What is NOT a problem:* Octopus Agile genuinely goes to zero and below. An isolated zero, a few negative slots, or a whole
+  night of -3p are real prices and never flagged: **negative prices are genuine**; an exact 0.00 held for hours is what a missing
+  rate looks like. (Tested with each case.)
+- *Not covered:* the live import-rate *sensor* in Home Assistant reading unavailable (HOME-ASSISTANT.md gotcha 36) while Octopus's
+  REST rates are fine: that spoils the energy-history costs (0p), not what the battery plans with, and the app cannot tell "not
+  configured" from "unavailable" there.
+- *Text:* "Electricity prices are missing. There are no import or export prices for tomorrow yet. The battery can't plan the cheap
+  window until they are back." (Up to three problems are listed, then "and N more". With only the export side at fault the last
+  sentence is "The battery plans with what it has until they are back.")
+- *At most:* once per outage, a reminder every 12 hours while it lasts, one "Prices are back" message when it clears.
+- *Default:* on. *Who:* as 1. *Quiet hours:* held, **except** when an import price is at fault, which breaks through: without
+  import prices the overnight cheap-window charge cannot be planned, and that is what can still be fixed at night. The 15-minute
+  wait keeps a failed fetch that mends itself from waking anyone.
 
 ### System
 

@@ -139,10 +139,10 @@ telling the owner and asks `push-send`, which delivers it to every device of the
 Like everything here the house ID keys subscribing a device and choosing what it receives, so **anyone with it can
 subscribe devices**; but it cannot *send*: `push-send` also needs the separate **send key** (below), so the house ID alone
 cannot make the owner's phones buzz. Types and their ids are the shared `Backend/App/Shared/Notifications/PushNotificationDtos.cs`
-(13 of them, plus `test`, which is reserved for the test button and is always delivered to the device that asked).
+(14 of them, plus `test`, which is reserved for the test button and is always delivered to the device that asked).
 `deviceId` is a GUID the web app makes up once per browser install.
 
-**The 13 types**, in the order the web app lists them. A type with no stored choice takes its **default**
+**The 14 types**, in the order the web app lists them. A type with no stored choice takes its **default**
 (`NotificationTypes.DefaultOn`): on, except `importCostHigh` and `solarWasted`, which a device must turn on. So a type added
 later reaches a device that never chose it only if it is on by default, and never buzzes one that did not ask for an
 opt-in type. (This replaces the first version, in which a type with no choice counted as on.)
@@ -150,7 +150,7 @@ opt-in type. (This replaces the first version, in which a type with no choice co
 | Group | Ids (default on unless marked off) |
 |---|---|
 | Energy (Axle VPP) | `vppAnnounced`, `vppCancelled`, `vppStartingSoon`, `vppResult` |
-| Battery and inverter | `inverterIgnoringCommands`, `batteryFloorBeforeCheap`, `importCostHigh` (**off**), `solarWasted` (**off**) |
+| Battery and inverter | `inverterIgnoringCommands`, `batteryFloorBeforeCheap`, `importCostHigh` (**off**), `solarWasted` (**off**), `pricesMissing` |
 | System | `appOffline` |
 | Heating | `thermometerSilent`, `valveFault`, `boilerRelayUnavailable` |
 | Devices | `deviceBatteryLow` |

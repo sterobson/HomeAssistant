@@ -31,7 +31,7 @@ import {
 // The server's ids, in the order the server lists them (NotificationTypes.All in PushNotificationDtos.cs).
 const IDS = [
   'vppAnnounced', 'vppCancelled', 'vppStartingSoon', 'vppResult',
-  'inverterIgnoringCommands', 'batteryFloorBeforeCheap', 'importCostHigh', 'solarWasted',
+  'inverterIgnoringCommands', 'batteryFloorBeforeCheap', 'importCostHigh', 'solarWasted', 'pricesMissing',
   'appOffline',
   'thermometerSilent', 'valveFault', 'boilerRelayUnavailable',
   'deviceBatteryLow'
@@ -40,14 +40,14 @@ const IDS = [
 const OFF_BY_DEFAULT = ['importCostHigh', 'solarWasted']
 
 describe('NOTIFICATION_TYPES', () => {
-  it('lists the thirteen server ids in order', () => {
+  it('lists the fourteen server ids in order', () => {
     expect(NOTIFICATION_TYPES.map(type => type.id)).toEqual(IDS)
-    expect(new Set(IDS).size).toBe(13)
+    expect(new Set(IDS).size).toBe(14)
   })
 
   it('has the groups in order, each type in one group', () => {
     expect(NOTIFICATION_GROUPS.map(group => group.id)).toEqual(['energy', 'battery', 'system', 'heating', 'devices'])
-    expect(NOTIFICATION_GROUPS.map(group => group.types.length)).toEqual([4, 4, 1, 3, 1])
+    expect(NOTIFICATION_GROUPS.map(group => group.types.length)).toEqual([4, 5, 1, 3, 1])
     expect(NOTIFICATION_TYPES.find(type => type.id === 'appOffline').groupId).toBe('system')
     expect(NOTIFICATION_TYPES.find(type => type.id === 'solarWasted').groupId).toBe('battery')
   })
@@ -63,6 +63,7 @@ describe('NOTIFICATION_TYPES', () => {
       batteryFloorBeforeCheap: 'Battery will run out before the cheap rate',
       importCostHigh: 'High import cost tonight',
       solarWasted: 'Solar being wasted today',
+      pricesMissing: 'Electricity prices missing',
       appOffline: 'The house app stopped reporting',
       thermometerSilent: 'A thermometer went silent',
       valveFault: 'A radiator valve fault',

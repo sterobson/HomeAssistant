@@ -44,6 +44,7 @@ internal class PushNotificationService
     private readonly IInverterHealthSource? _inverter;
     private readonly IHeatingFacts? _heating;
     private readonly IVppHourLedger? _vppHours;
+    private readonly IPriceHealthSource? _prices;
     private readonly IDeviceBatteryLevels? _deviceBatteries;
     private readonly EpisodeLedger _episodes;
     private readonly SemaphoreSlim _lock = new(1, 1);
@@ -55,7 +56,7 @@ internal class PushNotificationService
         WebSynchronisationConfiguration webConfiguration, TimeProvider timeProvider, IScheduler scheduler,
         ILogger<PushNotificationService> logger, IGracefulShutdownService shutdownService,
         IInverterHealthSource? inverter = null, IHeatingFacts? heating = null, IVppHourLedger? vppHours = null,
-        IDeviceBatteryLevels? deviceBatteries = null, EpisodeLedger? episodes = null)
+        IDeviceBatteryLevels? deviceBatteries = null, EpisodeLedger? episodes = null, IPriceHealthSource? prices = null)
     {
         _autoPlans = autoPlans;
         _vppEvents = vppEvents;
@@ -71,6 +72,7 @@ internal class PushNotificationService
         _inverter = inverter;
         _heating = heating;
         _vppHours = vppHours;
+        _prices = prices;
         _deviceBatteries = deviceBatteries;
         _episodes = episodes ?? new EpisodeLedger(null, null);
     }
@@ -182,7 +184,8 @@ internal class PushNotificationService
             heating.RelayUnavailable,
             low,
             results,
-            _vppEvents.CancelledEventsBetween(now, now.AddDays(14)));
+            _vppEvents.CancelledEventsBetween(now, now.AddDays(14)),
+            _prices?.GetPriceFacts());
     }
 
     private IReadOnlyList<ProjectedSlot> ProjectedSlots(DateTimeOffset now)

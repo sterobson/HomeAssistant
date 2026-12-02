@@ -40,6 +40,9 @@ public static class NotificationTypes
     /// <summary>The projection expects solar to be wasted today (battery full, export at its limit).</summary>
     public const string SolarWasted = "solarWasted";
 
+    /// <summary>The prices the battery plans with are missing, NaN, zero for hours or impossible.</summary>
+    public const string PricesMissing = "pricesMissing";
+
     // System
 
     /// <summary>The NetDaemon app has stopped reporting. Decided by a timer in the Functions app.</summary>
@@ -75,6 +78,7 @@ public static class NotificationTypes
         BatteryFloorBeforeCheap,
         ImportCostHigh,
         SolarWasted,
+        PricesMissing,
         AppOffline,
         ThermometerSilent,
         ValveFault,

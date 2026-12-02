@@ -144,6 +144,7 @@ try
                 .AddSingleton<IDeviceBatteryLevels, DeviceBatteryLevelStore>()
                 .AddSingleton<IHeatingFacts, HeatingFacts>()
                 .AddScoped<IInverterHealthSource>(provider => provider.GetRequiredService<BatteryControlService>())
+                .AddScoped<IPriceHealthSource>(provider => provider.GetRequiredService<BatteryControlService>())
                 .AddScoped<PushNotificationService>()
                 .AddHttpClient<IPushNotificationApiClient, PushNotificationApiClient>((serviceProvider, client) =>
                 {

@@ -65,6 +65,12 @@ export const NOTIFICATION_GROUPS = [
         label: 'Solar being wasted today',
         description: 'The battery will be full and export is at its limit, so solar is going to waste.',
         defaultOn: false
+      },
+      {
+        id: 'pricesMissing',
+        label: 'Electricity prices missing',
+        description: 'Import or export prices for today or tomorrow are missing, zero for hours or not a number, so the battery cannot plan.',
+        defaultOn: true
       }
     ]
   },

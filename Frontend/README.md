@@ -262,7 +262,7 @@ time from `GET push-config`.
   NetDaemon app reads them. The threshold is typed in pounds and saved on blur or Enter, not per keystroke, and is greyed
   (still editable) while "High import cost tonight" is off for this device. **Deploy the Functions app first**: a
   `DeviceSettingsDto` without `notifications` drops it on the next save.
-- **The thirteen types** (`NOTIFICATION_GROUPS` / `NOTIFICATION_TYPES` in
+- **The fourteen types** (`NOTIFICATION_GROUPS` / `NOTIFICATION_TYPES` in
   [utils/pushNotifications.js](src/utils/pushNotifications.js); the ids are the server's, in
   `Backend/App/Shared/Notifications/PushNotificationDtos.cs`, and must stay in step). A type with no stored choice takes
   its own default, so a type added later never switches itself on for a device that did not ask:

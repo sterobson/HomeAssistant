@@ -16,7 +16,7 @@ using System.Threading.Tasks;
 
 namespace HomeAssistant.Services.Energy;
 
-internal class BatteryControlService : IInverterHealthSource
+internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
 {
     private readonly IScheduler _scheduler;
     private readonly IElectricityMeter _electricityMeter;
@@ -808,6 +808,11 @@ internal class BatteryControlService : IInverterHealthSource
             }
         });
     }
+
+    /// <summary>The prices the controller is planning with, for the "electricity prices are missing" notification.</summary>
+    public PriceFacts GetPriceFacts() => new(
+        [.. _cachedPricingSlots.Select(s => new PriceSlot(s.TimeMinutes, s.ImportPrice, s.ExportPrice))],
+        [.. _cachedNextDayPricingSlots.Select(s => new PriceSlot(s.TimeMinutes, s.ImportPrice, s.ExportPrice))]);
 
     /// <summary>What the inverter is doing with the battery's commands, for the "inverter ignoring the battery" notification.</summary>
     public InverterFacts GetInverterFacts()

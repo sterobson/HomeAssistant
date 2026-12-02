@@ -69,7 +69,8 @@ public record NotificationFacts(
     bool RelayUnavailable = false,
     IReadOnlyList<LowBattery>? LowBatteries = null,
     IReadOnlyList<VppResultFact>? VppResults = null,
-    IReadOnlyList<VppEvent>? CancelledEvents = null)
+    IReadOnlyList<VppEvent>? CancelledEvents = null,
+    PriceFacts? Prices = null)
 {
     public static readonly NotificationFacts None = new();
 
