@@ -83,6 +83,20 @@ public class BatterySettingsDto
     /// Functions project, or a save drops them.
     /// </summary>
     public List<UsageBoostDto>? UsageBoosts { get; set; }
+
+    /// <summary>
+    /// Whether the planner tunes its use and solar forecasts from how wrong they have been (2026-12-02). <c>null</c> (never
+    /// set) and <c>true</c> mean on; <c>false</c> makes the planner use its constants (use ×1.1, solar ×1.0). Keep in step
+    /// with the copy in the Functions project, or a save drops it.
+    /// </summary>
+    public bool? ForecastTuning { get; set; }
+
+    /// <summary>
+    /// Whether the tuned solar factors are used too (2026-12-02). <c>null</c> and <c>false</c>: solar stays as forecast, only house use is
+    /// tuned. The replay found tuned solar earns about £3 more over Mar–Nov but loses 16 kWh more solar, so it is the owner's call. Keep in step
+    /// with the Functions copy.
+    /// </summary>
+    public bool? ForecastTuningSolar { get; set; }
 }
 
 /// <summary>One usage boost: <see cref="Kwh"/> used evenly between <see cref="Start"/> and <see cref="End"/>. Keep in step with the Functions copy.</summary>

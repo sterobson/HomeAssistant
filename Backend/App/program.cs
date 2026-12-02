@@ -147,6 +147,9 @@ try
                 // Auto battery zones (owner, 2026-12-01): Open-Meteo sunlight forecast and the half-hourly planner.
                 .AddHttpClient<ISunlightForecast, OpenMeteoClient>()
                 .Services
+                // The forecasts tune themselves from how wrong they have been (owner, 2026-12-02); the planner reads its factors.
+                .AddScoped<IForecastTuningStore, ForecastTuningStore>()
+                .AddScoped<IForecastTuning, ForecastTuningService>()
                 .AddScoped<IAutoPlanService, AutoPlanService>()
                 // The battery page's "What if?" panel: re-plans the week with scaled inputs on request (owner, 2026-12-02).
                 .AddHttpClient<IBatteryScenarioApiClient, BatteryScenarioApiClient>((serviceProvider, client) =>

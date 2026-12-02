@@ -517,9 +517,22 @@ in the day, hours not recorded, netting the grid per hour, cost turning into inc
 only wall hours present on both sides are summed (the note says "Compared over N hours" when that is not the whole day);
 import and export are netted per hour on both sides, because the prediction's are gross and the history's `gridKwh` is
 net; the cost difference is money, never a percentage; a prediction under 0.5 kWh gets no percentage (December
-solar), and house use then stands in for the sentence. The prediction **leaves out the car and plans use at ×1.1**, so
+solar), and house use then stands in for the sentence. The prediction **leaves out the car and plans use with a safety margin on top** (×1.1 before forecast tuning), so
 real use, import and cost run higher on a car-charging day: the panel says so and does not adjust. Seen rendered only
 against a made-up mock API at 375×812 and desktop size.
+
+**Forecast tuning note** (owner request, 2026-12-02; backend not yet live; seen rendered only against a made-up stub API at
+375×812 and 1280×900). Under the forecast recap, on the hourly **Energy** and **Cost** charts (any day),
+[ForecastTuningNote](src/components/ForecastTuningNote.vue) says what the planner plans with, from `tuning` on
+`GET battery-plan` ([normaliseTuning](src/utils/forecastTuning.js)): "Planning use at ×1.03 and solar at ×0.91 on sunny days
+and ×1.06 on dull ones, from the last 21 days." While the app is still collecting days it says so ("3 of 14 days measured",
+the constants), and with the switch off it says "Forecast tuning is off". Two checkboxes save, **Tune house use from past errors** (on by default)
+and **Also tune solar** (off by default: the replay found it loses more solar, so the page says "solar as forecast" until the owner opts in),
+`battery.forecastTuning` and `battery.forecastTuningSolar` ([useDeviceSettings.saveForecastTuning and saveForecastTuningSolar](src/composables/useDeviceSettings.js), whole-blob save like the
+usage boosts; the app re-plans at once), and a "How wrong the forecast has been" disclosure holds the table (days, real vs
+forecast, daily error, and how often the plan came out at or above what happened; about 50% is balanced), where the factors are
+heading, and the latest changes with their reasons. Nothing shows from an older app (no `tuning`). The recap's caveat about
+the use margin no longer names a number (it was "110%"), because the factor now moves. Back-end: "Self-tuning forecasts" in the root `CLAUDE.md`.
 
 **VPP earnings in costs.** Energy history points (hours, and the days from `energy-history-range`) carry
 `vppExportKwh` (net export during VPP export events) and `vppEarningsPence` (an estimate: Axle pays on smart meter

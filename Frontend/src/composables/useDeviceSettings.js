@@ -246,6 +246,44 @@ async function saveUsageBoosts(boosts) {
   })
 }
 
+// Whether the planner tunes its forecasts from how wrong they have been (device setting battery.forecastTuning, owner
+// request 2026-12-02): on unless the owner switched it off.
+const forecastTuningEnabled = computed(() => settings.value?.battery?.forecastTuning !== false)
+
+// Saves the switch, keeping everything else in the device settings blob. The NetDaemon app hears of it over the usual
+// settings-changed event and re-plans at once.
+async function saveForecastTuning(enabled) {
+  await loadSettings()
+
+  requireServerSettings('forecast tuning')
+
+  await saveSettings({
+    ...settings.value,
+    battery: {
+      ...(settings.value.battery || {}),
+      forecastTuning: enabled === true
+    }
+  })
+}
+
+// The second switch (device setting battery.forecastTuningSolar): off unless the owner turns it on, because tuned solar
+// lowered the sunny days' forecast and lost more solar in the replay (root CLAUDE.md, "Self-tuning forecasts").
+const forecastTuningSolarEnabled = computed(() => settings.value?.battery?.forecastTuningSolar === true)
+
+async function saveForecastTuningSolar(enabled) {
+  await loadSettings()
+
+  requireServerSettings('forecast tuning')
+
+  await saveSettings({
+    ...settings.value,
+    battery: {
+      ...(settings.value.battery || {}),
+      forecastTuningSolar: enabled === true
+    }
+  })
+}
+
 const isPowerMonitorConfigured = computed(() => {
   const rp = settings.value?.realtimePower
   if (!rp) return false
@@ -281,6 +319,10 @@ export function useDeviceSettings() {
     saveExpectedCarCharging,
     usageBoosts,
     saveUsageBoosts,
+    forecastTuningEnabled,
+    saveForecastTuning,
+    forecastTuningSolarEnabled,
+    saveForecastTuningSolar,
     BOILER_CONTROL_PATHS
   }
 }

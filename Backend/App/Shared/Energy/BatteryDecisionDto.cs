@@ -68,6 +68,12 @@ public class BatteryPlanDto
     /// deploy it first or an older build drops the field.
     /// </summary>
     public InverterStatusDto? Inverter { get; set; }
+
+    /// <summary>
+    /// The factors the planner's forecasts are tuned by and the error behind them (2026-12-02), null until the app has
+    /// reported them. Linked into the Functions app, which stores it as it is: deploy it first or an older build drops it.
+    /// </summary>
+    public ForecastTuningDto? Tuning { get; set; }
 }
 
 /// <summary>

@@ -28,11 +28,12 @@ public record ProjectionScenario(double LoadFactor, double SolarFactor, bool Exp
     /// at 1 / <see cref="AutoPlanner.LoadMargin"/> of itself (so the planner's margin gives it back exactly), and is not
     /// scaled: "use +20%" is the house, and the car charges what the owner said it would.
     /// </summary>
-    public List<AutoSlot> Apply(IReadOnlyList<AutoSlot> slots, IReadOnlyList<double>? carKwh = null) =>
+    /// <param name="loadMargin">The use factor the slots were built with (it is the planner's margin, <see cref="AutoPlanner.LoadMargin"/> unless tuned).</param>
+    public List<AutoSlot> Apply(IReadOnlyList<AutoSlot> slots, IReadOnlyList<double>? carKwh = null, double loadMargin = AutoPlanner.LoadMargin) =>
     [
         .. slots.Select((s, i) =>
         {
-            double car = carKwh != null && i < carKwh.Count ? carKwh[i] / AutoPlanner.LoadMargin : 0;
+            double car = carKwh != null && i < carKwh.Count ? carKwh[i] / loadMargin : 0;
             return s with
             {
                 SolarKwh = s.SolarKwh * SolarFactor,

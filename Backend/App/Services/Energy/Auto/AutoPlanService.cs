@@ -49,7 +49,20 @@ public interface IAutoPlanService
     /// too soon after the last, or before the controller has made a request.
     /// </summary>
     Task<ScenarioOutcome> GetScenarioProjectionAsync(ProjectionScenario scenario);
+
+    /// <summary>
+    /// The raw forecasts (no factor, no car, no boost) the planner has for the local <paramref name="day"/> from what it
+    /// knows now, for <see cref="ForecastTuningService"/> to measure later; null when it has no history to forecast from.
+    /// </summary>
+    Task<DayForecastRecord?> GetRawDayForecastAsync(DateOnly day, DateTimeOffset now);
+
+    /// <summary>What really happened on a past local day, for the same; null when it could not be read.</summary>
+    Task<DayActuals?> GetDayActualsAsync(DateOnly day);
 }
+
+/// <summary>A past day's real solar and house use per local hour (kWh; null where the history has no reading), use without the car.</summary>
+/// <param name="CarMeasured">The car's energy was read from the charger, not guessed from large hours.</param>
+public record DayActuals(double?[] Solar, double?[] Use, bool CarMeasured);
 
 /// <summary>A scenario's projection, or why there is none. <paramref name="Retry"/>: asking again shortly is likely to work.</summary>
 public record ScenarioOutcome(AutoProjection? Projection, string? Error, bool Retry = false);
@@ -98,6 +111,7 @@ internal class AutoPlanService : IAutoPlanService
     private readonly WebSynchronisationConfiguration _configuration;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<AutoPlanService> _logger;
+    private readonly IForecastTuning? _tuning;
     private readonly SemaphoreSlim _lock = new(1, 1);
 
     private Dictionary<DateOnly, double?[]> _pastSolar = [];
@@ -119,8 +133,9 @@ internal class AutoPlanService : IAutoPlanService
 
     public AutoPlanService(ISunlightForecast sunlight, IEnergyHistoryApiClient history, HistoryService recorder, IHaContext ha,
         IDeviceSettingsPersistenceService settings, WebSynchronisationConfiguration configuration, TimeProvider timeProvider,
-        ILogger<AutoPlanService> logger)
+        ILogger<AutoPlanService> logger, IForecastTuning? tuning = null)
     {
+        _tuning = tuning;
         _sunlight = sunlight;
         _history = history;
         _recorder = recorder;
@@ -141,13 +156,13 @@ internal class AutoPlanService : IAutoPlanService
         await _lock.WaitAsync();
         try
         {
-            (List<AutoSlot> slots, _, TimeZoneInfo zone) = await BuildSlotsAsync(request, PlanDays, includeExpectedCar: false);
+            (List<AutoSlot> slots, _, TimeZoneInfo zone, ForecastFactors factors) = await BuildSlotsAsync(request, PlanDays, includeExpectedCar: false);
             if (slots.Count == 0)
             {
                 return null;
             }
 
-            AutoPlan plan = await PlanOnLargeStackAsync(slots, BatteryFor(request), request.CapacityKwh * request.SocPercent / 100, request.CurrentAction, zone);
+            AutoPlan plan = await PlanOnLargeStackAsync(slots, BatteryFor(request, factors), request.CapacityKwh * request.SocPercent / 100, request.CurrentAction, zone);
             Latest = plan;
             _plannedAt = request.Now;
             return plan;
@@ -191,11 +206,12 @@ internal class AutoPlanService : IAutoPlanService
             List<AutoSlot> slots;
             List<double>? carKwh;
             TimeZoneInfo zone;
+            ForecastFactors factors;
             await _lock.WaitAsync();
             try
             {
                 // The owner's expected car charging is in, as in the live projection.
-                (slots, carKwh, zone) = await BuildSlotsAsync(request, ProjectionDays, includeExpectedCar: true);
+                (slots, carKwh, zone, factors) = await BuildSlotsAsync(request, ProjectionDays, includeExpectedCar: true);
             }
             finally
             {
@@ -207,8 +223,8 @@ internal class AutoPlanService : IAutoPlanService
                 return new ScenarioOutcome(null, "There is nothing to plan from yet");
             }
 
-            List<AutoSlot> scaled = scenario.Apply(slots, carKwh);
-            AutoPlan plan = await PlanOnLargeStackAsync(scaled, scenario.Apply(BatteryFor(request)), request.CapacityKwh * request.SocPercent / 100,
+            List<AutoSlot> scaled = scenario.Apply(slots, carKwh, factors.Use);
+            AutoPlan plan = await PlanOnLargeStackAsync(scaled, scenario.Apply(BatteryFor(request, factors)), request.CapacityKwh * request.SocPercent / 100,
                 scenario.StartingAction(request.CurrentAction), zone);
             return new ScenarioOutcome(new AutoProjection(scaled, scenario.Relabel(plan), now, carKwh), null);
         }
@@ -242,13 +258,13 @@ internal class AutoPlanService : IAutoPlanService
             // Whether or not it works, not again before the next interval: a failing forecast must not be retried on
             // every battery reading.
             _projectedAt = request.Now;
-            (List<AutoSlot> slots, List<double>? carKwh, TimeZoneInfo zone) = await BuildSlotsAsync(request, ProjectionDays, includeExpectedCar: true);
+            (List<AutoSlot> slots, List<double>? carKwh, TimeZoneInfo zone, ForecastFactors factors) = await BuildSlotsAsync(request, ProjectionDays, includeExpectedCar: true);
             if (slots.Count == 0)
             {
                 return LatestProjection;
             }
 
-            AutoPlan plan = await PlanOnLargeStackAsync(slots, BatteryFor(request), request.CapacityKwh * request.SocPercent / 100, request.CurrentAction, zone);
+            AutoPlan plan = await PlanOnLargeStackAsync(slots, BatteryFor(request, factors), request.CapacityKwh * request.SocPercent / 100, request.CurrentAction, zone);
             LatestProjection = new AutoProjection(slots, plan, request.Now, carKwh);
             return LatestProjection;
         }
@@ -263,11 +279,35 @@ internal class AutoPlanService : IAutoPlanService
         }
     }
 
-    private static AutoBattery BatteryFor(AutoPlanRequest request) =>
-        new(request.CapacityKwh, request.CapacityKwh * request.FloorPercent / 100, request.ChargeKw, request.DischargeKw, request.ExportLimitW / 1000);
+    /// <summary>The battery for the planner. Its load margin is the use factor (tuned, or <see cref="AutoPlanner.LoadMargin"/>); solar is scaled per day when the slots are built, so its margin stays 1.</summary>
+    private static AutoBattery BatteryFor(AutoPlanRequest request, ForecastFactors factors) =>
+        new(request.CapacityKwh, request.CapacityKwh * request.FloorPercent / 100, request.ChargeKw, request.DischargeKw, request.ExportLimitW / 1000,
+            SolarMargin: 1, LoadMargin: factors.Use);
+
+    /// <summary>
+    /// The factors to plan with now: the tuned ones, or the constants when tuning is off, unreadable or has too little to go
+    /// on. Never throws, so a fault in the tuning can only ever mean the old behaviour.
+    /// </summary>
+    private async Task<ForecastFactors> CurrentFactorsAsync()
+    {
+        if (_tuning == null)
+        {
+            return ForecastFactors.Constants;
+        }
+
+        try
+        {
+            return await _tuning.GetFactorsAsync();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not read the forecast tuning; planning with the constants");
+            return ForecastFactors.Constants;
+        }
+    }
 
     /// <summary>Reads what the forecasts need (the history hourly, the sunlight as cached) and builds the slots to the horizon. Call under the lock.</summary>
-    private async Task<(List<AutoSlot> Slots, List<double>? CarKwh, TimeZoneInfo Zone)> BuildSlotsAsync(AutoPlanRequest request, int days, bool includeExpectedCar)
+    private async Task<(List<AutoSlot> Slots, List<double>? CarKwh, TimeZoneInfo Zone, ForecastFactors Factors)> BuildSlotsAsync(AutoPlanRequest request, int days, bool includeExpectedCar)
     {
         TimeZoneInfo zone = _timeProvider.LocalTimeZone;
         if (request.Now - _historyReadAt >= HistoryInterval)
@@ -284,9 +324,104 @@ internal class AutoPlanService : IAutoPlanService
         // The owner's usage boosts (2026-12-02) go into both: they are known extra use, so the plan the controller follows
         // and the projection alike plan around them.
         List<UsageBoost> boosts = await ReadUsageBoostsAsync(request.Now);
+        ForecastFactors factors = await CurrentFactorsAsync();
         (List<AutoSlot> slots, List<double> carKwh) = BuildSlotsWithCar(request, zone, days, _pastSolar, _pastUse, _todaySolar, sunlight,
-            ReadPlannedDispatches(), expectedCar, boosts);
-        return (slots, expectedCar is { Count: > 0 } ? carKwh : null, zone);
+            ReadPlannedDispatches(), expectedCar, boosts, factors);
+        return (slots, expectedCar is { Count: > 0 } ? carKwh : null, zone, factors);
+    }
+
+    public async Task<DayForecastRecord?> GetRawDayForecastAsync(DateOnly day, DateTimeOffset now)
+    {
+        await _lock.WaitAsync();
+        try
+        {
+            TimeZoneInfo zone = _timeProvider.LocalTimeZone;
+            if (now - _historyReadAt >= HistoryInterval)
+            {
+                await ReadHistoryAsync(now, zone);
+            }
+
+            if (_pastSolar.Count == 0 || _pastUse.Count == 0)
+            {
+                return null;
+            }
+
+            IReadOnlyDictionary<DateTime, double>? sunlightUtc = await _sunlight.GetAsync(CancellationToken.None);
+            Dictionary<DateTime, double> sunlight = sunlightUtc?.ToDictionary(kv => TimeZoneInfo.ConvertTimeFromUtc(kv.Key, zone), kv => kv.Value) ?? [];
+            DateOnly today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, zone).DateTime);
+            List<DateTime> hours = [.. Enumerable.Range(0, 24).Select(h => day.ToDateTime(new TimeOnly(h, 0)))];
+            Dictionary<DateTime, double> solar = SolarForecaster.Forecast(today, _pastSolar, sunlight, hours, _todaySolar);
+            Dictionary<DateTime, double> load = LoadForecaster.Forecast(today, _pastUse, hours);
+
+            DateTimeOffset dayStart = new(TimeZoneInfo.ConvertTimeToUtc(day.ToDateTime(TimeOnly.MinValue), zone), TimeSpan.Zero);
+            DateTimeOffset dayEnd = new(TimeZoneInfo.ConvertTimeToUtc(day.AddDays(1).ToDateTime(TimeOnly.MinValue), zone), TimeSpan.Zero);
+            List<UsageBoost> boosts = await ReadUsageBoostsAsync(now);
+            return new DayForecastRecord
+            {
+                Date = ForecastSnapshots.DateKey(day),
+                MadeAt = now.UtcDateTime.ToString("O"),
+                Solar = [.. hours.Select(h => solar.GetValueOrDefault(h))],
+                Use = [.. hours.Select(h => load.GetValueOrDefault(h, LoadForecaster.DefaultKwhPerHour))],
+                HadUsageBoost = UsageBoosts.KwhBetween(boosts, dayStart, dayEnd) > 0,
+            };
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not work out the raw forecast for {Day}", day);
+            return null;
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    public async Task<DayActuals?> GetDayActualsAsync(DateOnly day)
+    {
+        if (string.IsNullOrEmpty(_configuration.HouseId))
+        {
+            return null;
+        }
+
+        try
+        {
+            Dictionary<DateTime, double>? car = await ReadCarKwhAsync(day, day, _timeProvider.LocalTimeZone);
+            List<EnergyHistoryPointLike>? points = (await _history.GetDayAsync(_configuration.HouseId, day.ToString("yyyy-MM-dd")))
+                ?.Select(p => new EnergyHistoryPointLike(p.Hour, p.SolarKwh, p.HouseKwh)).ToList();
+            if (points == null)
+            {
+                return null;
+            }
+
+            (double?[] solar, double?[] use) = HourlyOf(points, day, car);
+            return new DayActuals(solar, use, car != null);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not read what happened on {Day}", day);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// One local day's solar and use per hour from its energy-history points, use without the car: its energy read from the
+    /// charger when <paramref name="car"/> is known, otherwise an hour over <see cref="CarHourKwh"/> is taken to be the car and
+    /// replaced by the usual hour. Hours with no point stay null.
+    /// </summary>
+    private static (double?[] Solar, double?[] Use) HourlyOf(IEnumerable<EnergyHistoryPointLike> points, DateOnly day, Dictionary<DateTime, double>? car)
+    {
+        double?[] s = new double?[24];
+        double?[] u = new double?[24];
+        foreach (EnergyHistoryPointLike p in points.Where(p => p.Hour is >= 0 and < 24))
+        {
+            s[p.Hour] = p.Solar;
+            DateTime hour = day.ToDateTime(new TimeOnly(p.Hour, 0));
+            u[p.Hour] = car != null
+                ? Math.Max(0, p.House - car.GetValueOrDefault(hour))
+                : (p.House > CarHourKwh ? LoadForecaster.DefaultKwhPerHour : p.House);
+        }
+
+        return (s, u);
     }
 
     /// <summary>The owner's usage boosts that have not ended, from the device settings; none when unset or unreadable.</summary>
@@ -355,8 +490,8 @@ internal class AutoPlanService : IAutoPlanService
         IReadOnlyDictionary<DateOnly, double?[]> pastSolar, IReadOnlyDictionary<DateOnly, double?[]> pastUse,
         IReadOnlyDictionary<DateTime, double> todaySolar, IReadOnlyDictionary<DateTime, double> sunlight,
         IReadOnlyList<(DateTimeOffset Start, DateTimeOffset End)> dispatches, IReadOnlyList<ExpectedCarChargeDto>? expectedCar = null,
-        IReadOnlyList<UsageBoost>? boosts = null) =>
-        BuildSlotsWithCar(request, zone, days, pastSolar, pastUse, todaySolar, sunlight, dispatches, expectedCar, boosts).Slots;
+        IReadOnlyList<UsageBoost>? boosts = null, ForecastFactors? factors = null) =>
+        BuildSlotsWithCar(request, zone, days, pastSolar, pastUse, todaySolar, sunlight, dispatches, expectedCar, boosts, factors).Slots;
 
     /// <summary>
     /// <see cref="BuildSlots"/>, and with it the energy (kWh) the owner's <paramref name="expectedCar"/> windows add in each
@@ -378,8 +513,11 @@ internal class AutoPlanService : IAutoPlanService
         IReadOnlyDictionary<DateOnly, double?[]> pastSolar, IReadOnlyDictionary<DateOnly, double?[]> pastUse,
         IReadOnlyDictionary<DateTime, double> todaySolar, IReadOnlyDictionary<DateTime, double> sunlight,
         IReadOnlyList<(DateTimeOffset Start, DateTimeOffset End)> dispatches, IReadOnlyList<ExpectedCarChargeDto>? expectedCar,
-        IReadOnlyList<UsageBoost>? boosts = null)
+        IReadOnlyList<UsageBoost>? boosts = null, ForecastFactors? factors = null)
     {
+        // The planner multiplies use by its margin, which is the use factor; the car's and a boost's energy are divided by the same
+        // number first so they come back exactly. Solar is scaled here, per day, by how sunny that day is forecast to be.
+        double loadMargin = factors?.Use ?? AutoPlanner.LoadMargin;
         DateTime localNow = TimeZoneInfo.ConvertTime(request.Now, zone).DateTime;
         DateOnly today = DateOnly.FromDateTime(localNow);
         DateTime localEnd = localNow.Date.AddDays(days);
@@ -394,6 +532,7 @@ internal class AutoPlanService : IAutoPlanService
 
         Dictionary<DateTime, double> solar = SolarForecaster.Forecast(today, pastSolar, sunlight, hours, todaySolar);
         Dictionary<DateTime, double> load = LoadForecaster.Forecast(today, pastUse, hours);
+        Dictionary<DateOnly, double> rawSolarByDay = solar.GroupBy(kv => DateOnly.FromDateTime(kv.Key)).ToDictionary(g => g.Key, g => g.Sum(kv => kv.Value));
         List<PricePoint> prices = [.. request.Prices.OrderBy(p => p.At)];
         double cheapest = prices.Count > 0 ? prices.Min(p => p.ImportPence) : 0;
 
@@ -425,17 +564,20 @@ internal class AutoPlanService : IAutoPlanService
             if (expectedKwh > 0)
             {
                 car = true;
-                slotLoad += expectedKwh / AutoPlanner.LoadMargin;
+                slotLoad += expectedKwh / loadMargin;
             }
 
             // The owner's usage boosts: their share of this slot, and how big the boost is, for the reasons.
             double boostKwh = UsageBoosts.KwhBetween(boosts, start, next);
             double boostTotalKwh = boostKwh > 0 ? UsageBoosts.TotalKwhOfThoseBetween(boosts, start, next) : 0;
-            slotLoad += boostKwh / AutoPlanner.LoadMargin;
+            slotLoad += boostKwh / loadMargin;
+
+            // A tuned solar factor depends on how sunny the slot's day is forecast to be.
+            double solarFactor = factors == null ? 1 : factors.SolarFor(rawSolarByDay.GetValueOrDefault(DateOnly.FromDateTime(localStart)));
 
             bool vpp = request.Events.Any(e => e.Direction == VppEventDirection.Export && !e.OptedOut && e.Start < next && e.End > start);
             slots.Add(new AutoSlot(start, slotHours, import, export,
-                solar.GetValueOrDefault(hourKey) * slotHours, slotLoad,
+                solar.GetValueOrDefault(hourKey) * solarFactor * slotHours, slotLoad,
                 vpp, car, request.RuleAt(localStart), boostKwh, boostTotalKwh));
             carKwhBySlot.Add(expectedKwh);
             start = next;
@@ -549,18 +691,12 @@ internal class AutoPlanService : IAutoPlanService
                 continue;
             }
 
-            double?[] s = new double?[24];
-            double?[] u = new double?[24];
-            foreach (EnergyHistoryPointLike p in points.Where(p => p.Hour is >= 0 and < 24))
+            (double?[] s, double?[] u) = HourlyOf(points, day, car);
+            if (k == 0)
             {
-                s[p.Hour] = p.Solar;
-                DateTime hour = day.ToDateTime(new TimeOnly(p.Hour, 0));
-                u[p.Hour] = car != null
-                    ? Math.Max(0, p.House - car.GetValueOrDefault(hour))
-                    : (p.House > CarHourKwh ? LoadForecaster.DefaultKwhPerHour : p.House);
-                if (k == 0)
+                foreach (EnergyHistoryPointLike p in points.Where(p => p.Hour is >= 0 and < 24))
                 {
-                    todaySolar[hour] = p.Solar;
+                    todaySolar[day.ToDateTime(new TimeOnly(p.Hour, 0))] = p.Solar;
                 }
             }
 

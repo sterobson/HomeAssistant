@@ -13,7 +13,7 @@
 // Like for like, the comparison only ever sums wall hours present on BOTH sides, so a snapshot made late in the day, or
 // a day whose real history has gaps, is judged on the hours both cover. Three things in the prediction differ from the
 // real figures by design, and the summary says so instead of adjusting for them (see CAVEATS): it leaves the car out,
-// it plans house use at 110% of the average, and it is the planner's reckoning at the house's side of the inverter.
+// it plans house use with a safety margin on top of the average (×1.1 until forecast tuning, see utils/forecastTuning.js), and it is the planner's reckoning at the house's side of the inverter.
 
 import { HOUSE_TIME_ZONE, wallClock, netCostPence } from './vppEvents.js'
 import { localDayWindow } from './batteryDecisions.js'
@@ -25,7 +25,7 @@ export { forecastCostByHour, forecastEnergyByHour }
 /** Shown with the summary: where the prediction and the real figures differ for reasons that are not forecast error. */
 export const CAVEATS = [
   'The prediction leaves out the car, so real use, import and cost include any car charging.',
-  'The prediction plans house use at 110% of the average, as the battery controller does.'
+  'The prediction plans house use with a safety margin on top of the average, as the battery controller does (the factors it plans with are below).'
 ]
 
 const HOUR_MS = 3600000

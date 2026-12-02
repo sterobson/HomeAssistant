@@ -48,6 +48,10 @@ internal class BatteryControlService
     internal const double VppDefaultFloorPercent = 20;
 
     private readonly IAutoPlanService _autoPlans;
+
+    /// <summary>Tunes the plan's forecasts from how wrong they have been (2026-12-02); null in tests that do not need it.</summary>
+    private readonly IForecastTuning? _forecastTuning;
+    private ForecastTuningDto? _publishedTuning;
     private AutoPlan? _publishedAutoPlan;
     private AutoProjection? _publishedProjection;
 
@@ -126,9 +130,11 @@ internal class BatteryControlService
                                  IVppEventSource vppEvents,
                                  IBatteryDecisionApiClient decisionApi,
                                  WebSynchronisationConfiguration webConfiguration,
-                                 IAutoPlanService autoPlans)
+                                 IAutoPlanService autoPlans,
+                                 IForecastTuning? forecastTuning = null)
     {
         _autoPlans = autoPlans;
+        _forecastTuning = forecastTuning;
         _vppEvents = vppEvents;
         _decisionApi = decisionApi;
         _webConfiguration = webConfiguration;
@@ -138,6 +144,7 @@ internal class BatteryControlService
         _carCharger = carCharger;
         _logger = logger;
         _timeProvider = timeProvider;
+        _usageBoostsKey = PlanInputsKey(null);
         _rulesPersistence = rulesPersistence;
         _ratesReader = ratesReader;
         _deviceSettingsPersistence = deviceSettingsPersistence;
@@ -183,8 +190,7 @@ internal class BatteryControlService
         {
             try
             {
-                string key = UsageBoosts.Key(UsageBoosts.Current((await _deviceSettingsPersistence.GetSettingsAsync())?.Battery?.UsageBoosts,
-                    _timeProvider.GetUtcNow()));
+                string key = PlanInputsKey(await _deviceSettingsPersistence.GetSettingsAsync());
                 if (key == _usageBoostsKey)
                 {
                     return;
@@ -193,7 +199,7 @@ internal class BatteryControlService
                 _usageBoostsKey = key;
                 _forceProjection = true;
                 _forceAutoPlan = true;
-                _logger.LogInformation("Usage boosts changed via device settings, re-planning");
+                _logger.LogInformation("Usage boosts or forecast tuning changed via device settings, re-planning");
                 await SetBatteryState("usage boosts changed");
             }
             catch (ObjectDisposedException)
@@ -838,14 +844,17 @@ internal class BatteryControlService
     {
         try
         {
-            _usageBoostsKey = UsageBoosts.Key(UsageBoosts.Current((await _deviceSettingsPersistence.GetSettingsAsync())?.Battery?.UsageBoosts,
-                _timeProvider.GetUtcNow()));
+            _usageBoostsKey = PlanInputsKey(await _deviceSettingsPersistence.GetSettingsAsync());
         }
         catch (Exception ex)
         {
             _logger.LogDebug(ex, "Could not read the usage boosts to remember them");
         }
     }
+
+    /// <summary>The device settings the plans depend on and a change of which re-plans at once: the usage boosts, and whether forecast tuning is on (2026-12-02).</summary>
+    private string PlanInputsKey(DeviceSettingsDto? settings) =>
+        UsageBoosts.Key(UsageBoosts.Current(settings?.Battery?.UsageBoosts, _timeProvider.GetUtcNow())) + "|tuning:" + (settings?.Battery?.ForecastTuning ?? true) + "|solar:" + (settings?.Battery?.ForecastTuningSolar ?? false);
 
     private async Task<VppPlan> BuildVppPlanAsync(double? stateOfChargePercent)
     {
@@ -1086,18 +1095,22 @@ internal class BatteryControlService
         // Sent once after a start (at the end of the first pass, once the Auto plan and projection exist, so the stored plan
         // is not replaced by an empty one), so a warning left by an earlier run is cleared when the inverter is fine now.
         bool inverterChanged = _inverterPublishReady && inverterKey != _publishedInverterKey;
-        if (!changed && !autoChanged && !stale && !projectionChanged && !inverterChanged)
+        // The tuning status is a new object whenever the factors, the measured days or the switch change (rare: about once a day).
+        ForecastTuningDto? tuning = _forecastTuning?.Status;
+        bool tuningChanged = tuning != _publishedTuning;
+        if (!changed && !autoChanged && !stale && !projectionChanged && !inverterChanged && !tuningChanged)
         {
             return;
         }
 
+        _publishedTuning = tuning;
         _publishedInverterKey = inverterKey;
         _publishedPlanEventStart = eventStart;
         _publishedPlanAt = now;
         _publishedAutoPlan = auto;
         _publishedProjection = projection;
 
-        BatteryPlanDto plan = new() { GeneratedAt = now.UtcDateTime.ToString("O"), Inverter = inverter };
+        BatteryPlanDto plan = new() { GeneratedAt = now.UtcDateTime.ToString("O"), Inverter = inverter, Tuning = tuning };
         if (auto != null && _homeBattery.BatteryCapacitykWh > 0)
         {
             double capacity = _homeBattery.BatteryCapacitykWh;
@@ -1247,6 +1260,12 @@ internal class BatteryControlService
             {
                 PublishPlanIfDue(_lastPlanEvent, _lastPlanFacts, _lastPlanPrices);
                 StoreForecastSnapshotsIfDue(projection, capacity);
+
+                // Measuring last night's forecasts and tuning from them: never awaited, so it can never delay a command.
+                if (_forecastTuning != null)
+                {
+                    _ = _forecastTuning.RunAsync(_autoPlans, nowUtc);
+                }
             }
         }
         catch (Exception ex)

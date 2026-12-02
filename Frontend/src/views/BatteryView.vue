@@ -101,6 +101,7 @@
     </div>
 
     <ForecastRecap :active="forecastRecap.active.value" :loading="forecastRecap.loading.value" :failed="forecastRecap.failed.value" :comparison="forecastRecap.comparison.value" />
+    <ForecastTuningNote v-if="forecastTuning && (chartMode === 'energy' || chartMode === 'cost-hourly')" :tuning="forecastTuning" />
 
     <div v-if="!isYearlyMode && !isMonthlyMode" class="outlook-toggle-row">
       <button v-if="outlook" class="outlook-toggle" :aria-expanded="showOutlook" @click="showOutlook = !showOutlook">
@@ -183,6 +184,8 @@ import ZonesListModal from '../components/ZonesListModal.vue'
 import BatterySetupModal from '../components/BatterySetupModal.vue'
 import BatteryOutlook from '../components/BatteryOutlook.vue'
 import ForecastRecap from '../components/ForecastRecap.vue'
+import ForecastTuningNote from '../components/ForecastTuningNote.vue'
+import { normaliseTuning } from '../utils/forecastTuning.js'
 import { useForecastRecap } from '../composables/useForecastRecap.js'
 import ExpectedCarChargingModal from '../components/ExpectedCarChargingModal.vue'
 import UsageBoostModal from '../components/UsageBoostModal.vue'
@@ -934,6 +937,9 @@ const projection = ref(null)
 // Whether the inverter is locked or ignoring the battery's commands (the same response's `inverter`), as a warning, or null.
 const inverterProblem = ref(null)
 
+// How the planner's forecasts are tuned from how wrong they have been (the same response's `tuning`), or null: shown under the recap.
+const forecastTuning = ref(null)
+
 async function loadBatteryPlan() {
   if (!houseId) return
   const sequence = ++planLoadSequence
@@ -944,6 +950,7 @@ async function loadBatteryPlan() {
     autoPlan.value = normaliseAutoPlan(response)
     projection.value = normaliseProjection(response)
     inverterProblem.value = inverterWarning(response)
+    forecastTuning.value = normaliseTuning(response)
   } catch {
     // Keep the plan already shown
   }

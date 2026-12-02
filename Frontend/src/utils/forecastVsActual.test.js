@@ -303,8 +303,8 @@ describe('labels', () => {
     expect(varianceLabel(null)).toBeNull()
   })
 
-  it('has caveats about the car and the 110% margin', () => {
+  it('has caveats about the car and the safety margin', () => {
     expect(CAVEATS.join(' ')).toContain('car')
-    expect(CAVEATS.join(' ')).toContain('110%')
+    expect(CAVEATS.join(' ')).toContain('safety margin')
   })
 })

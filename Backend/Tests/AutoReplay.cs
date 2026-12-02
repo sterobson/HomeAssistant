@@ -78,9 +78,23 @@ public sealed class AutoReplay
         bool withRefreshed = Environment.GetEnvironmentVariable("AUTO_REPLAY_REFRESHED") == "1";
         List<Dictionary<string, object>> rows = [];
 
+        // Self-tuning forecasts (owner, 2026-12-02): AUTO_REPLAY_TUNING=1 adds a "tuned" strategy beside "auto", with its own
+        // charge, planning from the same day-ahead forecasts but through the factors ForecastTuning has worked out from the
+        // days before (the real tuner, adjusted once a day, nothing from the day itself). AUTO_REPLAY_TUNING_BIAS overrides the
+        // use safety bias, to compare.
+        bool withTuning = Environment.GetEnvironmentVariable("AUTO_REPLAY_TUNING") == "1";
+        double useBias = Setting("AUTO_REPLAY_TUNING_BIAS", ForecastTuning.UseSafetyBias);
+        double socTuned = 6;
+        AutoAction lastTuned = AutoAction.SelfUse;
+        ForecastFactors adjusted = ForecastFactors.Constants;
+        ForecastFactors factors = adjusted;
+        // AUTO_REPLAY_TUNING_PARTS=use or solar applies only that half of the tuning (the other stays at its constant), to see which one matters.
+        string parts = Environment.GetEnvironmentVariable("AUTO_REPLAY_TUNING_PARTS") ?? "both";
+        List<TunedDay> window = [];
+
         foreach (Day day in days)
         {
-            Totals rules = new(), self = new(), auto = new(), perfect = new(), refreshed = new();
+            Totals rules = new(), self = new(), auto = new(), perfect = new(), refreshed = new(), tuned = new();
             for (int half = 0; half < 48; half++)
             {
                 DateTimeOffset at = new DateTimeOffset(day.Date.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero).AddMinutes(30 * half);
@@ -105,6 +119,15 @@ public sealed class AutoReplay
                     socRefreshed = f.Item2;
                 }
 
+                if (withTuning)
+                {
+                    AutoBattery tunedBattery = Battery with { LoadMargin = factors.Use };
+                    lastTuned = PlanFrom(byDate, at, socTuned, lastTuned, Knowledge.DayAhead, tunedBattery, factors);
+                    (AutoAction, double, double, double, double, double) t = AutoPlanner.Execute(actual, tunedBattery, socTuned, lastTuned);
+                    tuned.Add(t, socTuned);
+                    socTuned = t.Item2;
+                }
+
                 (AutoAction, double, double, double, double, double) a = AutoPlanner.Execute(actual, Battery, socAuto, lastAuto);
                 auto.Add(a, socAuto);
                 socAuto = a.Item2;
@@ -113,8 +136,27 @@ public sealed class AutoReplay
                 socPerfect = p.Item2;
             }
 
+            if (withTuning)
+            {
+                // The day is over: measure it and take at most one step, as the app does the next morning.
+                window = ForecastTuning.Window([.. window, new TunedDay
+                {
+                    Date = day.Date.ToString("yyyy-MM-dd"), ForecastSolar = day.SolarForecast, ForecastUse = day.UseForecast,
+                    ActualSolar = day.Solar, ActualUse = day.Use, UseUsable = true,
+                }]);
+                adjusted = ForecastTuning.Adjust(adjusted, window, useBias).Next;
+                factors = parts switch
+                {
+                    "use" => adjusted with { SolarSunny = ForecastFactors.Constants.SolarSunny, SolarDull = ForecastFactors.Constants.SolarDull, SunnyAboveKwh = 0 },
+                    "solar" => adjusted with { Use = ForecastFactors.Constants.Use },
+                    _ => adjusted,
+                };
+            }
+
             rows.Add(new Dictionary<string, object>
             {
+                ["tunedCost"] = Math.Round(tuned.Cost, 1), ["tunedClipped"] = Math.Round(tuned.Clipped, 2),
+                ["tunedUse"] = factors.Use, ["tunedSolarSunny"] = factors.SolarSunny, ["tunedSolarDull"] = factors.SolarDull,
                 ["date"] = day.Date.ToString("yyyy-MM-dd"),
                 ["solar"] = Math.Round(day.Solar.Sum(), 2),
                 ["use"] = Math.Round(day.Use.Sum(), 2),
@@ -147,7 +189,9 @@ public sealed class AutoReplay
             $"auto {Sum("autoCost") / 100:F2}, auto with perfect forecasts {Sum("perfectCost") / 100:F2}. " +
             $"Solar lost kWh: rules {Sum("rulesClipped"):F1}, auto {Sum("autoClipped"):F1}, perfect {Sum("perfectClipped"):F1}. " +
             $"Battery cycles: rules {Sum("rulesDischarged") / Battery.CapacityKwh:F0}, auto {Sum("autoDischarged") / Battery.CapacityKwh:F0}" +
-            (withRefreshed ? $". Refreshed hourly: cost £{Sum("refreshedCost") / 100:F2}, solar lost {Sum("refreshedClipped"):F1} kWh" : string.Empty));
+            (withRefreshed ? $". Refreshed hourly: cost £{Sum("refreshedCost") / 100:F2}, solar lost {Sum("refreshedClipped"):F1} kWh" : string.Empty) +
+            (withTuning ? $". Tuned (use bias {useBias:F2}): cost £{Sum("tunedCost") / 100:F2}, solar lost {Sum("tunedClipped"):F1} kWh, " +
+                $"final factors use {factors.Use:F2}, solar sunny {factors.SolarSunny:F2} dull {factors.SolarDull:F2}" : string.Empty));
     }
 
     /// <summary>
@@ -235,21 +279,25 @@ public sealed class AutoReplay
         };
     }
 
-    private static AutoAction PlanFrom(Dictionary<DateOnly, Day> byDate, DateTimeOffset at, double soc, AutoAction previous, Knowledge knowledge)
+    /// <param name="battery">The battery to plan with: the shared one, or one whose load margin is a tuned use factor.</param>
+    /// <param name="factors">Tuned factors, which scale each day's solar by how sunny that day is forecast to be; null leaves solar as forecast.</param>
+    private static AutoAction PlanFrom(Dictionary<DateOnly, Day> byDate, DateTimeOffset at, double soc, AutoAction previous, Knowledge knowledge,
+        AutoBattery? battery = null, ForecastFactors? factors = null)
     {
         List<AutoSlot> slots = [];
         DateTimeOffset end = new DateTimeOffset(DateOnly.FromDateTime(at.UtcDateTime).ToDateTime(TimeOnly.MinValue), TimeSpan.Zero).AddDays(2);
         for (DateTimeOffset t = at; t < end; t = t.AddMinutes(30))
         {
-            slots.Add(SlotAt(byDate, t, knowledge, at, new SlotRule.Free()));
+            slots.Add(SlotAt(byDate, t, knowledge, at, new SlotRule.Free(), factors));
         }
 
-        AutoPlan plan = AutoPlanner.Plan(slots, Battery, soc, previous);
+        AutoPlan plan = AutoPlanner.Plan(slots, battery ?? Battery, soc, previous);
         return plan.First?.Action ?? AutoAction.SelfUse;
     }
 
     /// <param name="plannedAt">When the plan is being made: the refreshed strategy has the latest forecast only for the next 6 hours from then.</param>
-    private static AutoSlot SlotAt(Dictionary<DateOnly, Day> byDate, DateTimeOffset at, Knowledge knowledge, DateTimeOffset plannedAt, SlotRule rule)
+    private static AutoSlot SlotAt(Dictionary<DateOnly, Day> byDate, DateTimeOffset at, Knowledge knowledge, DateTimeOffset plannedAt, SlotRule rule,
+        ForecastFactors? factors = null)
     {
         DateOnly date = DateOnly.FromDateTime(at.UtcDateTime);
         Day? day = byDate.GetValueOrDefault(date) ?? byDate.GetValueOrDefault(date.AddDays(-1));
@@ -262,6 +310,12 @@ public sealed class AutoReplay
             _ => day.SolarForecast,
         };
         double solar = solarSeries == null ? 0 : solarSeries[at.Hour] / 2;
+        if (factors != null && solarSeries != null)
+        {
+            // As the app does when it builds slots: by how sunny the slot's day is forecast to be (its raw daily total).
+            solar *= factors.SolarFor(solarSeries.Sum());
+        }
+
         double use = day == null ? 0.3 : (knowledge == Knowledge.Actual ? day.Use : day.UseForecast)[at.Hour] / 2;
         return new AutoSlot(at, 0.5, cheap ? 7.6 : 35.6, 12, solar, use, false, false, rule);
     }

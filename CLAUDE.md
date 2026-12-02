@@ -754,9 +754,67 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   size. **Deploy Functions first** (new endpoint and table; the shared DTO is in `BatteryDecisionDto.cs`), then the
   NetDaemon app (an older Functions app answers its POST with 404, so it retries every 5 minutes without harm), then
   the frontend (a 404 reads as "no prediction kept").
-- **Deploy order:** Functions first (it links `VppEventDto`, `AxleStatusDto`, `BatteryDecisionDto`, `InverterStatusDto` and, for the
+- **Self-tuning forecasts** (owner, 2026-12-02: "make the forecasts tune themselves from how wrong they have been"; built,
+  not deployed, never run on a real house). The planner's hand-picked margins (use ×1.1, solar ×1.0) are now **factors** that
+  [ForecastTuning](Backend/App/Services/Energy/Auto/ForecastTuning.cs) (pure, `ForecastTuningTests`) works out from the last
+  28 days, and [ForecastTuningService](Backend/App/Services/Energy/Auto/ForecastTuningService.cs) keeps in `forecast-tuning.json`
+  in the local cache folder (so `/data` on the add-on). **Measure:** from 22:00 each evening the app stores tomorrow's *raw*
+  hourly forecasts (`GetRawDayForecastAsync`: no factor, no car, no usage boost: measuring the snapshot's `LoadKwh`/`SolarKwh`
+  instead would chase its own tuning); the morning after the day (from 01:00, so its last hour is in the history; a day whose
+  history cannot be read is retried at most every 30 minutes, not on every pass) it reads what really happened
+  (`GetDayActualsAsync`, the same hourly history and recorder car energy as the planner's own) and keeps the pair. What is
+  enforced as an **ignored day**: the record was not a whole day made before the day began (a restart's partial "today"
+  snapshot never counts), or the real history has a missing hour (an empty day or a gap). I did not check that an outage or an
+  app restart always leaves a missing hour: the hourly push and backfill may fill it. A day whose car energy was guessed from large hours rather
+  than read from the charger, or that had a usage boost, still counts for solar but not for use. **Adjust,
+  once a local day, and only when a new day was measured:** use = the **median** of the days' real ÷ forecast use (so the plan
+  over- and under-estimates equally often) × **1.05**, one factor for the whole day (14–28 samples per hour of the day would be
+  noise), bounded 0.9–1.4; solar = the ratio of sums (a dull December day at 49% cannot dominate), separately for **sunny**
+  days (raw daily solar forecast at least the median of the window's days, so it follows the season) and **dull** ones, no
+  safety bias, bounded 0.6–1.3, a class with under 5 days using the overall ratio; days with under 2 kWh of solar forecast or 3 kWh of
+  use forecast are left out of their ratio. Each factor moves at most **0.02 a day** and nothing changes until **14 usable days** exist
+  (the constants until then; nothing before this build was recorded, so the first tuned step is no sooner than about 15 days
+  after the first evening it runs). **The planner reads them** through `IForecastTuning`: `AutoBattery.LoadMargin` is the use
+  factor (and the car's and boosts' energy is divided by that same number in `BuildSlotsWithCar` and `ProjectionScenario.Apply`,
+  so it still comes back exactly), the solar factor scales each day's solar when the slots are built (the planner's own solar
+  margin is passed as 1), in the plan, the projection and the what-if alike. A failing, unreadable or switched-off tuner gives
+  `ForecastFactors.Constants`; it is measured off the control path (`_ = _forecastTuning.RunAsync(...)` after the projection) and
+  cannot throw into it. **Two switches** (device settings, both `DeviceSettingsDto` copies; a change re-plans at once like a usage
+  boost; set from the battery page): `battery.forecastTuning`, **on by default**, tunes house use (my proposal; the owner has not
+  confirmed it: it holds the constants for the first 14 days, is bounded and rate-limited, and the replay shows use tuning loses
+  no more solar than the constants and earns the same within £0.4); and `battery.forecastTuningSolar`, **off by default**, also
+  applies the solar factors. Solar tuning is the owner's call because the replay says it earns about £3 more over nine months
+  but loses 16 kWh more solar, the direction they turned down on 2026-12-01 (×0.9 lost ~50 kWh more); with it off, solar is
+  planned as forecast and the page says "solar as forecast", though the solar error is still measured and shown.
+  **Visible:** every change is logged with its reason ("Forecast tuning: Use factor 1.10 → 1.08: the median of 17 days' real ÷
+  forecast use is 0.95, plus 5% safety, heading for 1.00") and kept (last 8) in `ForecastTuningDto.Changes`; the factors in
+  force, where they are heading and the error behind them (bias, daily and hourly error, and the share of days the plan came
+  out at or above reality) go out as `tuning` on `battery-plan` whenever they change, about once a day. Frontend: see
+  [Frontend/README.md](Frontend/README.md) ("Forecast tuning note"). **Replay** (`AutoReplay`, `AUTO_REPLAY_TUNING=1`, with
+  `AUTO_REPLAY_TUNING_BIAS` and `AUTO_REPLAY_TUNING_PARTS=use|solar` to vary it; Mar–Nov 2026, 275 days, run 2026-12-02 in Release,
+  about 11 minutes; cost = imports − exports, so negative is income and the table gives net income; "off" reproduces the numbers
+  above exactly; the replay plans from the day-ahead forecasts only, so the live today's-solar correction on top of the factor
+  was **not** replayed): 
+
+  | Tuning | Net income | Solar lost |
+  |---|---|---|
+  | off (constants) | £669.15 | 99.7 kWh |
+  | use and solar, bias 5% | £671.47 | 103.7 kWh |
+  | use only, bias 5% (the default) | £668.76 | 91.8 kWh |
+  | solar only (use ×1.1) | £672.53 | 115.7 kWh |
+  | use and solar, bias 0% | £674.03 | 89.7 kWh |
+  | use and solar, bias 10% | £670.30 | 116.7 kWh |
+
+  Final factors with both on: use 1.03, solar 0.87 on sunny days and 1.00 on dull ones. So the differences are small (under 1%,
+  within what a different year would move): the use forecast is already unbiased (median real ÷ forecast 0.96), so the old ×1.1
+  was a margin the replay does not reward (10% bias is the worst of the use settings), and the case for tuning is that it follows
+  a changing house (a new load, a different car, a season) without anyone re-running the backtest, not that it earns more today.
+  The 5% is a lean the owner asked to keep ("a small safety bias"), not what the replay prefers (0%): one constant,
+  `ForecastTuning.UseSafetyBias`. Not done: a per-hour-of-day use factor (noise at this window), a backfill of past days (their
+  raw forecasts were never kept), and replaying the live same-day solar correction.
+- **Deploy order:** Functions first (it links `VppEventDto`, `AxleStatusDto`, `BatteryDecisionDto`, `InverterStatusDto`, `ForecastTuningDto` (`tuning` on the plan) and, for the
   projection, `BatteryProjectionPointDto` (with `carKwh`, `boostKwh`, and `socMidPercent` for the half-hour line) and `DeviceSettingsDto`'s `carCharger.expectedCharging` and
-  `battery.usageBoosts` (the Functions copy of the DTO must know both or a save drops them), and drops
+  `battery.usageBoosts` and `battery.forecastTuning` (the Functions copy of the DTO must know all three or a save drops them), and drops
   unknown energy fields), then the NetDaemon app on each house (it then reports its public key), then the frontend,
   then enter each house's token on the website.
 

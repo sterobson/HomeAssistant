@@ -437,7 +437,11 @@ public sealed class ProjectionTests
     private static FakeTimeProvider? LastClock;
 
     private static (BatteryControlService Sut, IBatteryDecisionApiClient Decisions, IAutoPlanService Plans, IHomeBattery Battery) CreateController(
-        AutoProjection? projection, bool carCharging, double? minDischarge, params BatteryZoneRule[] rules)
+        AutoProjection? projection, bool carCharging, double? minDischarge, params BatteryZoneRule[] rules) =>
+        CreateController(projection, carCharging, minDischarge, null, rules);
+
+    private static (BatteryControlService Sut, IBatteryDecisionApiClient Decisions, IAutoPlanService Plans, IHomeBattery Battery) CreateController(
+        AutoProjection? projection, bool carCharging, double? minDischarge, IForecastTuning? tuning, BatteryZoneRule[] rules)
     {
         ServiceCollection services = new();
         services.AddSingleton(Substitute.For<IScheduler>());
@@ -457,6 +461,11 @@ public sealed class ProjectionTests
         services.AddSingleton(Substitute.For<IVppEventSource>());
         services.AddSingleton(Substitute.For<IBatteryDecisionApiClient>());
         services.AddSingleton(Substitute.For<IAutoPlanService>());
+        if (tuning != null)
+        {
+            services.AddSingleton(tuning);
+        }
+
         services.AddSingleton(new WebSynchronisationConfiguration { HouseId = "TEST" });
         services.AddSingleton<FakeTimeProvider>();
         services.AddSingleton<TimeProvider>(provider => provider.GetRequiredService<FakeTimeProvider>());
@@ -523,6 +532,21 @@ public sealed class ProjectionTests
             p.Slots.Count == 0 && p.Projection.Count == 2 && p.Projection[0].At == "2026-12-02T13:00:00.0000000Z"
             && p.Projection[0].Action == "selfUse" && !p.Projection[0].Vpp && p.Projection[0].SocPercent == 44.1
             && p.Projection[1].Action == "export" && p.Projection[1].Vpp && p.Projection[1].CostPence == -180));
+    }
+
+    [TestMethod]
+    public async Task TheTuningStatus_IsPublishedWithThePlan_AndTheTuningIsRunOffTheControlPass()
+    {
+        ForecastTuningDto status = new() { Enabled = true, Tuned = true, UseFactor = 1.04, SolarSunnyFactor = 0.95, SolarDullFactor = 1.05, Days = 20 };
+        IForecastTuning tuning = Substitute.For<IForecastTuning>();
+        tuning.Status.Returns(status);
+        (BatteryControlService sut, IBatteryDecisionApiClient decisions, IAutoPlanService plans, _) = CreateController(TwoHourProjection(), false, 15, tuning,
+            [ManualZone(BatteryZoneAction.Import, 80, 60, 300)]);
+
+        await sut.SetBatteryState("unit test");
+
+        await decisions.Received().PostPlanAsync("TEST", Arg.Is<BatteryPlanDto>(p => p.Tuning == status));
+        await tuning.Received().RunAsync(plans, Arg.Any<DateTimeOffset>());
     }
 
     [TestMethod]

@@ -68,6 +68,12 @@ public class BatterySettingsDto
     /// missing here is dropped on save, so keep the two in step.
     /// </summary>
     public List<UsageBoostDto>? UsageBoosts { get; set; }
+
+    /// <summary>Whether the planner tunes its forecasts from how wrong they have been (null and true: on). Mirrors Backend/App/Shared/DeviceSettingsDto.cs.</summary>
+    public bool? ForecastTuning { get; set; }
+
+    /// <summary>Whether the tuned solar factors are used too (null and false: no, solar stays as forecast). Mirrors Backend/App/Shared/DeviceSettingsDto.cs.</summary>
+    public bool? ForecastTuningSolar { get; set; }
 }
 
 /// <summary>One usage boost: Kwh used evenly between Start and End (ISO 8601). Mirrors Backend/App/Shared/DeviceSettingsDto.cs.</summary>
