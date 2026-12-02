@@ -326,6 +326,30 @@ public sealed class ProjectionTests
 
         point.SocMidPercent.ShouldBe(34);
         point.SocPercent.ShouldBe(34);
+        // The hour as a whole ties (half charge, half hold) and the earlier wins, so the strip needs the halves.
+        point.Action.ShouldBe("charge");
+        point.ActionFirstHalf.ShouldBe("charge");
+        point.ReasonFirstHalf.ShouldBe("charging");
+        point.ActionSecondHalf.ShouldBe("hold");
+        point.ReasonSecondHalf.ShouldBe("holding");
+    }
+
+    [TestMethod]
+    public void AnHoursHalves_AreTheActionThatHeldLongestInEach_AndMissingWhereThereIsNoSlot()
+    {
+        DateTimeOffset h = new(2026, 12, 2, 11, 0, 0, TimeSpan.Zero);
+        AutoProjection whole = new(
+            [SlotOf(h, 0.5), SlotOf(h.AddMinutes(30), 0.5)],
+            new AutoPlan([PlannedOf(h, 0.5, AutoAction.Hold, 5, 0, 0, 0, 0, 0, 0, "a"), PlannedOf(h.AddMinutes(30), 0.5, AutoAction.Hold, 5, 0, 0, 0, 0, 0, 0, "a")], 0),
+            h);
+        BatteryProjectionPointDto partial = ProjectionPoints.Hourly(new AutoProjection(
+            [SlotOf(h.AddMinutes(40), 1.0 / 3)],
+            new AutoPlan([PlannedOf(h.AddMinutes(40), 1.0 / 3, AutoAction.Charge, 5, 0, 0, 0, 0, 0, 0, "b")], 0),
+            h.AddMinutes(40)), 20.4).Single();
+
+        ProjectionPoints.Hourly(whole, 20.4).Single().ActionSecondHalf.ShouldBe("hold");
+        partial.ActionFirstHalf.ShouldBeNull();
+        partial.ActionSecondHalf.ShouldBe("charge");
     }
 
     [TestMethod]

@@ -42,11 +42,12 @@ internal static class ProjectionPoints
                 i++;
             }
 
-            int main = inHour
-                .GroupBy(k => planned[k].Action)
-                .Select(g => (Action: g.Key, Hours: g.Sum(k => planned[k].Hours), First: g.First()))
-                .OrderByDescending(g => g.Hours).ThenBy(g => g.First)
-                .First().First;
+            int main = MainSlot(inHour, planned);
+            DateTimeOffset half = hour.AddMinutes(30);
+            List<int> firstHalf = inHour.Where(k => planned[k].Start.ToUniversalTime() < half).ToList();
+            List<int> secondHalf = inHour.Where(k => planned[k].Start.ToUniversalTime() >= half).ToList();
+            int? firstMain = firstHalf.Count > 0 ? MainSlot(firstHalf, planned) : null;
+            int? secondMain = secondHalf.Count > 0 ? MainSlot(secondHalf, planned) : null;
 
             points.Add(new BatteryProjectionPointDto
             {
@@ -65,12 +66,23 @@ internal static class ProjectionPoints
                 CostPence = Math.Round(inHour.Sum(k => planned[k].CostPence), 2),
                 Action = ActionName(planned[main].Action),
                 Reason = planned[main].Reason,
+                ActionFirstHalf = firstMain.HasValue ? ActionName(planned[firstMain.Value].Action) : null,
+                ReasonFirstHalf = firstMain.HasValue ? planned[firstMain.Value].Reason : null,
+                ActionSecondHalf = secondMain.HasValue ? ActionName(planned[secondMain.Value].Action) : null,
+                ReasonSecondHalf = secondMain.HasValue ? planned[secondMain.Value].Reason : null,
                 Vpp = inHour.Any(k => projection.Slots[k].IsVppExport),
             });
         }
 
         return points;
     }
+
+    /// <summary>The slot whose action held longest among <paramref name="slotIndexes"/>, the earlier winning a tie.</summary>
+    private static int MainSlot(List<int> slotIndexes, IReadOnlyList<PlannedSlot> planned) => slotIndexes
+        .GroupBy(k => planned[k].Action)
+        .Select(g => (Action: g.Key, Hours: g.Sum(k => planned[k].Hours), First: g.First()))
+        .OrderByDescending(g => g.Hours).ThenBy(g => g.First)
+        .First().First;
 
     private static DateTimeOffset HourStart(DateTimeOffset at)
     {

@@ -367,6 +367,11 @@ the line is then the hourly one as before). `plannedBatteryLineForDay` ([utils/a
 point at :30 from it, so a charge that stops at 11:30 is drawn stopping there, not climbing to 12:00. Everything else reads
 only the hourly charge. **Deploy the Functions app first** or it drops the field.
 
+The planned-actions strip does the same with `actionFirstHalf`/`actionSecondHalf` (and their reasons): a point's single
+`action` is the one that held longest in the hour and a tie went to the earlier, so charge 11:00-11:30 then hold read as
+"charge" until 12:00 (seen 2026-12-02). `normaliseProjection` keeps them as `halves` only when the two differ, and
+`plannedSegmentsForDay` cuts such an hour at :30 before merging. The hour's `action` is still what the outlook colours use.
+
 **The 7-day projection and "Next 7 days"** (built 2026-12-02, backend not yet live). `GET battery-plan` also carries
 `projection`: one point per UTC hour from now to the end of the seventh day after today, from the same planner but
 **with or without an Auto zone** (then it is what the manual rules will do), over forecast solar, average use, prices,

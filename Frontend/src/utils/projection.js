@@ -46,6 +46,14 @@ export function lastProjectionDay(now = new Date(), timeZone = HOUSE_TIME_ZONE) 
   return dateKeyPlus(wallClock(now, timeZone).date, PROJECTION_DAYS)
 }
 
+// [{ action, reason }, { action, reason }] for the two halves of an hour's point, or null unless both are known and differ.
+function halvesOf(p) {
+  if (!p || !p.actionFirstHalf || !p.actionSecondHalf) return null
+  const first = { action: String(p.actionFirstHalf), reason: p.reasonFirstHalf ? String(p.reasonFirstHalf) : '' }
+  const second = { action: String(p.actionSecondHalf), reason: p.reasonSecondHalf ? String(p.reasonSecondHalf) : '' }
+  return first.action === second.action && first.reason === second.reason ? null : [first, second]
+}
+
 /**
  * The projection from GET battery-plan, or null when it has none (an older app, or not made yet).
  * @returns {{ generatedAt: Date|null, slots: Array<{ start: Date, end: Date, action, reason, socPercent: number|null,
@@ -66,6 +74,9 @@ export function normaliseProjection(raw) {
         socPercent: finiteOrNull(p.socPercent),
         // The charge half way through the hour, when the app sent one: lets a line show a charge stopping at :30.
         midSocPercent: finiteOrNull(p.socMidPercent),
+        // What the first and the second half of the hour do, when they differ: lets the strip show a charge that stops
+        // at :30 as stopping there. Null when the app sent no halves, or both are the same as the hour's.
+        halves: halvesOf(p),
         solarKwh: finiteOrNull(p.solarKwh) ?? 0,
         loadKwh: finiteOrNull(p.loadKwh) ?? 0,
         carKwh: Math.max(0, finiteOrNull(p.carKwh) ?? 0),

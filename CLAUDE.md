@@ -558,7 +558,9 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   battery is only **stopped** below the **hold** level (the event alone), since a stopped battery feeds the house
   nothing and stopping at the reserve would import at peak to protect energy the event can't use.
 - **A rate the live sensor switches to lasts as long as Home Assistant's half hours say** (2026-12-02, HOME-ASSISTANT.md
-  gotcha 41). The prices the battery plans with are Octopus's published rates (REST, three blocks on IOG) with the live
+  gotcha 41; committed, not deployed). The end is fixed when the sensor flips: a dispatch Octopus extends afterwards is not
+  picked up by the override (Auto still prices it cheap through `planned_dispatches`), and if HA's rates have not caught up
+  at the flip it falls back to the 60-minute guess. The prices the battery plans with are Octopus's published rates (REST, three blocks on IOG) with the live
   import-rate sensor laid over them as an *override* when it differs (`ReactToRateChangeAsync`). A smart-charge dispatch is
   in neither the published rates nor a boundary, so the override used to be guessed at 60 minutes, and a 30-minute dispatch
   (10:30-11:00) was planned as 7.6p until 11:30. `PriceAnalysis.DetermineOverrideEndMinutes` now scans HA's half hours
@@ -566,7 +568,7 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   price history (`ElectricityRatePushService`). Not the sensor's own `end`: a multi-slot dispatch leaves the sensor at one
   value and it reports no change at each half hour. Tests: `DetermineOverrideEndMinutes_ADispatch*`,
   `ReactToRateChangeAsync_ADispatchOverride_*`. Still not done: `BuildSlots` prices a whole half hour cheap if a dispatch
-  touches any of it (`import = Math.Min(import, cheapest)`), which Octopus's half-hour dispatches never make a difference to.
+  touches any of it (`import = Math.Min(import, cheapest)`), which is harmless for the half-hour-aligned dispatches seen so far but would overprice a part-covered slot.
 - **Why the battery did what it did** (owner, 2026-12-01): every change of commanded state is recorded with a cause
   (`zone`, `vpp`, `car`, `default`) and a reason (`RecordDecision`, Functions `battery-decisions`), and the plan's
   reserve and hold levels up to the next event are published every 15 minutes (`battery-plan`). The battery chart
@@ -679,7 +681,7 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   NetDaemon app (an older Functions app answers its POST with 404, so it retries every 5 minutes without harm), then
   the frontend (a 404 reads as "no prediction kept").
 - **Deploy order:** Functions first (it links `VppEventDto`, `AxleStatusDto`, `BatteryDecisionDto`, `InverterStatusDto` and, for the
-  projection, `BatteryProjectionPointDto` (with `carKwh`) and `DeviceSettingsDto`'s `carCharger.expectedCharging`, and drops
+  projection, `BatteryProjectionPointDto` (with `carKwh`, and `socMidPercent` for the half-hour line) and `DeviceSettingsDto`'s `carCharger.expectedCharging`, and drops
   unknown energy fields), then the NetDaemon app on each house (it then reports its public key), then the frontend,
   then enter each house's token on the website.
 

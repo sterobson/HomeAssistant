@@ -125,7 +125,18 @@ function minutesOfDay(instant, dateKey, timeZone) {
  * @returns {Array<{ startMinutes, endMinutes, start: Date, end: Date, action, reason, planned: true }>}
  */
 export function plannedSegmentsForDay(plan, dateKey, now = new Date(), timeZone = HOUSE_TIME_ZONE) {
-  const slots = upcoming(plan, now)
+  // An hour of the projection whose halves differ (halves, from normaliseProjection) is two stretches, so a charge that
+  // stops at :30 is not drawn as charging to the end of the hour.
+  const slots = upcoming(plan, now).flatMap(slot => {
+    if (!slot.halves) return [slot]
+    const midMs = slot.start.getTime() + 30 * 60000
+    if (midMs >= slot.end.getTime()) return [slot]
+    const mid = new Date(midMs)
+    return [
+      { ...slot, end: mid, action: slot.halves[0].action, reason: slot.halves[0].reason },
+      { ...slot, start: mid, action: slot.halves[1].action, reason: slot.halves[1].reason }
+    ]
+  })
   if (slots.length === 0) return []
   const window = localDayWindow(dateKey, timeZone)
   if (!window) return []

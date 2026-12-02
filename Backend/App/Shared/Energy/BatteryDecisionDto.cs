@@ -139,6 +139,21 @@ public class BatteryProjectionPointDto
     /// <summary>Why, for the action that held for most of the hour.</summary>
     public string Reason { get; set; } = string.Empty;
 
+    /// <summary>
+    /// The action for the first and for the second half of the hour (slots that start before / at or after :30), each the one
+    /// that held longest in it, with the planner's reasons; null for a half with no slot (the first, part-gone hour).
+    /// Only for the planned-actions strip (2026-12-02): <see cref="Action"/> is one value for the whole hour, so a charge in
+    /// 11:00-11:30 then a hold read as "charge" until 12:00. The older Functions app drops them (deploy it first); the strip
+    /// then shows whole hours as before.
+    /// </summary>
+    public string? ActionFirstHalf { get; set; }
+
+    public string? ReasonFirstHalf { get; set; }
+
+    public string? ActionSecondHalf { get; set; }
+
+    public string? ReasonSecondHalf { get; set; }
+
     /// <summary>Some of the hour is inside an Axle export event.</summary>
     public bool Vpp { get; set; }
 }
