@@ -67,8 +67,14 @@ const savingRuleIds = ref(new Set())
 // saved in the same blob as the rules ({ rules, defaultBehaviour, defaultAutoMinPercent }) and every save has to carry
 // it, since a save replaces the whole blob. A missing value is Auto at 20%, as in the app.
 function loadOutsideZonesFromCache() {
-  return outsideZonesFromApi(cachedHouseId ? getCache(cachedHouseId, 'rules', 'outside') : null)
+  const cached = cachedHouseId ? getCache(cachedHouseId, 'rules', 'outside') : null
+  if (cached) outsideZonesKnown = true
+  return outsideZonesFromApi(cached)
 }
+
+// Whether the two fields came from the API, the cache or the owner. Until then the state is only the default, and a save
+// leaves them out (the Functions app keeps what is stored), so a failed load cannot overwrite a saved self-use with it.
+let outsideZonesKnown = false
 
 const outsideZones = ref(loadOutsideZonesFromCache())
 
@@ -97,6 +103,7 @@ async function loadFromApi() {
     if (response && response.rules) {
       rules.value = response.rules
       outsideZones.value = outsideZonesFromApi(response)
+      outsideZonesKnown = true
       // Update houseId-scoped cache and remove legacy key
       if (cachedHouseId) {
         setCache(cachedHouseId, 'rules', 'current', response.rules)
@@ -121,7 +128,7 @@ function saveToApi() {
     _preChangeSnapshot = null
     try {
       saveError.value = null
-      await batteryApi.setRules({ rules: rules.value, ...outsideZonesToApi(outsideZones.value) })
+      await batteryApi.setRules({ rules: rules.value, ...(outsideZonesKnown ? outsideZonesToApi(outsideZones.value) : {}) })
       // Update cache on successful save
       if (cachedHouseId) {
         setCache(cachedHouseId, 'rules', 'current', rules.value)
@@ -334,6 +341,7 @@ export function useBatteryRules() {
     const current = outsideZones.value
     if (normal.behaviour === current.behaviour && normal.autoMinPercent === current.autoMinPercent) return
     markSaving(DEFAULT_ZONE_ID)
+    outsideZonesKnown = true
     outsideZones.value = normal
   }
 

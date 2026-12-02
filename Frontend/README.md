@@ -363,7 +363,8 @@ The setting lives in the zones list (`ZonesListModal`, "Outside zones", two radi
 or Enter and snaps into 0–100) and is saved in the same blob as the rules: `useBatteryRules` holds
 `outsideZones: { behaviour: 'auto' | 'selfUse', autoMinPercent }`, caches it beside the rules, posts it as
 `{ rules, defaultBehaviour, defaultAutoMinPercent }` on **every** save (the blob is replaced whole, so leaving it out
-would reset a saved self-use) and reverts it with the rules when a save fails. On the Battery % chart the gaps are drawn
+would reset a saved self-use), except until they have come from the API, the cache or the owner (a failed load then
+leaves them out, and the Functions app keeps what is stored), and reverts it with the rules when a save fails. On the Battery % chart the gaps are drawn
 as Auto zones marked "Auto (default), keeps at least N%" (falling back to "Auto (default) ≥ N%" and then "Auto ≥ N%"
 as the stretch narrows): `uncoveredZones` in [utils/batteryZones.js](src/utils/batteryZones.js) (tested) is the
 complement of every zone, a drawn Auto zone included (it keeps its own minimum), as stand-in zones with `isDefault`.

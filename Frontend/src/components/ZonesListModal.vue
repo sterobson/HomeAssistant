@@ -55,7 +55,6 @@
               step="1"
               aria-label="Least charge Auto keeps outside zones, in percent"
               data-testid="outside-min-percent"
-              @focus="choose('auto')"
               @change="commitMin"
               @keydown.enter.prevent="commitMin"
             />
