@@ -7,6 +7,7 @@ import {
   outlookModel,
   dailyProjectionTotals,
   dailyTotalsTooltipLines,
+  weekStrip,
   outlookTooltipLines,
   projectionToShow
 } from './projection.js'
@@ -372,5 +373,34 @@ describe('dailyTotalsTooltipLines', () => {
     const lines = dailyTotalsTooltipLines({ ...day, partial: true, lostKwh: 1.26, costPence: 40, vppCostPence: 0 }, 'cost')
     expect(lines).toEqual(['Thu 3 Dec (the rest of today)', 'Predicted net cost: £0.40'])
     expect(dailyTotalsTooltipLines({ ...day, lostKwh: 1.26 }, 'energy')).toContain('Solar lost: 1.3 kWh')
+  })
+})
+
+describe('weekStrip', () => {
+  const day = (key, solarKwh, costPence = 10, partial = false) => ({ key, label: key, partial, solarKwh, costPence })
+
+  it('rates each day against the best of the week', () => {
+    const strip = weekStrip([day('2026-12-02', 1, 5, true), day('2026-12-03', 4), day('2026-12-04', 3), day('2026-12-05', 0.4)])
+    expect(strip.map(d => d.icon)).toEqual(['cloud', 'sun', 'sun', 'cloud'])
+    expect(weekStrip([day('a', 6), day('b', 2.5), day('c', 1)]).map(d => d.icon)).toEqual(['sun', 'partly', 'cloud'])
+  })
+
+  it('calls every day cloudy when there is almost no solar all week', () => {
+    expect(weekStrip([day('a', 0.3), day('b', 0.1)]).map(d => d.icon)).toEqual(['cloud', 'cloud'])
+  })
+
+  it('marks the days with a VPP event, but not one the house has opted out of', () => {
+    const events = normaliseVppEvents([
+      { start: '2026-12-03T17:00:00Z', end: '2026-12-03T18:00:00Z', direction: 'export' },
+      { start: '2026-12-04T17:00:00Z', end: '2026-12-04T18:00:00Z', direction: 'export', optedOut: true }
+    ])
+    const strip = weekStrip([day('2026-12-02', 1), day('2026-12-03', 1), day('2026-12-04', 1)], events)
+    expect(strip.map(d => d.vpp)).toEqual([false, true, false])
+  })
+
+  it('carries the label, whether it is today, the solar and the cost, and is empty with no days', () => {
+    expect(weekStrip([day('2026-12-02', 2.34, -40, true)])[0]).toMatchObject({ key: '2026-12-02', partial: true, solarKwh: 2.34, costPence: -40 })
+    expect(weekStrip([])).toEqual([])
+    expect(weekStrip(null)).toEqual([])
   })
 })

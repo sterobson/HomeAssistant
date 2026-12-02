@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
   forecastEnergyByHour,
+  predictionWhyLines,
+  priceAtMinute,
+  wrapLines,
   mergePlannedSlots,
   normaliseAutoPlan,
   normaliseAutoPlanSlots,
@@ -242,5 +245,91 @@ describe('planReachesDay', () => {
     expect(planReachesDay(p, '2026-12-02', now)).toBe(true)
     expect(planReachesDay(p, '2026-12-03', now)).toBe(false)
     expect(planReachesDay(null, '2026-12-02', now)).toBe(false)
+  })
+})
+
+describe('priceAtMinute', () => {
+  const prices = [
+    { timeMinutes: 0, importPrice: 7.5, exportPrice: 12 },
+    { timeMinutes: 300, importPrice: 27.5, exportPrice: 12 },
+    { timeMinutes: 960, importPrice: 35.6, exportPrice: 15 }
+  ]
+
+  it('is the last price at or before the minute', () => {
+    expect(priceAtMinute(prices, 0).importPrice).toBe(7.5)
+    expect(priceAtMinute(prices, 299).importPrice).toBe(7.5)
+    expect(priceAtMinute(prices, 300).importPrice).toBe(27.5)
+    expect(priceAtMinute(prices, 1200).importPrice).toBe(35.6)
+  })
+
+  it('is null with no prices or no minute', () => {
+    expect(priceAtMinute([], 10)).toBeNull()
+    expect(priceAtMinute(null, 10)).toBeNull()
+    expect(priceAtMinute(prices, NaN)).toBeNull()
+  })
+})
+
+describe('predictionWhyLines', () => {
+  const prices = [
+    { timeMinutes: 0, importPrice: 7.5, exportPrice: 12 },
+    { timeMinutes: 300, importPrice: 27.5, exportPrice: 12 },
+    { timeMinutes: 960, importPrice: 35.6, exportPrice: 15 }
+  ]
+  const seg = (startMinutes, endMinutes, action, reason = '') => ({ startMinutes, endMinutes, action, reason })
+
+  it('says what is done, why, and what the energy costs against the peak later', () => {
+    const lines = predictionWhyLines([seg(120, 300, 'charge', 'Cheap rate: charging for the evening')], 150, { prices })
+    expect(lines).toEqual([
+      'Charging, 02:00–05:00',
+      'Why: Cheap rate: charging for the',
+      'evening',
+      'Buying at 7.5p/kWh; later it hits 35.6p'
+    ])
+  })
+
+  it('falls back to a plain sentence when the planner gave no reason', () => {
+    const lines = predictionWhyLines([seg(600, 660, 'hold')], 610, { prices })
+    expect(lines.slice(1)).toEqual([
+      'Why: Keeping the charge for later:',
+      'the battery is neither charging',
+      'nor discharging',
+      'Importing would cost 27.5p/kWh'
+    ])
+  })
+
+  it('gives the export rate for exporting, and the hour\'s solar and use when known', () => {
+    const lines = predictionWhyLines([seg(1020, 1080, 'export', 'VPP export event')], 1030, {
+      prices, forecast: [{ hour: 17, solarKwh: 0.04, loadKwh: 0.61 }], formatTime: t => `@${t}`
+    })
+    expect(lines).toEqual([
+      'Exporting, @17:00–@18:00',
+      'Why: VPP export event',
+      'Selling at 15.0p/kWh',
+      'This hour: solar 0.0 kWh, house 0.6 kWh'
+    ])
+  })
+
+  it('only mentions the peak when it is clearly higher', () => {
+    const flat = [{ timeMinutes: 0, importPrice: 25, exportPrice: 12 }, { timeMinutes: 600, importPrice: 26, exportPrice: 12 }]
+    expect(predictionWhyLines([seg(0, 60, 'charge')], 10, { prices: flat }).pop()).toBe('Buying at 25.0p/kWh')
+  })
+
+  it('works without prices, and is empty where nothing is planned', () => {
+    expect(predictionWhyLines([seg(0, 60, 'selfUse')], 10)).toEqual([
+      'Self-use, 00:00–01:00',
+      'Why: The battery covers the house,',
+      'and solar fills it back up'
+    ])
+    expect(predictionWhyLines([seg(0, 60, 'selfUse')], 120)).toEqual([])
+    expect(predictionWhyLines([], 10)).toEqual([])
+  })
+})
+
+describe('wrapLines', () => {
+  it('breaks at spaces, never inside a word, and keeps short text whole', () => {
+    expect(wrapLines('one two three', 8)).toEqual(['one two', 'three'])
+    expect(wrapLines('short')).toEqual(['short'])
+    expect(wrapLines('extraordinarily long', 5)).toEqual(['extraordinarily', 'long'])
+    expect(wrapLines('')).toEqual([])
   })
 })

@@ -16,7 +16,7 @@
 // Like the other battery utils, everything is on the house's wall clock in Europe/London explicitly, never the
 // browser's zone.
 
-import { HOUSE_TIME_ZONE, parseInstant, wallClock } from './vppEvents.js'
+import { HOUSE_TIME_ZONE, parseInstant, vppBandsForDay, wallClock } from './vppEvents.js'
 import { localDayWindow } from './batteryDecisions.js'
 import { plannedActionLabel } from './autoPlan.js'
 
@@ -307,4 +307,35 @@ export function dailyTotalsTooltipLines(day, mode) {
   lines.push(`Charge ${day.chargeKwh.toFixed(1)} kWh · discharge ${day.dischargeKwh.toFixed(1)} kWh`)
   if (day.lostKwh >= 0.05) lines.push(`Solar lost: ${day.lostKwh.toFixed(1)} kWh`)
   return lines
+}
+
+/**
+ * The week at a glance for the landing page: one cell per day (today, being what is left of it, and the 7 days after)
+ * with a sky icon, the predicted solar, the predicted net cost and whether a VPP event falls on it.
+ *
+ * The icon is how sunny the day is compared with the week's best, since what counts as sunny depends on the season:
+ * 'sun' from two thirds of the best day, 'partly' from a third, else 'cloud'; with under 0.5 kWh of solar all week
+ * every day is 'cloud'. Today, being part gone, is judged on what is left of it, so it may read dimmer than it was.
+ *
+ * @param {Array} days - from dailyProjectionTotals
+ * @param {Array} vppEvents - normalised VPP events (utils/vppEvents.js)
+ * @returns {Array<{ key, label, partial, icon: 'sun'|'partly'|'cloud', solarKwh, costPence, vpp: boolean }>}
+ */
+export function weekStrip(days, vppEvents = [], timeZone = HOUSE_TIME_ZONE) {
+  if (!Array.isArray(days) || days.length === 0) return []
+  const best = Math.max(...days.map(d => d.solarKwh))
+  const icon = kwh => {
+    if (best < 0.5) return 'cloud'
+    const ratio = kwh / best
+    return ratio >= 2 / 3 ? 'sun' : ratio >= 1 / 3 ? 'partly' : 'cloud'
+  }
+  return days.map(d => ({
+    key: d.key,
+    label: d.label,
+    partial: d.partial,
+    icon: icon(d.solarKwh),
+    solarKwh: d.solarKwh,
+    costPence: d.costPence,
+    vpp: vppBandsForDay(vppEvents, d.key, timeZone).some(b => !b.optedOut)
+  }))
 }

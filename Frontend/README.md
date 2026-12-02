@@ -368,6 +368,22 @@ Chart.js sizes a canvas to its parent, so with the toggles in the same parent th
 as the toggles are tall (two rows on a phone), which put the legend under whatever sat beneath it ("Show next 7 days").
 Seen rendered only against a made-up mock API at 375×812 and 1280×800, not against real data.
 
+**"Why?", tap-to-select and "This week"** (owner, 2026-12-02). *Why:* the tooltip on the dashed predicted battery % line
+(tap on a phone) says what the battery does there, the planner's reason (a plain sentence for the action when it gave
+none), the price context (buying vs the peak later, the export rate, or what importing would cost) and that hour's solar
+and house use (`predictionWhyLines`, `priceAtMinute`, `wrapLines` in `utils/autoPlan.js`; a tooltip does not wrap, so the
+reason is wrapped to 34 characters). A tap on the line no longer opens the zone editor under it (the click handler in
+`BatteryChart`'s interaction plugin skips a hit on the predicted line; the dataset has a 14 px `pointHitRadius`). *Tap a
+day:* tapping the "Next 7 days" overview (line or bars) emits `select-day` and `BatteryView.showDay` shows that day above
+and scrolls back up to it. *This week:* [WeekStrip.vue](src/components/WeekStrip.vue) on the landing page is one cell per
+day from the same projection (`weekStrip` in `utils/projection.js`): a sun, partly-sunny or cloud icon rated against the
+week's best solar day (two thirds / a third; the seasons make an absolute cut-off meaningless), predicted solar kWh and
+net cost (green `+£` is income), and a dot where a VPP event falls (not one the house has opted out of). It shows
+nothing without a house ID or projection, and the whole strip opens the battery page. **Layout:** `BatteryChart`'s root is
+`position: absolute; inset: 0` inside the now `position: relative` `.chart-wrapper`: with `height: 100%` the first layout
+pass left the percentage unresolved, the chart was created some 40 px too tall (seen in the chart size diagnostic: container
+620 against 580) and overran the "Show next 7 days" button.
+
 **VPP earnings in costs.** Energy history points (hours, and the days from `energy-history-range`) carry
 `vppExportKwh` (net export during VPP export events) and `vppEarningsPence` (an estimate: Axle pays on smart meter
 readings). `loadDailyEnergy` and `loadMonthlyEnergy` in `BatteryView.vue` carry and sum them, the cost table

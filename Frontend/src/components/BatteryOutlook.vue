@@ -2,7 +2,7 @@
   <section class="outlook" aria-label="Next 7 days">
     <header class="outlook-header">
       <h3 class="outlook-title">Next 7 days</h3>
-      <span class="outlook-note">Predicted from the weather forecast, average use, prices and your battery rules. Doesn't include the car.<template v-if="isBars"> Today is what is left of it.</template></span>
+      <span class="outlook-note">Predicted from the weather forecast, average use, prices and your battery rules. Doesn't include the car.<template v-if="isBars"> Today is what is left of it.</template> Tap a day to show it above.</span>
     </header>
     <div class="outlook-chart">
       <Line v-if="!isBars" :data="chartData" :options="chartOptions" :plugins="[outlookBackdropPlugin]" />
@@ -48,6 +48,8 @@ ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, BarEleme
 // is dashed and the solar a faint area, as on the day charts. It follows the chart above (owner, 2026-12-02): with the
 // battery % chart it is that line; with the hourly energy chart it is one bar per day of the energy by type, and with
 // the hourly cost chart one bar per day of the net cost (`days`, from utils/projection.js → dailyProjectionTotals).
+const emit = defineEmits(['select-day'])
+
 const props = defineProps({
   model: { type: Object, required: true },
   // 'battery' | 'energy' | 'cost'
@@ -218,12 +220,33 @@ const barData = computed(() => {
   }
 })
 
+// Tapping the overview picks the day under the pointer, for the chart above
+function pickDayFromLine(event, elements, chart) {
+  const x = chart.scales.x.getValueForPixel(event.x)
+  if (!Number.isFinite(x)) return
+  const days = props.model.days
+  for (let i = days.length - 1; i >= 0; i--) {
+    if (x >= days[i].startMs) {
+      emit('select-day', days[i].key)
+      return
+    }
+  }
+  if (days.length > 0) emit('select-day', days[0].key)
+}
+
+function pickDayFromBars(event, elements, chart) {
+  const index = chart.scales.x.getValueForPixel(event.x)
+  const day = props.days[Math.round(index)]
+  if (day) emit('select-day', day.key)
+}
+
 const barOptions = computed(() => {
   void currentTimeFormat.value
   const isEnergy = props.mode === 'energy'
   return {
     responsive: true,
     maintainAspectRatio: false,
+    onClick: pickDayFromBars,
     interaction: { mode: 'index', intersect: false },
     plugins: {
       legend: { display: false },
@@ -272,6 +295,7 @@ const chartOptions = computed(() => {
   return {
     responsive: true,
     maintainAspectRatio: false,
+    onClick: pickDayFromLine,
     interaction: { mode: 'nearest', axis: 'x', intersect: false },
     plugins: {
       legend: { display: false },
@@ -365,6 +389,7 @@ const chartOptions = computed(() => {
 .outlook-chart {
   position: relative;
   height: 200px;
+  cursor: pointer;
 }
 
 .outlook-legend {

@@ -38,11 +38,14 @@
         </template>
       </FeatureCard>
     </div>
+
+    <WeekStrip />
   </div>
 </template>
 
 <script setup>
 import FeatureCard from '../components/FeatureCard.vue'
+import WeekStrip from '../components/WeekStrip.vue'
 </script>
 
 <style scoped>

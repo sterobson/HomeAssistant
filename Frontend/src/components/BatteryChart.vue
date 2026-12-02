@@ -124,7 +124,7 @@ import {
 import { drawAutoZoneArea, drawAutoZoneFloor } from '../utils/batteryZonesCanvas.js'
 import { netCostPence, vppEarningsPence, vppEventLabel, VPP_ESTIMATE_NOTE } from '../utils/vppEvents.js'
 import { decisionTooltipLines, segmentAtMinute } from '../utils/batteryDecisions.js'
-import { plannedTooltipLines } from '../utils/autoPlan.js'
+import { plannedTooltipLines, predictionWhyLines } from '../utils/autoPlan.js'
 import {
   DECISION_STRIP_SPACE,
   PLAN_HOLD_DASH,
@@ -1646,6 +1646,11 @@ const zoneInteractionPlugin = {
       // Don't open editor if clicking on an arrow (drag handles it)
       if (hitTestArrow(event.x, event.y, chart)) return
 
+      // A tap on the predicted line is asking "why?", which its tooltip answers: not for a zone editor to open over it
+      const onPredictedLine = chart.getElementsAtEventForMode(event.native || event, 'nearest', { intersect: true }, false)
+        .some(element => chart.data.datasets[element.datasetIndex] && chart.data.datasets[element.datasetIndex].label === 'Predicted battery %')
+      if (onPredictedLine) return
+
       // Check if clicked on an existing zone: a manual zone inside an Auto zone opens the manual one. To add a zone
       // inside an Auto zone, drag across it.
       const clickMinutes = xScale.getValueForPixel(event.x)
@@ -2201,6 +2206,7 @@ const chartData = computed(() => {
         borderDash: PLANNED_BATTERY_DASH,
         pointRadius: 0,
         pointHoverRadius: 0,
+        pointHitRadius: 14,
         pointStyle: plannedBatterySwatch.value,
         fill: false,
         tension: 0,
@@ -2550,6 +2556,15 @@ const chartOptions = computed(() => {
           }
           let label = context.dataset.label || ''
           if (label) label += ': '
+          // "Why?": on the predicted line the tooltip also says what the battery does there and why (tap on a phone)
+          if (context.dataset.label === 'Predicted battery %') {
+            const why = predictionWhyLines(props.plannedSegments, context.parsed.x, {
+              prices: props.pricingData,
+              forecast: forecastHours.value,
+              formatTime: formatTimeDisplay
+            })
+            return [label + Math.round(context.parsed.y) + '%', ...why]
+          }
           if (context.dataset.yAxisID === 'yCharge') {
             label += Math.round(context.parsed.y) + '%'
           } else if (context.dataset.yAxisID === 'yEnergy') {
@@ -2581,14 +2596,13 @@ const chartOptions = computed(() => {
 </script>
 
 <style scoped>
+/* Fills .chart-wrapper (position: relative in BatteryView), however that has been sized: a percentage height did not
+   resolve in the first layout pass, the chart was created too tall and then overran what is below it */
 .battery-chart-container {
-  position: relative;
+  position: absolute;
+  inset: 0;
   display: flex;
   flex-direction: column;
-  width: 100%;
-  height: 100%;
-  max-height: calc(100dvh - 160px);
-  min-height: 300px;
   padding: 8px;
 }
 
