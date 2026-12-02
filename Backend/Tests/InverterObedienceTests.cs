@@ -190,6 +190,119 @@ public sealed class InverterObedienceTests
         await decisions.Received().PostPlanAsync("TEST", Arg.Is<BatteryPlanDto>(p => p.Inverter == null));
     }
 
+    [TestMethod]
+    public async Task WithOnlyTheInvertersOwnChangesAndTheSchedulerPrompting_TheRevertIsStillFoundAndRetried()
+    {
+        // Like production: nothing runs a pass but the inverter's own state changes (the use-mode change after a write,
+        // and again after the revert) and the wake-ups the controller asks the scheduler for. Without the wake-up, the
+        // pass at the revert is inside the read-back window, nothing judges the write, and nothing is ever warned about.
+        HistoricalScheduler scheduler = new(Start);
+        (BatteryControlService sut, RevertingInverter inverter, CapturingLogger<BatteryControlService> log, _, FakeTimeProvider time) =
+            Create(revertsAfter: TimeSpan.FromSeconds(13), lockState: "Unlocked", scheduler);
+
+        await sut.SetBatteryState("app startup");
+        BatteryState lastSeen = inverter.GetHomeBatteryState();
+        int warningsAtOneMinute = -1;
+        for (int second = 1; second <= 1200; second++)
+        {
+            DateTimeOffset at = Start.AddSeconds(second);
+            time.SetSpecificDateTime(at);
+            BatteryState seen = inverter.GetHomeBatteryState();
+            if (seen != lastSeen)
+            {
+                lastSeen = seen;
+                await sut.SetBatteryState("battery use mode changed");
+            }
+
+            scheduler.AdvanceTo(at);
+            await Task.Yield();
+            if (second == 60)
+            {
+                warningsAtOneMinute = log.Count(LogLevel.Warning, "reverted the battery mode");
+            }
+        }
+
+        warningsAtOneMinute.ShouldBe(1);
+        log.Count(LogLevel.Warning, "reverted the battery mode").ShouldBe(1);
+
+        // Sends at about 0 s, 90 s, 4 min, 8.5 min and 17 min (back-offs 1, 2, 4, 8 minutes): retried, but not in a loop.
+        inverter.Writes.ShouldBeInRange(4, 6);
+    }
+
+    [TestMethod]
+    public async Task ABackOffEndsWhenTheInverterIsUnlocked_SoAWriteCanBeTriedAtOnce()
+    {
+        (BatteryControlService sut, RevertingInverter inverter, _, _, FakeTimeProvider time) =
+            Create(revertsAfter: TimeSpan.FromSeconds(13), lockState: "Locked");
+
+        for (int second = 0; second <= 100; second += 5)
+        {
+            time.SetSpecificDateTime(Start.AddSeconds(second));
+            await sut.SetBatteryState("test pass");
+        }
+
+        // Written at 0 s and again at 90 s (after the 1-minute back-off); the next is due about 2 minutes after 120 s.
+        inverter.Writes.ShouldBe(2);
+        time.SetSpecificDateTime(Start.AddSeconds(125));
+        await sut.SetBatteryState("test pass");
+        inverter.Writes.ShouldBe(2);
+
+        inverter.LockState = "Unlocked";
+        inverter.RevertsAfter = null;
+        time.SetSpecificDateTime(Start.AddSeconds(130));
+        await sut.SetBatteryState("inverter lock state changed");
+        inverter.Writes.ShouldBe(3);
+    }
+
+    [TestMethod]
+    public async Task ALockEntityThatBlipsToUnavailable_DoesNotWarnAgainOrWithdrawTheWarning()
+    {
+        (BatteryControlService sut, RevertingInverter inverter, CapturingLogger<BatteryControlService> log, IBatteryDecisionApiClient decisions, FakeTimeProvider time) =
+            Create(revertsAfter: null, lockState: "Locked");
+        await sut.SetBatteryState("test pass");
+
+        foreach (string blip in new[] { "unavailable", "unknown", "", null! })
+        {
+            inverter.LockState = blip;
+            time.SetSpecificDateTime(time.GetUtcNow().AddSeconds(5));
+            await sut.SetBatteryState("inverter lock state changed");
+        }
+
+        inverter.LockState = "Locked";
+        time.SetSpecificDateTime(time.GetUtcNow().AddSeconds(5));
+        await sut.SetBatteryState("inverter lock state changed");
+
+        log.Count(LogLevel.Warning, "The inverter is locked").ShouldBe(1);
+        log.Entries.Count(e => e.Message.Contains("no longer locked")).ShouldBe(0);
+        await decisions.DidNotReceive().PostPlanAsync("TEST", Arg.Is<BatteryPlanDto>(p => p.Inverter == null && false));
+    }
+
+    [TestMethod]
+    public async Task TheFirstPlanAfterAStart_IsPostedOnceAtTheEndOfTheFirstPass_WithNoInverterProblem()
+    {
+        (BatteryControlService sut, _, _, IBatteryDecisionApiClient decisions, FakeTimeProvider time) =
+            Create(revertsAfter: null, lockState: "Unlocked");
+
+        await sut.SetBatteryState("app startup");
+        time.SetSpecificDateTime(Start.AddSeconds(5));
+        await sut.SetBatteryState("test pass");
+
+        await decisions.Received(1).PostPlanAsync("TEST", Arg.Is<BatteryPlanDto>(p => p.Inverter == null));
+    }
+
+    [TestMethod]
+    [DataRow("Locked", true)]
+    [DataRow("Unlocked", true)]
+    [DataRow("Unlocked - Advanced", true)]
+    [DataRow("unavailable", false)]
+    [DataRow("Unknown", false)]
+    [DataRow("", false)]
+    [DataRow(null, false)]
+    public void OnlyARealReadingOfTheLockCountsAsInformation(string? lockState, bool expected)
+    {
+        BatteryControlService.IsLockReading(lockState).ShouldBe(expected);
+    }
+
     // ===== The lock state =====
 
     [TestMethod]
@@ -231,7 +344,7 @@ public sealed class InverterObedienceTests
     // ===== Setup =====
 
     private static (BatteryControlService Sut, RevertingInverter Inverter, CapturingLogger<BatteryControlService> Log, IBatteryDecisionApiClient Decisions, FakeTimeProvider Time)
-        Create(TimeSpan? revertsAfter, string lockState)
+        Create(TimeSpan? revertsAfter, string lockState, IScheduler? scheduler = null)
     {
         FakeTimeProvider time = new();
         time.SetSpecificDateTime(Start);
@@ -244,7 +357,7 @@ public sealed class InverterObedienceTests
         CapturingLogger<BatteryControlService> log = new();
 
         BatteryControlService sut = new(
-            Substitute.For<IScheduler>(), Substitute.For<IElectricityMeter>(), inverter, car, log, time,
+            scheduler ?? Substitute.For<IScheduler>(), Substitute.For<IElectricityMeter>(), inverter, car, log, time,
             Substitute.For<IBatteryRulesPersistenceService>(), Substitute.For<IElectricityRatesReader>(),
             Substitute.For<IDeviceSettingsPersistenceService>(), Substitute.For<IGracefulShutdownService>(),
             Substitute.For<IVppEventSource>(), decisions, new WebSynchronisationConfiguration { HouseId = "TEST" },

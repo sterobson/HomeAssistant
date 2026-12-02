@@ -69,8 +69,11 @@ internal class BatteryControlService
     private readonly BatteryWriteGuard _writeGuard = new();
     private bool _inverterLocked;
     private string? _inverterLockText;
-    private string? _publishedInverterKey;
-    private bool _inverterPublished;
+    private const string InverterUnpublished = "(unpublished)";
+    private string? _publishedInverterKey = InverterUnpublished;
+
+    /// <summary>Set once the first pass after a start is done, so the plan that clears an old warning is not posted half-made.</summary>
+    private bool _inverterPublishReady;
     private IDisposable? _writeGuardWake;
 
     private BatteryZoneRules _currentRules = new();
@@ -636,6 +639,12 @@ internal class BatteryControlService
                 force: _forceProjection || isCarCharging != _previousIsCarCharging);
             _forceProjection = false;
 
+            if (!_inverterPublishReady)
+            {
+                _inverterPublishReady = true;
+                PublishPlanIfDue(_lastPlanEvent, _lastPlanFacts, _lastPlanPrices);
+            }
+
             _previousHomeBatteryChargePct = homeBatteryChargePct;
             _previousIsCarCharging = isCarCharging;
             _previousUnitPriceRate = currentUnitPriceRate;
@@ -649,12 +658,25 @@ internal class BatteryControlService
         }
     }
 
+    /// <summary>A real reading of the lock select, not a blank or HA's "unavailable" / "unknown".</summary>
+    internal static bool IsLockReading(string? lockState) =>
+        !string.IsNullOrWhiteSpace(lockState)
+        && !string.Equals(lockState.Trim(), "unavailable", StringComparison.OrdinalIgnoreCase)
+        && !string.Equals(lockState.Trim(), "unknown", StringComparison.OrdinalIgnoreCase);
+
     internal static bool IsLocked(string? lockState) => string.Equals(lockState?.Trim(), "Locked", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Warns once when the inverter's lock reads "Locked" (also when it already is at startup), and says when it clears.</summary>
     private void ReportInverterLock()
     {
         string? lockText = _homeBattery.LockState;
+        if (!IsLockReading(lockText))
+        {
+            // "unavailable", "unknown" or nothing (solax entities blipped to unknown around the firmware update) is no
+            // information: keep the last reading rather than warn "no longer locked" and then "locked" again.
+            return;
+        }
+
         bool locked = IsLocked(lockText);
         _inverterLockText = string.IsNullOrWhiteSpace(lockText) ? null : lockText;
         if (locked == _inverterLocked)
@@ -671,6 +693,9 @@ internal class BatteryControlService
         else
         {
             _logger.LogInformation("The inverter is no longer locked (lock state: {LockState})", lockText);
+
+            // The owner's test is "unlock it and see a write survive": do not make that wait out a long back-off.
+            _writeGuard.EndBackOff();
         }
 
         PublishPlanIfDue(_lastPlanEvent, _lastPlanFacts, _lastPlanPrices);
@@ -981,14 +1006,14 @@ internal class BatteryControlService
         bool projectionChanged = projection != _publishedProjection;
         InverterStatusDto? inverter = BuildInverterStatus();
         string? inverterKey = InverterKey(inverter);
-        // Always sent once after a start, so a warning left by an earlier run is cleared when the inverter is fine now.
-        bool inverterChanged = !_inverterPublished || inverterKey != _publishedInverterKey;
+        // Sent once after a start (at the end of the first pass, once the Auto plan and projection exist, so the stored plan
+        // is not replaced by an empty one), so a warning left by an earlier run is cleared when the inverter is fine now.
+        bool inverterChanged = _inverterPublishReady && inverterKey != _publishedInverterKey;
         if (!changed && !autoChanged && !stale && !projectionChanged && !inverterChanged)
         {
             return;
         }
 
-        _inverterPublished = true;
         _publishedInverterKey = inverterKey;
         _publishedPlanEventStart = eventStart;
         _publishedPlanAt = now;

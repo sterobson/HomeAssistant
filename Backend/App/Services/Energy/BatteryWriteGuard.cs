@@ -66,6 +66,16 @@ internal sealed class BatteryWriteGuard
     /// <summary>When the outage began (the first revert was confirmed).</summary>
     internal DateTimeOffset? OutageSince { get; private set; }
 
+    /// <summary>
+    /// Ends the back-off (and any command awaiting its read-back) so the next pass may send at once, e.g. when the inverter
+    /// has just been unlocked. The outage itself stays until a command holds.
+    /// </summary>
+    internal void EndBackOff()
+    {
+        _backOffWanted = null;
+        _pendingWanted = null;
+    }
+
     internal void NoteSent(BatteryState wanted, DateTimeOffset now)
     {
         _pendingWanted = wanted;
