@@ -14,6 +14,12 @@ public class SolaxInverter : IHomeBattery, ISolarPanels
     /// <summary>The use-mode option, as solax_modbus lists it on this X1-IES (read from HA, 2026-12-01).</summary>
     internal const string FeedInPriorityMode = "Feedin Priority";
 
+    /// <summary>
+    /// The inverter's lock select (options "Locked", "Unlocked", "Unlocked - Advanced"). A fixed ID rather than a device
+    /// setting: it is the one solax_modbus creates, and a setting would need both DeviceSettingsDto copies and the setup modal.
+    /// </summary>
+    internal const string LockStateEntityId = "select.solax_inverter_lock_state";
+
     private readonly IHaContext _ha;
     private readonly HistoryService _historyService;
     private readonly IDeviceSettingsPersistenceService _settingsPersistence;
@@ -27,9 +33,11 @@ public class SolaxInverter : IHomeBattery, ISolarPanels
     private NumericSensorEntity? _totalBatteryPowerCharge;
     private NumericSensorEntity? _totalPvPowerSensor;
     private NumberEntity? _exportLimitW;
+    private SelectEntity? _lockState;
 
     private readonly List<Func<ValueChange<double?, NumericSensorEntity>, Task>> _batteryChargePercentCallbacks = [];
     private readonly List<Func<Task>> _batteryUseModeCallbacks = [];
+    private readonly List<Func<Task>> _lockStateCallbacks = [];
     private List<IDisposable> _subscriptions = [];
     private bool _subscriptionsActive;
     private readonly SemaphoreSlim _rebindLock = new(1, 1);
@@ -76,6 +84,7 @@ public class SolaxInverter : IHomeBattery, ISolarPanels
         _totalBatteryPowerCharge = BindSensor(battery?.TotalBatteryPowerChargeSensorId, "Total battery power charge sensor");
         _totalPvPowerSensor = BindSensor(battery?.TotalPvPowerSensorId, "Total PV power sensor");
         _exportLimitW = BindNumber(battery?.ExportLimitNumberId, "Export control limit");
+        _lockState = new SelectEntity(_ha, LockStateEntityId);
 
         BatteryCapacitykWh = battery?.BatteryCapacityKwh ?? 0;
         if (BatteryCapacitykWh == 0)
@@ -135,12 +144,42 @@ public class SolaxInverter : IHomeBattery, ISolarPanels
         EnsureSubscribed();
     }
 
+    public string? LockState => _lockState?.State;
+
+    public void OnLockStateChanged(Func<Task> action)
+    {
+        _lockStateCallbacks.Add(action);
+        EnsureSubscribed();
+    }
+
     private void EnsureSubscribed()
     {
         if (_subscriptionsActive) return;
         _subscriptionsActive = true;
         SubscribeToBatteryChargePercent();
         SubscribeToBatteryUseMode();
+        SubscribeToLockState();
+    }
+
+    private void SubscribeToLockState()
+    {
+        if (_lockStateCallbacks.Count == 0 || _lockState == null) return;
+
+        IDisposable subscription = _lockState.StateChanges().SubscribeAsync(async (value) =>
+        {
+            foreach (Func<Task> callback in _lockStateCallbacks)
+            {
+                try
+                {
+                    await callback();
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Error in inverter lock state callback");
+                }
+            }
+        });
+        _subscriptions.Add(subscription);
     }
 
     private void SubscribeToBatteryChargePercent()
@@ -225,6 +264,7 @@ public class SolaxInverter : IHomeBattery, ISolarPanels
 
             SubscribeToBatteryChargePercent();
             SubscribeToBatteryUseMode();
+            SubscribeToLockState();
         }
         finally
         {

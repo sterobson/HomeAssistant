@@ -627,7 +627,19 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   event with only manual rules the controller's reserve/hold/charge preparation (the projection self-uses until the
   event); the 1.1× use margin is in its energy and cost figures. Tests: `ProjectionTests`. Frontend: see
   [Frontend/README.md](Frontend/README.md) ("The 7-day projection").
-- **Deploy order:** Functions first (it links `VppEventDto`, `AxleStatusDto`, `BatteryDecisionDto` and, for the
+- **The battery notices an inverter that ignores its commands** (2026-12-02, after the night of 1-2 December:
+  HOME-ASSISTANT.md gotcha 40). [BatteryWriteGuard](Backend/App/Services/Energy/BatteryWriteGuard.cs) is asked on **every**
+  pass of `SetBatteryState` with the state wanted and the state read. A command is judged only 30 s after it was sent (the
+  inverter shows it for ~13 s before reverting it, so an earlier read proves nothing), and nothing is sent again for the
+  same state before then. A revert is warned about once per outage ("The inverter reverted the battery mode: wanted X,
+  reads Y", naming `Locked` if so), and the same command is held back 1 minute, doubling to 10; the back-off ends when a
+  command holds or the wanted state changes, the outage only when one holds. A held-back send also skips the write, the
+  decision record and the "Battery state changed" line. A wake-up pass is scheduled at the 30 s mark and when a back-off ends.
+  It lives in the controller, not in `SolaxInverter`, because only the controller knows the wanted state on every pass.
+  `select.solax_inverter_lock_state` (a fixed ID, `SolaxInverter.LockStateEntityId`) is watched too: `Locked` warns once and
+  is published, with the revert state, as `inverter` on `battery-plan` (`InverterStatusDto`; null when fine), which the
+  battery page shows as a warning. Tests: `InverterObedienceTests`.
+- **Deploy order:** Functions first (it links `VppEventDto`, `AxleStatusDto`, `BatteryDecisionDto`, `InverterStatusDto` and, for the
   projection, `BatteryProjectionPointDto`, and drops
   unknown energy fields), then the NetDaemon app on each house (it then reports its public key), then the frontend,
   then enter each house's token on the website.

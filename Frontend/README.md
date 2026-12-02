@@ -330,6 +330,12 @@ with no real data yet (the current hour shows the forecast for the rest of it). 
 VPP events and the prediction, never battery or energy history, and never asks the app to backfill. Only the zone
 editor has been seen rendered; the Auto zone on the chart has not yet been drawn against real data.
 
+**The inverter warning** (2026-12-02). `GET battery-plan` carries `inverter` while the inverter is locked or ignoring the
+battery's commands (HOME-ASSISTANT.md gotcha 40); [utils/inverterStatus.js](src/utils/inverterStatus.js) (`inverterWarning`, tested) turns the
+**raw** response into the red notice above the chart in `BatteryView.vue`, because `normaliseBatteryPlan` drops a plan with no VPP event.
+"The inverter is locked, so it is ignoring the battery's commands", or "may ignore" before a revert has been seen, or "is not following"
+when unlocked but reverting, with what it was told and what it reads.
+
 **The 7-day projection and "Next 7 days"** (built 2026-12-02, backend not yet live). `GET battery-plan` also carries
 `projection`: one point per UTC hour from now to the end of the seventh day after today, from the same planner but
 **with or without an Auto zone** (then it is what the manual rules will do), over forecast solar, average use, prices,

@@ -65,6 +65,17 @@ internal class BatteryControlService
     private VppPlanAction _previousVppAction = VppPlanAction.None;
     private DateTimeOffset? _vppCarWarnedFor;
 
+    // Whether the inverter obeys (2026-12-02): it came back from a firmware update "Locked" and reverted every command.
+    private readonly BatteryWriteGuard _writeGuard = new();
+    private bool _inverterLocked;
+    private string? _inverterLockText;
+    private const string InverterUnpublished = "(unpublished)";
+    private string? _publishedInverterKey = InverterUnpublished;
+
+    /// <summary>Set once the first pass after a start is done, so the plan that clears an old warning is not posted half-made.</summary>
+    private bool _inverterPublishReady;
+    private IDisposable? _writeGuardWake;
+
     private BatteryZoneRules _currentRules = new();
     private List<EnergyRate> _cachedImportRates = [];
     private List<EnergyRate> _cachedExportRates = [];
@@ -202,6 +213,19 @@ internal class BatteryControlService
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error handling battery use mode change");
+            }
+        });
+
+        // The inverter's lock changed: warn, and tell the battery page.
+        _homeBattery.OnLockStateChanged(async () =>
+        {
+            try
+            {
+                await SetBatteryState("inverter lock state changed");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error handling inverter lock state change");
             }
         });
 
@@ -417,6 +441,7 @@ internal class BatteryControlService
             DateTime now = _timeProvider.GetLocalNow().DateTime;
             int currentMinutes = now.Hour * 60 + now.Minute;
             BatteryState currentHomeBatteryState = _homeBattery.GetHomeBatteryState();
+            ReportInverterLock();
 
             // Set the battery's max charging current, which is 50A minus whatever the car is drawing
             double hypervoltCurrent = _carCharger.ChargerCurrent ?? 0;
@@ -557,9 +582,28 @@ internal class BatteryControlService
             BatteryState zoneDesiredState = desiredHomeBatteryState;
             desiredHomeBatteryState = ApplyVppPlan(vppPlan, desiredHomeBatteryState, currentHomeBatteryState, homeBatteryChargePct, isCarCharging);
 
-            if (desiredHomeBatteryState != currentHomeBatteryState)
+            // Did the inverter keep the last command? Asked on every pass, even when nothing needs sending: a command is
+            // judged only 30 s after it was sent, and nothing is sent again for the same state before then.
+            DateTimeOffset passAt = _timeProvider.GetUtcNow();
+            WriteAssessment assessment = _writeGuard.Assess(desiredHomeBatteryState, currentHomeBatteryState, passAt);
+            ReportWriteAssessment(assessment, desiredHomeBatteryState, currentHomeBatteryState);
+            if (assessment.WakeAt.HasValue)
+            {
+                ScheduleWriteGuardWake(assessment.WakeAt.Value, passAt);
+            }
+
+            if (desiredHomeBatteryState != currentHomeBatteryState && assessment.Verdict != WriteVerdict.Send)
+            {
+                // Held back, so no write, no decision record and no "Battery state changed" line: each of those would
+                // otherwise repeat for every revert, which is how 2,938 of them piled up overnight.
+                _logger.LogDebug("Not sending {DesiredHomeBatteryState} to the inverter ({Verdict}); triggered by {TriggeredBy}",
+                    desiredHomeBatteryState, assessment.Verdict, trigger);
+            }
+            else if (desiredHomeBatteryState != currentHomeBatteryState)
             {
                 _homeBattery.SetHomeBatteryState(desiredHomeBatteryState);
+                _writeGuard.NoteSent(desiredHomeBatteryState, passAt);
+                ScheduleWriteGuardWake(passAt + BatteryWriteGuard.ReadBackAfter, passAt);
                 RecordDecision(desiredHomeBatteryState, zoneDesiredState, vppPlan, activeZone, zoneOwnTargetPercent,
                     effectiveTargetPercent, homeBatteryChargePct, isCarCharging, autoSlot);
 
@@ -595,6 +639,12 @@ internal class BatteryControlService
                 force: _forceProjection || isCarCharging != _previousIsCarCharging);
             _forceProjection = false;
 
+            if (!_inverterPublishReady)
+            {
+                _inverterPublishReady = true;
+                PublishPlanIfDue(_lastPlanEvent, _lastPlanFacts, _lastPlanPrices);
+            }
+
             _previousHomeBatteryChargePct = homeBatteryChargePct;
             _previousIsCarCharging = isCarCharging;
             _previousUnitPriceRate = currentUnitPriceRate;
@@ -607,6 +657,120 @@ internal class BatteryControlService
             _setBatteryStateSemaphore.Release();
         }
     }
+
+    /// <summary>A real reading of the lock select, not a blank or HA's "unavailable" / "unknown".</summary>
+    internal static bool IsLockReading(string? lockState) =>
+        !string.IsNullOrWhiteSpace(lockState)
+        && !string.Equals(lockState.Trim(), "unavailable", StringComparison.OrdinalIgnoreCase)
+        && !string.Equals(lockState.Trim(), "unknown", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsLocked(string? lockState) => string.Equals(lockState?.Trim(), "Locked", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Warns once when the inverter's lock reads "Locked" (also when it already is at startup), and says when it clears.</summary>
+    private void ReportInverterLock()
+    {
+        string? lockText = _homeBattery.LockState;
+        if (!IsLockReading(lockText))
+        {
+            // "unavailable", "unknown" or nothing (solax entities blipped to unknown around the firmware update) is no
+            // information: keep the last reading rather than warn "no longer locked" and then "locked" again.
+            return;
+        }
+
+        bool locked = IsLocked(lockText);
+        _inverterLockText = string.IsNullOrWhiteSpace(lockText) ? null : lockText;
+        if (locked == _inverterLocked)
+        {
+            return;
+        }
+
+        _inverterLocked = locked;
+        if (locked)
+        {
+            _logger.LogWarning(
+                "The inverter is locked (lock state: Locked), so it is likely to ignore the battery's commands: it accepts mode writes and reverts them about 13 s later");
+        }
+        else
+        {
+            _logger.LogInformation("The inverter is no longer locked (lock state: {LockState})", lockText);
+
+            // The owner's test is "unlock it and see a write survive": do not make that wait out a long back-off.
+            _writeGuard.EndBackOff();
+        }
+
+        PublishPlanIfDue(_lastPlanEvent, _lastPlanFacts, _lastPlanPrices);
+    }
+
+    /// <summary>Logs what <see cref="BatteryWriteGuard"/> found, once per outage for the warning, and publishes the change.</summary>
+    private void ReportWriteAssessment(WriteAssessment assessment, BatteryState wanted, BatteryState read)
+    {
+        if (assessment.WarnNow)
+        {
+            _logger.LogWarning(
+                "The inverter reverted the battery mode: wanted {Wanted}, reads {Read}.{LockNote} Not sending it again for {BackOff}, doubling to at most {MaxBackOff}",
+                wanted, read, _inverterLocked ? " Its lock state is Locked." : string.Empty,
+                _writeGuard.CurrentBackOff, BatteryWriteGuard.MaxBackOff);
+        }
+        else if (assessment.RevertedNow)
+        {
+            _logger.LogInformation("The inverter reverted {Wanted} again (reads {Read}); not sending it again for {BackOff}",
+                wanted, read, _writeGuard.CurrentBackOff);
+        }
+        else if (assessment.HeldNow)
+        {
+            _logger.LogInformation("The inverter kept {Wanted}: it is obeying the battery's commands again", wanted);
+        }
+
+        if (assessment.RevertedNow || assessment.HeldNow)
+        {
+            PublishPlanIfDue(_lastPlanEvent, _lastPlanFacts, _lastPlanPrices);
+        }
+    }
+
+    /// <summary>
+    /// Asks for another pass at the moment the guard next has something to say (30 s after a command, or when a
+    /// back-off ends), since an inverter that obeys or one that is ignored changes nothing HA would report.
+    /// </summary>
+    private void ScheduleWriteGuardWake(DateTimeOffset at, DateTimeOffset now)
+    {
+        _writeGuardWake?.Dispose();
+        TimeSpan delay = at - now + TimeSpan.FromSeconds(1);
+        _writeGuardWake = _scheduler.Schedule(delay < TimeSpan.FromSeconds(1) ? TimeSpan.FromSeconds(1) : delay, async () =>
+        {
+            if (_shutdownService.ShutdownToken.IsCancellationRequested) return;
+            try
+            {
+                await SetBatteryState("checking the inverter obeyed");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error checking whether the inverter obeyed");
+            }
+        });
+    }
+
+    /// <summary>The inverter's problem for the battery page, or null while it is unlocked and obeying.</summary>
+    private InverterStatusDto? BuildInverterStatus()
+    {
+        bool ignoring = _writeGuard.InOutage;
+        if (!_inverterLocked && !ignoring)
+        {
+            return null;
+        }
+
+        return new InverterStatusDto
+        {
+            LockState = _inverterLockText,
+            Locked = _inverterLocked,
+            IgnoringCommands = ignoring,
+            Wanted = ignoring ? _writeGuard.OutageWanted?.ToString() : null,
+            Reads = ignoring ? _writeGuard.OutageRead?.ToString() : null,
+            Since = ignoring ? _writeGuard.OutageSince?.UtcDateTime.ToString("O") : null
+        };
+    }
+
+    private static string? InverterKey(InverterStatusDto? status) =>
+        status == null ? null : $"{status.Locked}|{status.IgnoringCommands}|{status.LockState}|{status.Wanted}|{status.Reads}|{status.Since}";
 
     private async Task<VppPlan> BuildVppPlanAsync(double? stateOfChargePercent)
     {
@@ -840,17 +1004,23 @@ internal class BatteryControlService
         // The projection is re-made at most every 15 minutes, so a new one is always worth publishing.
         AutoProjection? projection = _autoPlans.LatestProjection;
         bool projectionChanged = projection != _publishedProjection;
-        if (!changed && !autoChanged && !stale && !projectionChanged)
+        InverterStatusDto? inverter = BuildInverterStatus();
+        string? inverterKey = InverterKey(inverter);
+        // Sent once after a start (at the end of the first pass, once the Auto plan and projection exist, so the stored plan
+        // is not replaced by an empty one), so a warning left by an earlier run is cleared when the inverter is fine now.
+        bool inverterChanged = _inverterPublishReady && inverterKey != _publishedInverterKey;
+        if (!changed && !autoChanged && !stale && !projectionChanged && !inverterChanged)
         {
             return;
         }
 
+        _publishedInverterKey = inverterKey;
         _publishedPlanEventStart = eventStart;
         _publishedPlanAt = now;
         _publishedAutoPlan = auto;
         _publishedProjection = projection;
 
-        BatteryPlanDto plan = new() { GeneratedAt = now.UtcDateTime.ToString("O") };
+        BatteryPlanDto plan = new() { GeneratedAt = now.UtcDateTime.ToString("O"), Inverter = inverter };
         if (auto != null && _homeBattery.BatteryCapacitykWh > 0)
         {
             double capacity = _homeBattery.BatteryCapacitykWh;
