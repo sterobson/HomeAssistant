@@ -143,6 +143,7 @@ import {
   Legend,
   Filler
 } from 'chart.js'
+import { chartSizeDiagnostics } from '../utils/chartDiagnostics.js'
 
 ChartJS.register(
   LinearScale,
@@ -153,7 +154,8 @@ ChartJS.register(
   Title,
   Tooltip,
   Legend,
-  Filler
+  Filler,
+  chartSizeDiagnostics
 )
 
 const props = defineProps({

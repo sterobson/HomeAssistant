@@ -39,9 +39,10 @@ import {
   Legend
 } from 'chart.js'
 import EnergyTable from './EnergyTable.vue'
+import { chartSizeDiagnostics } from '../utils/chartDiagnostics.js'
 
 // Idempotent: safe to call again if BatteryChart already registered these.
-ChartJS.register(LinearScale, PointElement, LineElement, BarElement, BarController, Title, Tooltip, Legend)
+ChartJS.register(LinearScale, PointElement, LineElement, BarElement, BarController, Title, Tooltip, Legend, chartSizeDiagnostics)
 
 const props = defineProps({
   points: {

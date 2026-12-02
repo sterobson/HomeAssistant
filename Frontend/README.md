@@ -237,6 +237,15 @@ commented-out code in `services/heatingApi.js`. The live names are the kebab-cas
 components must be registered explicitly. Theme colours are CSS custom properties, so
 charts read them via `getComputedStyle` in `onMounted` rather than hard-coding hex values.
 
+**Chart size diagnostic** (since 2026-12-02). The owner sometimes sees a chart's box far too small on the phone (an installed
+PWA), fixed only by a reload; the cause has not been observed. Every Chart.js chart registers `chartSizeDiagnostics`
+(`utils/chartDiagnostics.js`), which records one entry when the chart is created and one on each resize: time since load,
+canvas and container size, window and `visualViewport` size, pixel ratio, visibility and standalone mode. The last 40
+entries are kept in memory and in `localStorage` (`chart-size-diagnostic`), so they survive the reload. To read them,
+**press and hold the page title in the header for about a second** (or open any page with `?chartdebug` in the address): a
+read-only panel lists them by page load, with a Copy button. Nothing shows otherwise. A new Chart.js chart should register
+the plugin too. Remove it once the cause is found.
+
 `BoilerHistoryModal.vue` (since 2026-10-21, opened from the boiler status on the heating page) is not a Chart.js
 chart: the boiler is one on/off state over time, so it is a timeline strip of stretches positioned by time, with a
 headline total, a hover readout, a legend of the states shown and a table of the changes. The cutting into stretches

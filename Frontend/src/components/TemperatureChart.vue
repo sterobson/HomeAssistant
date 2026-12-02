@@ -22,6 +22,7 @@ import {
 import 'chartjs-adapter-date-fns'
 import { useFormatting } from '../composables/useFormatting.js'
 import { useSettings } from '../composables/useSettings.js'
+import { chartSizeDiagnostics } from '../utils/chartDiagnostics.js'
 
 // Register Chart.js components
 ChartJS.register(
@@ -33,7 +34,8 @@ ChartJS.register(
   Tooltip,
   Legend,
   Filler,
-  TimeScale
+  TimeScale,
+  chartSizeDiagnostics
 )
 
 const { convertToDisplay, currentTempUnit } = useFormatting()

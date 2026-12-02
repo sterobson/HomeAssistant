@@ -17,7 +17,13 @@
             <path fill-rule="evenodd" d="M15 8a.5.5 0 0 0-.5-.5H2.707l3.147-3.146a.5.5 0 1 0-.708-.708l-4 4a.5.5 0 0 0 0 .708l4 4a.5.5 0 0 0 .708-.708L2.707 8.5H14.5A.5.5 0 0 0 15 8z"/>
           </svg>
         </router-link>
-        <h1>{{ pageTitle }}</h1>
+        <h1
+          @pointerdown="startTitlePress"
+          @pointerup="cancelTitlePress"
+          @pointercancel="cancelTitlePress"
+          @pointerleave="cancelTitlePress"
+          @contextmenu.prevent
+        >{{ pageTitle }}</h1>
       </div>
       <div class="header-controls">
         <button
@@ -91,6 +97,12 @@
       v-if="showPowerMonitor"
       @close="showPowerMonitor = false"
     />
+
+    <!-- Chart size diagnostic: only on a long press of the page title, or with ?chartdebug in the address -->
+    <ChartDiagnosticsPanel
+      v-if="showChartDiagnostics"
+      @close="showChartDiagnostics = false"
+    />
   </div>
 </template>
 
@@ -100,6 +112,7 @@ import { useRoute } from 'vue-router'
 import SettingsMenu from './components/SettingsMenu.vue'
 import HouseIdModal from './components/HouseIdModal.vue'
 import PowerMonitorModal from './components/PowerMonitorModal.vue'
+import ChartDiagnosticsPanel from './components/ChartDiagnosticsPanel.vue'
 import { hasHouseId as checkHouseId, setHouseId, getHouseId, clearHouseId, addSavedHouse, removeSavedHouse, getSavedHouses } from './utils/cookies.js'
 import { clearCache } from './utils/apiCache.js'
 import { useApiErrors } from './composables/useApiErrors.js'
@@ -120,6 +133,27 @@ const showPowerMonitor = ref(false)
 const occupancyFilter = ref('occupied') // 'occupied', 'vacant', or null for all
 const currentHouseState = ref(0) // 0 = Home, 1 = Away
 const showEntitySettings = ref(false)
+
+// Chart size diagnostic (see utils/chartDiagnostics.js): opened by holding the page title for a moment, or by
+// ?chartdebug in the address.
+const showChartDiagnostics = ref(new URLSearchParams(window.location.search).has('chartdebug'))
+const TITLE_LONG_PRESS_MS = 700
+let titlePressTimer = null
+
+function startTitlePress() {
+  cancelTitlePress()
+  titlePressTimer = setTimeout(() => {
+    titlePressTimer = null
+    showChartDiagnostics.value = true
+  }, TITLE_LONG_PRESS_MS)
+}
+
+function cancelTitlePress() {
+  if (titlePressTimer !== null) {
+    clearTimeout(titlePressTimer)
+    titlePressTimer = null
+  }
+}
 
 const pageTitle = computed(() => {
   switch (route.name) {
@@ -382,6 +416,9 @@ function handleAddHouse() {
 .app-header h1 {
   font-size: 1.5rem;
   font-weight: 600;
+  /* A long press on the title opens the chart size diagnostic, so it must not select text or show a menu. */
+  user-select: none;
+  -webkit-touch-callout: none;
 }
 
 .header-controls {

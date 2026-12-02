@@ -29,8 +29,9 @@ import {
 } from 'chart.js'
 import { useFormatting } from '../composables/useFormatting.js'
 import { outlookTooltipLines } from '../utils/projection.js'
+import { chartSizeDiagnostics } from '../utils/chartDiagnostics.js'
 
-ChartJS.register(LinearScale, PointElement, LineElement, Title, Tooltip, Filler)
+ChartJS.register(LinearScale, PointElement, LineElement, Title, Tooltip, Filler, chartSizeDiagnostics)
 
 // The "Next 7 days" overview (owner, 2026-12-02): the projection from now to the end of the seventh day after today on
 // one compact chart. `model` is utils/projection.js → outlookModel. Everything on it is a prediction, so the battery %
