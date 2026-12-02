@@ -52,19 +52,7 @@
       </div>
     </div>
 
-    <div v-if="boostNotices.length > 0" class="vpp-notices boost-notices">
-      <button
-        v-for="notice in boostNotices"
-        :key="notice.key"
-        type="button"
-        class="vpp-notice boost-notice"
-        :title="`Change or cancel this usage ${BOOST_WORD}`"
-        @click="showBoostModal = true"
-      >
-        <span class="vpp-notice-dot boost-notice-dot" aria-hidden="true"></span>
-        {{ notice.text }}
-      </button>
-    </div>
+    <BatteryBoostBar v-if="!isYearlyMode && !isMonthlyMode" :vpp-events="vppEvents" @open-modal="openBoostModal" />
 
     <div class="chart-wrapper">
       <BatteryChart
@@ -83,6 +71,7 @@
         :pending-rule-ids="savingRuleIds"
         :vpp-bands="vppBands"
         :boost-bands="boostBands"
+        :override-bands="overrideBands"
         :decision-segments="decisionSegments"
         :vpp-plan="vppPlanLines"
         :event-marker="autoEventMarkerForDay"
@@ -112,7 +101,6 @@
       </button>
       <button class="outlook-toggle" :aria-expanded="showHealth" @click="showHealth = !showHealth">{{ showHealth ? 'Hide battery health' : 'Battery health' }}</button>
       <button class="outlook-toggle" @click="showCarModal = true">Expected car charging</button>
-      <button class="outlook-toggle" @click="showBoostModal = true">Add usage {{ BOOST_WORD }}</button>
       <button class="outlook-toggle" :class="{ 'whatif-on': whatIf.active }" :aria-expanded="whatIf.panelOpen" @click="whatIf.panelOpen = !whatIf.panelOpen">
         What if?
       </button>
@@ -169,7 +157,7 @@
 
     <ExpectedCarChargingModal v-if="showCarModal" @save="showCarModal = false" @cancel="showCarModal = false" />
 
-    <UsageBoostModal v-if="showBoostModal" :has-auto-zone="hasAutoZone" @close="showBoostModal = false" />
+    <BatteryBoostModal v-if="showBoostModal" :has-auto-zone="hasAutoZone" :vpp-events="vppEvents" :start-adding="boostModalAdding" @close="showBoostModal = false" />
 
     <BatterySetupModal
       v-if="showSetupModal"
@@ -194,10 +182,11 @@ import ForecastRecap from '../components/ForecastRecap.vue'
 import BatteryHealth from '../components/BatteryHealth.vue'
 import { useForecastRecap } from '../composables/useForecastRecap.js'
 import ExpectedCarChargingModal from '../components/ExpectedCarChargingModal.vue'
-import UsageBoostModal from '../components/UsageBoostModal.vue'
+import BatteryBoostBar from '../components/BatteryBoostBar.vue'
+import BatteryBoostModal from '../components/BatteryBoostModal.vue'
 import { useDeviceSettings } from '../composables/useDeviceSettings.js'
-import { BOOST_WORD } from '../utils/boostWord.js'
-import { boostBandsForDay, boostNoticeText, currentBoosts } from '../utils/usageBoosts.js'
+import { boostBandsForDay, currentBoosts } from '../utils/usageBoosts.js'
+import { currentOverrides, overrideBandsForDay } from '../utils/batteryOverrides.js'
 import Toast from '../components/Toast.vue'
 import { batteryApi } from '../services/batteryApi.js'
 import { batteryPlanApi } from '../services/batteryPlanApi.js'
@@ -888,15 +877,14 @@ const nowTimer = setInterval(() => { now.value = new Date() }, 60000)
 const { formatTimeDisplay } = useFormatting()
 
 // The owner's usage boosts (extra use they said they'd have, see utils/usageBoosts.js): the ones not yet over, marked on the
-// shown day's chart, listed above it, and drawn on the 7-day overview. Read here so they show without opening the editor.
-const { usageBoosts, loadSettings: loadDeviceSettings } = useDeviceSettings()
+// shown day's chart and drawn on the 7-day overview. Read here so they show without opening the editor.
+const { usageBoosts, batteryOverrides, loadSettings: loadDeviceSettings, reloadSettings: reloadDeviceSettings } = useDeviceSettings()
 loadDeviceSettings()
 const liveBoosts = computed(() => currentBoosts(usageBoosts.value, now.value))
 const boostBands = computed(() => boostBandsForDay(liveBoosts.value, dateString.value))
-const boostNotices = computed(() => liveBoosts.value.map(boost => ({
-  key: boost.id,
-  text: boostNoticeText(boost, formatTimeDisplay, now.value)
-})))
+// The owner's action boosts (charge, hold, discharge, don't export; utils/batteryOverrides.js): the ones not yet over, marked on the shown day's chart. The
+// banner (one for every kind of boost) and the quick actions are in BatteryBoostBar, which reads the same settings.
+const overrideBands = computed(() => overrideBandsForDay(currentOverrides(batteryOverrides.value, now.value), dateString.value))
 
 const vppNotices = computed(() => unfinishedVppEvents(vppEvents.value, now.value).map(event => ({
   key: event.start.toISOString() + event.direction,
@@ -1097,6 +1085,11 @@ async function initializeSignalR() {
       loadVppEvents()
     })
 
+    // The device settings changed, possibly on another device (an override set or cancelled there): read them again
+    signalR.on('device-settings-changed', () => {
+      reloadDeviceSettings()
+    })
+
     signalR.on('battery-decisions-changed', () => {
       loadBatteryDecisions()
     })
@@ -1192,7 +1185,13 @@ function handleEditZoneFromList(ruleId) {
 // Setup modal state
 const showSetupModal = ref(false)
 const showCarModal = ref(false)
+// The battery boost modal (usage boosts and the action boosts, one list): opened by the bar's "Add boost…" with the add form, or from a banner with just the list
 const showBoostModal = ref(false)
+const boostModalAdding = ref(false)
+const openBoostModal = (what) => {
+  boostModalAdding.value = what === 'add'
+  showBoostModal.value = true
+}
 // Only Auto plans around a usage boost (a drawn Auto zone, or the gaps being Auto), so the editor says so when there is none
 const hasAutoZone = computed(() => hasAutoAnywhere(rules.value, outsideZones.value))
 
@@ -1475,21 +1474,6 @@ function handleDelete(ruleId) {
   color: var(--text-secondary);
 }
 
-.boost-notice {
-  background: none;
-  border: none;
-  padding: 0;
-  font-family: inherit;
-  cursor: pointer;
-}
-
-.boost-notice:hover {
-  text-decoration: underline;
-}
-
-.boost-notice-dot {
-  background: #e84393;
-}
 
 .vpp-notice-opted-out .vpp-notice-dot {
   opacity: 0.45;

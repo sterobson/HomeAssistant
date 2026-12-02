@@ -738,6 +738,60 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   `BatteryProjectionPointDto`). Tests: `UsageBoostTests` (including the controller re-planning). The frontend is in
   [Frontend/README.md](Frontend/README.md) ("Usage boosts"). Not seen with a real inverter or house; replayed only against a
   stub API in the browser.
+- **Battery boosts: the usage boost and the action boosts are one feature** (owner, 2026-12-02: "these should be merged with the boosts"; the action
+  kinds are built, **not yet deployed or tried on a real inverter**: tested with fakes only, and the page seen against a stub API at 375x812 and
+  desktop size). The one list `battery.usageBoosts` (above) holds every kind, each entry with an optional **`kind`**: `usage` (the default: **a
+  missing kind is usage, so every boost saved before kinds keeps working**) or one of the **action kinds** `charge`, `hold`, `discharge`, `noExport`, which
+  take over the battery between `start` and `end`. Action entries add `targetPercent?` and `created`; they use no `kwh`. The setting's name stays
+  `usageBoosts` (renaming would have broken the deploy order for no gain): no migration, no second read path. The Functions app drops finished ones of
+  **any** kind in the same `UsageBoostRetention` call; its `UsageBoostDto` copy must know `kind`, `targetPercent` and `created` or a save drops them.
+  The code calls the action kinds "overrides" (their first name): [Overrides/BatteryOverrides.cs](Backend/App/Services/Energy/Overrides/BatteryOverrides.cs)
+  (pure: reading the list's action entries, which is in force, reasons) and [BatteryOverrideRules.cs](Backend/App/Services/Energy/Overrides/BatteryOverrideRules.cs)
+  (what each kind asks of the battery). `UsageBoosts.Current` reads only the usage entries, `BatteryOverrides.Current` only the action ones. **Wording:**
+  the page and the app's reasons say "battery boost" ("Charging now: your battery boost until 12:00"), so it is not confused with the heating page's
+  boosts; the decision cause is `boost`.
+  - **Overlaps.** *Usage boosts may overlap anything* (each other, any action boost) and add up in the slots they share, as before. *Action boosts cannot conflict
+    with each other in the same time, and the **newest wins**, it is not refused* (decision, 2026-12-02: a quick tap should just work, and the page says what it
+    did): charge, hold and discharge are alternatives; "don't export" goes with charge and hold but not with discharge; two of a kind conflict. When one is
+    added the page trims, splits or drops the older one and says so (`addOverride`: "Hold until 16:00 pauses for this, then carries on", "… ends when this
+    starts", "… is replaced") and stamps the new one `created` now (an edit counts as new). The app resolves any leftover conflict itself by `created`
+    (`BatteryOverrides.At`), so two devices cannot leave it ambiguous.
+  - **What each action kind does.** *Charge now*: force charge up to `targetPercent` (default 100); at the level it falls back to self-use (or the car stop),
+    and is not started again until 2% below it, as a zone is not. With no charge reading it never starts a charge (as a zone does not) but keeps one
+    already running. *Hold*: `Stopped`. *Discharge now*: force discharge down to `targetPercent` (default the inverter's `minDischargePercent`, else 20); never
+    blind and never into the car. *Don't export*: whatever else decided stands, minus `ForceDischarging` and `FeedInPriority` (both become self-use, or
+    `Stopped` while the car charges): no battery energy to the grid and no feed-in first. Solar surplus the battery cannot take still exports.
+  - **Priority.** `SetBatteryState` applies an action boost *after* the zone, Auto and VPP decisions and *before* `BatteryWriteGuard.Assess`, so it beats all three
+    (and the "default behaviour" outside zones, which is a zone-layer decision), and the inverter guard judges its command like any other
+    (`AnInverterThatRevertsAnOverridesCommand_IsStillHeldBack_ByTheWriteGuard`). The **car-charging stop** yields only to *Charge now* below its level (as a
+    zone charge already did); *Hold*, *Discharge* and *Don't export* keep it. `SetMaxChargeCurrentHeadroom` is untouched.
+  - **Decision for a VPP export event: the action boost wins** (the owner's suggestion, taken). A hold, charge or "don't export" over an event means the
+    battery does not export into it and the event earns nothing for that time (the plan does not count it either: `IsVppExport` is cleared in those slots, so
+    the projection's hour is not marked VPP); a *discharge* boost still exports into it. The decision record says what it replaced ("Holding now: your battery
+    boost until 18:00 (instead of the VPP export event at 16:00)"), the app logs a warning once per event and boost, and the page warns **before** saving (a
+    confirm on the quick actions, a note in the editor) and in the banner. A *usage* boost never conflicts with an event: it is extra use, counted as house draw.
+  - **Decisions.** Recorded with cause `boost`, and when an action boost **starts, changes or ends**, not only when the commanded state changes
+    (`_overrideDecisionKey`; the key holds the kind, end and level, so editing a running one records the new reason), so a "don't export" over self-use, or a
+    cancel that changes nothing, still gets its row on the strip, with no write to the inverter.
+  - **The plan follows.** `AutoPlanService.BuildSlotsWithCar` reads the action entries from the settings (`ReadOverridesAsync`, beside the usage boosts) and fixes each
+    slot's rule by *instant*, not by wall-clock minute like zones: `SlotRule.OwnerOverride(inner, noExport, label, byMode)` (`HoldOnly` is new; charge and discharge
+    reuse `ChargeTo` and `ExportTo`), which `AutoPlanner.Allowed` honours over a VPP export slot, and `Explain` names. Slots are **cut at each boost's start and
+    end**, so a 12:37-14:07 hold is exact in the plan and the projection. `RuleAt` and the zone branches are not touched. The what-if's "no export" rewrites a
+    discharge boost to self-use (`ProjectionScenario.WithoutExport`). Known imprecision: like a charge zone, the plan can run one slot's charge past a charge
+    boost's level (the controller itself stops at it).
+  - **Re-planning at once.** The `SettingsUpdated` handler compares the usage-boost key *and* the action-boost key (`BatteryOverrides.Key`), forces the Auto plan and the
+    projection, and runs a pass; a wake-up is scheduled at the next start or end of any action boost (`ScheduleOverrideWake`, 1 s after) and forces both plans too.
+    Unreadable settings mean no boosts, never an exception out of the pass. Pinned through the real `AutoPlanService` for the live plan, the projection and the what-if.
+  - **Page.** One control: [BatteryBoostBar.vue](Frontend/src/components/BatteryBoostBar.vue) (one banner for whatever is active, of any kind, the quick actions, and
+    "Add boost…") and one modal, [BatteryBoostModal.vue](Frontend/src/components/BatteryBoostModal.vue) (one list of every kind with edit and cancel, and a form where
+    you choose the kind). The old "Add usage boost" button, `UsageBoostModal` and the separate usage notices are gone. See [Frontend/README.md](Frontend/README.md).
+  - **Known limit: a stale tab can undo a boost.** `changeBoosts` fetches the settings afresh before it merges, so adding, editing or cancelling a boost is safe; but every
+    *other* save in `useDeviceSettings` (boiler path, car windows, device rules...) merges into the copy that tab holds and does not refetch, so a tab left open since
+    before a boost was set or cancelled can bring a cancelled one back, or drop a new one, the next time it saves something else. Action boosts move the inverter,
+    so a follow-up should make every `save*` refetch first (or the Functions app merge the list itself). The page reloads the settings on `device-settings-changed`,
+    which narrows the window a lot.
+  - **Not built / not done:** no "Discharge now" quick action (it is in the editor: exporting is a deliberate choice); not seen on a real inverter; an action boost
+    ending at a boundary is acted on up to ~1 s late (the wake-up delay).
 - **"What if?" scenarios** (owner, 2026-12-02; built, not yet deployed; **run end to end on 2026-12-02 in LocalEnv**: a
   slider in the web page, the local Functions app on Azurite and the SignalR emulator, and the real NetDaemon app on the
   real devices behind the guard, which planned the week with the changed inputs in 10–16 ms in a Release build and answered
@@ -892,7 +946,8 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
     the data cannot yet say by how much: that needs a significant trend. Nothing is changed until then. Cycle counts are in the
     same unit as the 6,000-cycle rating (240 so far, 4%).
 - **Deploy order:** Functions first (it links `VppEventDto`, `AxleStatusDto`, `BatteryDecisionDto`, `InverterStatusDto`, the battery
-  health DTOs and, for the
+  health DTOs, and its `DeviceSettingsDto` copy must know the boost `kind`, `targetPercent` and `created` (`UsageBoostDto`) or a
+  save drops them, and, for the
   projection, `BatteryProjectionPointDto` (with `carKwh`, `boostKwh`, and `socMidPercent` for the half-hour line) and `DeviceSettingsDto`'s `carCharger.expectedCharging` and
   `battery.usageBoosts` (the Functions copy of the DTO must know both, and the five battery-health fields, or a save drops them), `BatteryPlanDto`'s
   `eventExceedsBattery` and `BatteryPlanPointDto`'s `reserveCapped`, and drops

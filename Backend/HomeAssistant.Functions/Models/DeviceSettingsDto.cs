@@ -94,12 +94,19 @@ public class BatterySettingsDto
     public List<UsageBoostDto>? UsageBoosts { get; set; }
 }
 
-/// <summary>One usage boost: Kwh used evenly between Start and End (ISO 8601). Mirrors Backend/App/Shared/DeviceSettingsDto.cs.</summary>
+/// <summary>One battery boost: a usage boost (Kwh used evenly between Start and End, ISO 8601) or an action boost. Mirrors Backend/App/Shared/DeviceSettingsDto.cs.</summary>
 public class UsageBoostDto
 {
     public string Id { get; set; } = string.Empty;
 
+    /// <summary>usage (or missing), charge, hold, discharge or noExport. The one list holds every kind of battery boost.</summary>
+    public string? Kind { get; set; }
+
     public double Kwh { get; set; }
+
+    public double? TargetPercent { get; set; }
+
+    public string? Created { get; set; }
 
     public string Start { get; set; } = string.Empty;
 

@@ -543,14 +543,43 @@ day** (`canGoToNextDay`); on a future day the Energy view shows the forecast sol
 as the history's is) in hours with no real figure. Prices past the day Octopus has published are empty on the Battery
 chart, though the projection assumed the last known day's pattern. `GET vpp-events` is now always asked for 31 days back
 to 9 ahead (`vppEventsPageRange`; the API's default stops 2 days ahead), so a future day's bands show.
+**Battery boosts: one control for every kind** (owner, 2026-12-02: "these should be merged with the boosts"; the action kinds are built, not yet deployed or tried on a
+real inverter, checked in the browser against a stub API at 375x812 and desktop size). The usage boost described below and four **action boosts**, *charge now*
+(optionally to a %), *hold*, *discharge now* (optionally to a %) and *don't export*, are one list in the device settings, `battery.usageBoosts`, each entry with an
+optional `kind` (missing means usage, so saved boosts keep working). The app follows an action boost over the zones, Auto and VPP events, records it as cause `boost`,
+and re-plans at once (CLAUDE.md → "Battery boosts"). Usage boosts may overlap anything; action boosts replace each other, the newest winning, and the page says which.
+The page calls them "battery boosts" where they could be confused with the heating page's boosts.
+- **[BatteryBoostBar.vue](src/components/BatteryBoostBar.vue)** sits above the chart (not on the yearly or monthly views): **one banner** for each boost in force, of any kind
+  ("Charging now: your battery boost until 13:45", "Usage boost: 4 kWh until 18:00", each with **Cancel**; the text opens the list) and a dashed one for each still to come;
+  then the quick actions *Charge for 1 hour*, *Hold until…* (a time picker that opens in the same row, starting at the next whole hour, tomorrow if the time has passed),
+  *No export today* (to midnight) and *Add boost…* (the modal with the add form). One tap saves, except where it would replace an Axle export event: then it asks first
+  ("This replaces the VPP export event at 16:00–17:00, which would earn nothing while it lasts." **Go ahead** / **Keep the event**) and the banner repeats the warning.
+  A line under the actions says what was set and which boost it replaced, trimmed or split ("Hold until 16:00 pauses for this, then carries on").
+- **[BatteryBoostModal.vue](src/components/BatteryBoostModal.vue)** (`zIndex` prop, base 1000; replaces `UsageBoostModal` and the "Add usage boost" button): **one list** of every kind
+  (**Edit**, **Cancel boost**; a usage boost also says how much it has left) and one form where you choose the **kind**: usage (energy in kWh, and the Auto-zone note), charge
+  and discharge (a level, blank = 100% / the inverter's minimum), hold, don't export. *Starts* now or at a set time, *Ends* after hours and minutes or at a set time (a new
+  usage boost defaults to the next whole hour, an action boost to now; changing the kind of a new boost moves the start), with a preview, the conflict and VPP notes before
+  saving, and validation in sentence case. Same rules for every kind: cancel any time, finished ones are never listed or saved, today to today + 7.
+- **On the chart** ([BatteryChart.vue](src/components/BatteryChart.vue)): usage boosts keep their pink dotted band and kWh pill (`boostBands`); action boosts get a teal band with solid edges
+  and a pill naming them ("Hold", "Charge to 80%", "Don't export") (`overrideBands`, `batteryOverrides` plugin; draw-only, on the Battery %, Energy and hourly Cost charts). **On the
+  decision strip** ([utils/batteryDecisionsCanvas.js](src/utils/batteryDecisionsCanvas.js)): a decision with `cause: 'boost'` is outlined in teal with a heavy top edge and "Boost" on it
+  when there is room, even when the battery did nothing different; its tooltip adds "(your battery boost)" and the app's reason. (An outlined block on the one strip, not a second row.)
+- **Rules** are in [utils/batteryOverrides.js](src/utils/batteryOverrides.js) (tested; it holds the action kinds, and `normaliseBoosts` / `boostsForSave` for the whole list, building on
+  `usageBoosts.js`): reading, `effectAt` (the same rule as the app's `BatteryOverrides.At`), `addOverride` (newest wins, with the wording, usage never conflicting), `validateOverride`
+  (a usage boost is checked by `validateBoost`), the quick-action builders, form conversions on the house's clock, the words, `vppEventsInTheWay` (any action kind but discharge, export
+  events that earn) and `overrideBandsForDay`. `normaliseUsageBoosts` skips an entry with any other kind, so the outlook, bands and projection still see only usage boosts.
+- **Saving** is `changeBoosts(change)` in `useDeviceSettings` (it replaced `saveUsageBoosts`): it **fetches the settings afresh first** (`reloadSettings`), hands the current list (every
+  kind) to `change`, and saves the result merged into the blob, so a boost cancelled on another device is not brought back by a stale tab. The page also listens for
+  `device-settings-changed` and reloads the settings, so a change made elsewhere shows at once.
+
 **Usage boosts** (owner, 2026-12-02; built, not yet deployed or tried on a real house, checked in the browser against a stub API
 at 375x812 and desktop size): a one-off amount of extra use ("4 kWh between 16:00 and 18:00 today") that the planner and the
-prediction take into account. The **Add usage boost** button in the row under the chart opens
-[UsageBoostModal.vue](src/components/UsageBoostModal.vue): the boosts not yet over (each with its energy, when, whether it is under
+prediction take into account. Since the merge with the action boosts (above) it is added and edited in the one
+[BatteryBoostModal.vue](src/components/BatteryBoostModal.vue) (**Add boost…**), which used to be its own `UsageBoostModal`: the boosts not yet over (each with its energy, when, whether it is under
 way and how much is left, **Edit** and **Cancel boost**), and a form for the energy in kWh and a start and end date and time,
 defaulting to today and the next whole hour, for an hour, and allowing today to the last day the prediction covers. Moving the
 start moves the end with it. Unlike the car's list, each add, edit or cancel is **saved at once** to `battery.usageBoosts` in the
-device settings (`saveUsageBoosts` in `useDeviceSettings`, which merges into the loaded blob), because the app re-plans at
+device settings (`changeBoosts` in `useDeviceSettings`, which merges into the freshly loaded blob), because the app re-plans at
 that moment. **Cancel boost** works before a boost starts and while it runs (its remaining energy leaves the plan at once, `withoutBoost`). Many can be planned and they may overlap (their energy adds up in the shared slots, in the app). A boost that has ended disappears by itself: it is not listed, not marked and not saved (`usageBoostsForSave` leaves it out; the Functions app drops it from storage too). The date pickers offer today to today + 7 (`boostDateRange`); a boost may run past the end of that last day, and what is beyond the prediction is stored and counts once the prediction reaches it. The modal says whether an Auto zone exists: "Auto zones
 plan around boosts: the battery keeps or buys charge for them." or, with none, "Only Auto zones plan around boosts; the
 prediction still includes it." (`hasAutoZone` from the page's rules). All the rules are in

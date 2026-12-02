@@ -125,17 +125,38 @@ public class BatterySettingsDto
     /// as house draw. One-offs: a boost that has ended is ignored by the app and the page removes it soon after. <c>null</c>
     /// or empty means none. Delivered by the existing device-settings change event. Keep in step with the copy in the
     /// Functions project, or a save drops them.
+    ///
+    /// The one list holds every kind of battery boost (owner, 2026-12-02: "these should be merged with the boosts"): the usage boost,
+    /// and the action boosts that take over the battery for a while (charge, hold, discharge, don't export). See
+    /// <see cref="UsageBoostDto.Kind"/>. The name stays from when it held only the first; entries saved before there were kinds
+    /// have none, which means usage.
     /// </summary>
     public List<UsageBoostDto>? UsageBoosts { get; set; }
 }
 
-/// <summary>One usage boost: <see cref="Kwh"/> used evenly between <see cref="Start"/> and <see cref="End"/>. Keep in step with the Functions copy.</summary>
+/// <summary>
+/// One battery boost. A <c>usage</c> boost (the default) is <see cref="Kwh"/> used evenly between <see cref="Start"/> and
+/// <see cref="End"/>. An action boost (<c>charge</c>, <c>hold</c>, <c>discharge</c>, <c>noExport</c>) takes over the battery between
+/// them and wins over the zones, Auto and a VPP event. Keep in step with the Functions copy.
+/// </summary>
 public class UsageBoostDto
 {
     public string Id { get; set; } = string.Empty;
 
-    /// <summary>Energy used over the whole window, kWh, above the house's usual use. Greater than 0.</summary>
+    /// <summary>
+    /// <c>usage</c>, <c>charge</c>, <c>hold</c>, <c>discharge</c> or <c>noExport</c>. Missing (null or empty) means <c>usage</c>, so
+    /// boosts saved before there were kinds keep working.
+    /// </summary>
+    public string? Kind { get; set; }
+
+    /// <summary>Usage only: energy used over the whole window, kWh, above the house's usual use. Greater than 0. Not used by the action kinds.</summary>
     public double Kwh { get; set; }
+
+    /// <summary>Charge: the level to charge up to (default 100). Discharge: the level to discharge down to (default the inverter's minimum). Unused by the others.</summary>
+    public double? TargetPercent { get; set; }
+
+    /// <summary>When it was made or last changed, ISO 8601. Of two action boosts that conflict in time, the newer wins. Missing means the start.</summary>
+    public string? Created { get; set; }
 
     /// <summary>When it starts, ISO 8601 (an instant; the page writes UTC).</summary>
     public string Start { get; set; } = string.Empty;
