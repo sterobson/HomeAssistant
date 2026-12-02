@@ -606,7 +606,7 @@ the Intelligent Octopus Go question are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEA
   `SetBatteryState` (so it can never delay a command), at most every 15 minutes, at once when the car starts or
   stops, VPP events or the rules change, and published by `PublishPlanIfDue` as `BatteryPlanDto.Projection`:
   `ProjectionPoints.Hourly` adds the slots into UTC hours (energy and cost summed, charge at the hour's end, the action
-  that held longest, `vpp` if any slot is in an event). 384 half-hour slots plan in well under a second, but the
+  that held longest, `vpp` if any slot is in an event). 360 half-hour slots took 981 ms in a Debug test run alongside the rest of the suite (so no hourly slots after 48 h were needed; it runs off the control path every 15 minutes), but the
   planner's `stackalloc` sits inside its loop (compiler warning CA2014) and C# frees it only on return: ~3 MB for 7
   days of a 20 kWh battery, ~0.8 MB for the 2-day plan, against a 1 MB thread-pool stack (Alpine: 1.5 MB), and a
   stack overflow cannot be caught. So `AutoPlanService.PlanOnLargeStackAsync` runs both plans on a thread with a 128 MB
