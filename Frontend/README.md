@@ -161,6 +161,11 @@ structured JSON such as battery zone rules.
 `useSettings`, `useSignalR`, `useTheme`, `useToday`. (`useHeatingConfig` went with the Heating 2 page,
 removed 2026-10-22.)
 
+`reportApiError` (`useApiErrors`) feeds the red error bar under the header, and **shows only one error at a time**
+(owner, 2026-12-02): with the server unreachable every request fails together, and a bar per request was noise. An error
+that arrives while one is showing is dropped from the bar (each call site has already logged it to the console); the
+next shows once the first is dismissed or times out after 8 s.
+
 `useDeviceSettings` also owns the boiler control path (`boilerControlPath`,
 `saveBoilerControlPath`, `BOILER_CONTROL_PATHS`), surfaced on the heating page as
 **Settings → Boiler control** in `SettingsMenu.vue`. It says which of the boiler's two
