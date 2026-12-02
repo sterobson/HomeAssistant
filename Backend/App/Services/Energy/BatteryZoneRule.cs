@@ -4,7 +4,31 @@ namespace HomeAssistant.Services.Energy;
 
 public class BatteryZoneRules
 {
+    /// <summary>The least charge Auto keeps in the gaps when the owner has not chosen one (the Auto zone editor's default).</summary>
+    public const int DefaultAutoMinPercentFallback = 20;
+
     public List<BatteryZoneRule> Rules { get; set; } = [];
+
+    /// <summary>
+    /// What the battery does at times no zone covers (owner, 2026-12-02). <b>A bare <c>new BatteryZoneRules()</c> is
+    /// <see cref="BatteryDefaultBehaviour.SelfUse"/></b>, which is what the controller did before this setting existed
+    /// (and what it does while no rules have ever been loaded). The owner's default, Auto, is applied where the rules come
+    /// from the wire or the local cache: <see cref="BatteryRuleMapper.MapFromDto"/> reads a missing value as Auto.
+    /// </summary>
+    public BatteryDefaultBehaviour DefaultBehaviour { get; set; } = BatteryDefaultBehaviour.SelfUse;
+
+    /// <summary>The least charge Auto keeps in the gaps, when <see cref="DefaultBehaviour"/> is Auto (0 to 100).</summary>
+    public int DefaultAutoMinPercent { get; set; } = DefaultAutoMinPercentFallback;
+}
+
+/// <summary>What the battery does where no zone applies.</summary>
+public enum BatteryDefaultBehaviour
+{
+    /// <summary>The inverter's own self-use (<see cref="Devices.Batteries.BatteryState.NormalTOU"/>, "Smart Schedule" on the SolaX).</summary>
+    SelfUse,
+
+    /// <summary><see cref="Auto.AutoPlanner"/> decides, as inside a drawn Auto zone with <see cref="BatteryZoneRules.DefaultAutoMinPercent"/> as its floor.</summary>
+    Auto
 }
 
 public class BatteryZoneRule

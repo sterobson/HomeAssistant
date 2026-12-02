@@ -630,7 +630,7 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   £467, Auto with wear £498 (45 kWh solar lost, 61 cycles). Cost = imports − exports − 100p × net export in VPP events; charge left at the end is
   worth the cheapest import price (valuing it at the last slot's price made it hoard and buy at the peak). Plans with
   use × 1.1 and solar as forecast (solar × 0.9 lost ~50 kWh more solar in the replay; owner chose none, 2026-12-01), a 0.3p cost per change of action. Slots outside the Auto zone follow their zone (none:
-  self-use). [AutoPlanService](Backend/App/Services/Energy/Auto/AutoPlanService.cs) re-plans every pass, at most once a
+  the outside-zones default: Auto unless the owner chose self-use, see "Outside zones" below). [AutoPlanService](Backend/App/Services/Energy/Auto/AutoPlanService.cs) re-plans every pass, at most once a
   minute (at once when the car starts or stops), from: the past week's solar and use from the stored energy history
   (hourly), the car's own energy (charger current × 230 V, recorder) taken out of use, Open-Meteo's sunlight (hourly,
   [OpenMeteoClient](Backend/App/Services/Energy/Auto/OpenMeteoClient.cs), `zone.home`'s location; none: last week's
@@ -643,14 +643,40 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   writes from `analysis/battery/history.json`, not that cache itself). The planner allocates its working buffers once per
   plan: a `stackalloc` inside the slot loop is never freed until return and would overflow NetDaemon's 1 MB thread stack on a
   long plan (CA2014; `ALongPlan_DoesNotOverflowAOneMegabyteStack` plans 360 slots on such a thread).
+- **Outside zones: what the battery does where no zone covers** (owner, 2026-12-02: "Auto will be the default"; built,
+  not deployed). `BatteryZoneRules.DefaultBehaviour` (`SelfUse` | `Auto`) and `DefaultAutoMinPercent` (0–100, 20) ride
+  in the battery rules blob (`defaultBehaviour: "auto" | "selfUse"`, `defaultAutoMinPercent`; `BatteryZoneRulesDto`, the
+  Functions copy, `BatteryRuleMapper`, the local cache file). **Missing means Auto at 20%**, applied in
+  `BatteryRuleMapper.MapFromDto`; a bare `new BatteryZoneRules()` is `SelfUse` (what "no rules loaded yet" and most
+  tests mean), so the mapper is where the default lives. **Deploying this changes every house's gaps to Auto** once that
+  house's app has it: that includes Kevin's, whose app updates from the website, and a house with no blob at all. A
+  house cannot opt out first through the page, since under the deploy order (Functions, the app, the website) the page
+  with the choice arrives last; its owner can only choose self-use afterwards. Opening the new page also writes the
+  explicit `auto`/20 into that house's blob (a failed load does not: until the two fields have come from the API, the
+  cache or the owner, a save omits them and the Functions app keeps what is stored). Until a house's app updates, the older app ignores both fields and keeps self-use
+  while the updated page draws Auto (default) in the gaps. **One rule everywhere**: `BatteryControlService.ZoneAt`
+  returns the best drawn zone, else `DefaultZone(rules)` (a stand-in `ResolvedZone`: Auto, all day, `IsDefault`, empty
+  `RuleId`, null for self-use), and `IsAutoAt` (static, and an instance one taking a local time) is the one answer to "is
+  this time Auto?". It is never put in the resolved zone list, because `FindBestZone`'s "higher target wins" would let a
+  default at 20% beat a drawn Auto zone at 10%: a drawn zone of any kind, a drawn Auto zone with its own minimum, always
+  wins. Used by `SetBatteryState` (so `isAuto`, the VPP overlay's "only Discharge applies in Auto", `GetAutoSlotAsync`
+  and the `auto` decision cause follow), `RuleAt` (so the Auto plan and the 7-day projection treat a gap as free), and
+  `ProjectionFloorPercent` (the default's minimum counts only if some minute is uncovered, `HasUncoveredTime`). Also:
+  `PublishPlanIfDue` publishes the plan slots when the default is Auto, a rules update forces the Auto plan to be re-made,
+  and with the default Auto and no plan to follow (no capacity or charge reading) a decision is cause `default` with
+  its own reason, never `zone`, and `ZoneRuleId` is null for the default. **A session changing how the VPP reserve is
+  published "when the event lies in an Auto zone" must ask `IsAutoAt`**, not look for Auto rules. The page: see
+  [Frontend/README.md](Frontend/README.md) ("Outside zones"). Tests: `DefaultBehaviourTests`, `batteryZones.test.js`.
+  The Functions app validates the two fields and, when a save omits both (an older page), keeps the stored ones
+  (`BatteryDefaultSettings`; no tests: `Backend/Tests` covers the NetDaemon app only).
 - **The 7-day projection** (owner, 2026-12-02): the battery page predicts the rest of today and the next 7 days
   ("use the model and incorporate average usage, expected solar, expected behaviour if we're in auto mode, and
   account for any VPP events"). `AutoPlanService.GetProjectionAsync` runs the same `AutoPlanner` from the real charge
   over half-hour slots to the end of the local day +7 (`ProjectionDays` = 8; `BuildSlots` is shared with the Auto plan,
   which still runs to the end of tomorrow and is what controls the battery), **whether or not there is an Auto
-  zone**: the slot rules come from `BatteryControlService.RuleAt` (Auto zone free, manual zones fixed, none self-use;
+  zone**: the slot rules come from `BatteryControlService.RuleAt` (Auto zone free, manual zones fixed, no zone the outside-zones default: free if Auto, else self-use;
   the zones repeat daily because their minutes wrap), so with no Auto zone it shows what the manual rules do, and its
-  floor is the Auto zone's target or else the inverter's `MinDischargePercent`. Inputs: `SolarForecaster` on Open-Meteo's
+  floor is the Auto zone's target (the default's minimum counts too, where some time is uncovered) or else the inverter's `MinDischargePercent`. Inputs: `SolarForecaster` on Open-Meteo's
   now 8 forecast days (an hour without a sunlight forecast falls back to last week's average), `LoadForecaster`,
   `PriceAt` (now repeats the last known day's local pattern however far past; it used to stop after 3 days and would
   have held the last price flat), Octopus planned dispatches, and VPP export events. **The car is not forecast on its own**: only
@@ -692,7 +718,7 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   `AutoPlanner.LoadMargin` as the car's is so the planned use holds exactly the boost's kWh, and records it in
   `AutoSlot.BoostKwh` (and the boost's whole size in `BoostTotalKwh`). **Both** the plan the controller follows and the
   projection include it (unlike the expected car charging, which is the projection's alone), whether or not there is an Auto
-  zone; but only an Auto zone can act on it: outside one the slot's rule fixes the action, so the boost changes the
+  zone; but only Auto (a drawn zone, or the gaps under the outside-zones default) can act on it: elsewhere the slot's rule fixes the action, so the boost changes the
   predicted use and nothing else (the modal says so). Unlike the car it does not hold the battery. The planner's reasons name it
   where it is why charge is bought or kept ("Charging at 7.6p for your 6 kWh boost at 16:00, when power costs 35.6p",
   "Keeping charge for your 6 kWh boost at 16:00, when power costs 35.6p", "Self-use: the battery covers the house and your 6

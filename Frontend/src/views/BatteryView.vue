@@ -70,6 +70,7 @@
       <BatteryChart
         :pricing-data="pricingData"
         :zones="resolvedZones"
+        :outside-zones="outsideZones"
         :date="selectedDate"
         :month="selectedMonth"
         :year="selectedYear"
@@ -140,7 +141,9 @@
       v-if="showZonesList"
       :rules="rules"
       :resolved-zones="resolvedZones"
+      :outside-zones="outsideZones"
       :z-index="1000"
+      @update-outside-zones="setOutsideZones"
       @edit="handleEditZoneFromList"
       @add-auto="handleAddAutoZone"
       @cancel="showZonesList = false"
@@ -196,7 +199,7 @@ import Toast from '../components/Toast.vue'
 import { batteryApi } from '../services/batteryApi.js'
 import { batteryPlanApi } from '../services/batteryPlanApi.js'
 import { useBatteryRules } from '../composables/useBatteryRules.js'
-import { AUTO_DEFAULT_TARGET_PERCENT } from '../utils/batteryZones.js'
+import { AUTO_DEFAULT_TARGET_PERCENT, hasAutoAnywhere } from '../utils/batteryZones.js'
 import { useSignalR } from '../composables/useSignalR.js'
 import { getHouseId } from '../utils/cookies.js'
 import { getCache, setCache, pruneCache } from '../utils/apiCache.js'
@@ -1164,7 +1167,7 @@ if (signalR) {
 }
 
 // Zone rules
-const { rules, getResolvedZones, addRule, updateRule, deleteRule, getRuleById, hasOverlap, savingRuleIds, saveError } = useBatteryRules()
+const { rules, outsideZones, setOutsideZones, getResolvedZones, addRule, updateRule, deleteRule, getRuleById, hasOverlap, savingRuleIds, saveError } = useBatteryRules()
 
 const resolvedZones = getResolvedZones(pricingData)
 
@@ -1183,8 +1186,8 @@ function handleEditZoneFromList(ruleId) {
 const showSetupModal = ref(false)
 const showCarModal = ref(false)
 const showBoostModal = ref(false)
-// Only Auto zones plan around a usage boost, so the editor says so when there are none
-const hasAutoZone = computed(() => (rules.value || []).some(rule => rule.action === 'auto'))
+// Only Auto plans around a usage boost (a drawn Auto zone, or the gaps being Auto), so the editor says so when there is none
+const hasAutoZone = computed(() => hasAutoAnywhere(rules.value, outsideZones.value))
 
 // Modal state
 const showModal = ref(false)

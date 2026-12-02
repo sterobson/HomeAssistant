@@ -79,6 +79,20 @@ public class BatteryRulesFunctions
                 return new BadRequestObjectResult(new { error = "Invalid request body" });
             }
 
+            string? invalid = BatteryDefaultSettings.Validate(dto);
+            if (invalid != null)
+            {
+                return new BadRequestObjectResult(new { error = invalid });
+            }
+
+            // A page from before the setting existed (a cached tab or installed app) posts rules without it, and the whole
+            // blob is replaced, so it would silently reset a saved "self-use" to the default. Keep what is stored.
+            if (BatteryDefaultSettings.IsOmitted(dto))
+            {
+                BatteryZoneRulesDto? stored = await _storageService.GetRulesAsync(houseId);
+                BatteryDefaultSettings.CopyStored(stored, dto);
+            }
+
             await _storageService.SaveRulesAsync(houseId, dto);
             _logger.LogInformation("Successfully saved battery rules for house {HouseId} with {RuleCount} rules",
                 houseId, dto.Rules.Count);

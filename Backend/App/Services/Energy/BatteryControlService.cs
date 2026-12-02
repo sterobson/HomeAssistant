@@ -175,7 +175,10 @@ internal class BatteryControlService
             {
                 _currentRules = await _rulesPersistence.GetRulesAsync();
                 _forceProjection = true;
-                _logger.LogInformation("Battery zone rules updated via SignalR, now have {Count} rules", _currentRules.Rules.Count);
+                // The outside-zones setting may have changed what Auto keeps or whether the gaps are Auto at all
+                _forceAutoPlan = true;
+                _logger.LogInformation("Battery zone rules updated via SignalR, now have {Count} rules, outside zones: {Behaviour} (at least {Min}%)",
+                    _currentRules.Rules.Count, _currentRules.DefaultBehaviour, _currentRules.DefaultAutoMinPercent);
                 await SetBatteryState("rules updated");
             }
             catch (ObjectDisposedException)
@@ -441,7 +444,59 @@ internal class BatteryControlService
     internal ResolvedZone? GetActiveZone(int currentMinutes)
     {
         List<ResolvedZone> zones = BatteryZoneResolver.ResolveAllZones(_currentRules, GetExtendedPricingSlots());
-        return FindBestZone(zones, currentMinutes);
+        return ZoneAt(zones, DefaultZone(_currentRules), currentMinutes);
+    }
+
+    /// <summary>
+    /// Whether Auto plans the battery at a local time, a drawn Auto zone or, where no zone covers it, the default
+    /// (owner, 2026-12-02). <b>The one place that question is answered</b>: anything that asks "is this time Auto?" (the
+    /// VPP reserve published for an event, say) goes through here rather than looking at the rules for Auto zones.
+    /// </summary>
+    internal bool IsAutoAt(DateTime local)
+    {
+        List<ResolvedZone> zones = BatteryZoneResolver.ResolveAllZones(_currentRules, GetExtendedPricingSlots());
+        return IsAutoAt(zones, DefaultZone(_currentRules), local.Hour * 60 + local.Minute);
+    }
+
+    internal static bool IsAutoAt(List<ResolvedZone> zones, ResolvedZone? defaultZone, int minuteOfDay) =>
+        ZoneAt(zones, defaultZone, minuteOfDay)?.Action == BatteryZoneAction.Auto;
+
+    /// <summary>
+    /// The zone in force at a minute of the day: the best drawn zone, or else the default's stand-in (null when the
+    /// default is self-use). A drawn zone of any kind beats the default, a drawn Auto zone keeping its own minimum.
+    /// </summary>
+    internal static ResolvedZone? ZoneAt(List<ResolvedZone> zones, ResolvedZone? defaultZone, int minuteOfDay) =>
+        FindBestZone(zones, minuteOfDay) ?? defaultZone;
+
+    /// <summary>
+    /// The stand-in zone for times no zone covers when the owner chose Auto for them (null for self-use). Its target is the
+    /// least charge Auto keeps, as a drawn Auto zone's is.
+    /// </summary>
+    internal static ResolvedZone? DefaultZone(BatteryZoneRules rules) =>
+        rules.DefaultBehaviour == BatteryDefaultBehaviour.Auto
+            ? new ResolvedZone
+            {
+                RuleId = string.Empty,
+                StartMinutes = 0,
+                EndMinutes = 1440,
+                Action = BatteryZoneAction.Auto,
+                TargetPercent = rules.DefaultAutoMinPercent,
+                IsDefault = true
+            }
+            : null;
+
+    /// <summary>True when some minute of the day is covered by no drawn zone, so the default applies somewhere.</summary>
+    internal static bool HasUncoveredTime(List<ResolvedZone> zones)
+    {
+        for (int minute = 0; minute < 1440; minute++)
+        {
+            if (!zones.Any(z => BatteryZoneResolver.IsMinuteInZone(minute, z.StartMinutes, z.EndMinutes)))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     internal static ResolvedZone? FindBestZone(List<ResolvedZone> zones, int currentMinutes)
@@ -510,7 +565,8 @@ internal class BatteryControlService
 
             // Resolve zones from current rules + pricing slots and find the active zone
             List<ResolvedZone> resolvedZones = BatteryZoneResolver.ResolveAllZones(_currentRules, GetExtendedPricingSlots());
-            ResolvedZone? activeZone = FindBestZone(resolvedZones, currentMinutes);
+            ResolvedZone? defaultZone = DefaultZone(_currentRules);
+            ResolvedZone? activeZone = ZoneAt(resolvedZones, defaultZone, currentMinutes);
             _resolvedZones = resolvedZones;
             string? activeZoneRuleId = activeZone?.RuleId;
 
@@ -635,7 +691,7 @@ internal class BatteryControlService
             PlannedSlot? autoSlot = null;
             if (isAuto && homeBatteryChargePct.HasValue)
             {
-                autoSlot = await GetAutoSlotAsync(activeZone!, resolvedZones, homeBatteryChargePct.Value, currentHomeBatteryState,
+                autoSlot = await GetAutoSlotAsync(activeZone!, resolvedZones, defaultZone, homeBatteryChargePct.Value, currentHomeBatteryState,
                     isCarCharging, force: _forceRePlan || _forceAutoPlan || isCarCharging != _previousIsCarCharging);
                 if (autoSlot != null)
                 {
@@ -683,7 +739,9 @@ internal class BatteryControlService
                     " * Triggered by {TriggeredBy}",
                     homeBatteryChargePct?.ToString("F0"),
                     _previousHomeBatteryChargePct?.ToString("F0"),
-                    activeZone != null
+                    activeZone is { IsDefault: true }
+                        ? $"Auto by default, keeping at least {activeZone.TargetPercent}% (no zone covers this time)"
+                    : activeZone != null
                         ? $"{activeZone.Action} to {effectiveTargetPercent:F0}% ({activeZone.StartMinutes / 60:00}:{activeZone.StartMinutes % 60:00}-{activeZone.EndMinutes % 1440 / 60:00}:{activeZone.EndMinutes % 1440 % 60:00})"
                         : "none",
                     currentHomeBatteryState,
@@ -699,7 +757,7 @@ internal class BatteryControlService
             }
 
             // The 7-day projection goes last, once the battery has been told what to do: it must never delay that.
-            await UpdateProjectionAsync(resolvedZones, activeZone, homeBatteryChargePct, desiredHomeBatteryState, isCarCharging,
+            await UpdateProjectionAsync(resolvedZones, defaultZone, activeZone, homeBatteryChargePct, desiredHomeBatteryState, isCarCharging,
                 force: _forceProjection || isCarCharging != _previousIsCarCharging);
             _forceProjection = false;
             _forceRePlan = false;
@@ -1054,7 +1112,7 @@ internal class BatteryControlService
                 ? "Battery paused while the car charges"
                 : autoSlot.Reason;
         }
-        else if (activeZone != null)
+        else if (activeZone is { IsDefault: false })
         {
             cause = "zone";
             string action = activeZone.Action == BatteryZoneAction.Import ? "charge" : "export";
@@ -1068,7 +1126,10 @@ internal class BatteryControlService
         else
         {
             cause = "default";
-            reason = "No battery rule active: normal self-use";
+            // With Auto as the default, getting here means the plan could not be made (no battery capacity or charge reading).
+            reason = activeZone is { IsDefault: true }
+                ? "No zone covers this time and no Auto plan could be made: normal self-use"
+                : "No battery rule active: normal self-use";
         }
 
         BatteryDecisionDto decision = new()
@@ -1077,7 +1138,7 @@ internal class BatteryControlService
             State = state.ToString(),
             Cause = cause,
             Reason = reason,
-            ZoneRuleId = activeZone?.RuleId,
+            ZoneRuleId = activeZone is { IsDefault: false } ? activeZone.RuleId : null,
             VppEventStart = cause == "vpp" ? plan.Event?.Start.UtcDateTime.ToString("O") : null,
             BatteryPercent = soc
         };
@@ -1135,7 +1196,9 @@ internal class BatteryControlService
 
         DateTimeOffset now = _timeProvider.GetUtcNow();
         DateTimeOffset? eventStart = nextEvent?.Start;
-        AutoPlan? auto = _currentRules.Rules.Any(r => r.Action == BatteryZoneAction.Auto) ? _autoPlans.Latest : null;
+        // A plan is published when anything can be Auto: a drawn Auto zone or, with the default Auto, the gaps.
+        AutoPlan? auto = _currentRules.DefaultBehaviour == BatteryDefaultBehaviour.Auto
+            || _currentRules.Rules.Any(r => r.Action == BatteryZoneAction.Auto) ? _autoPlans.Latest : null;
         bool changed = eventStart != _publishedPlanEventStart;
         bool autoChanged = auto != _publishedAutoPlan
             && (auto == null || _publishedAutoPlan == null || now - _publishedPlanAt >= TimeSpan.FromMinutes(5));
@@ -1213,7 +1276,7 @@ internal class BatteryControlService
 
     /// <summary>
     /// The reserve and hold points worth drawing: only where <see cref="ApplyVppPlan"/> can act, which is outside Auto
-    /// zones. Inside one, the Auto plan prepares for an event itself and the overlay only adds the discharge during it, so
+    /// (a drawn Auto zone, or the default Auto in the gaps: <see cref="IsAutoAt(List{ResolvedZone}, ResolvedZone?, int)"/>). Inside it, the Auto plan prepares for an event itself and the overlay only adds the discharge during it, so
     /// a reserve line there would claim an aim the battery is not following (2026-12-02: a house in Auto saw a flat
     /// dashed 100% all day and thought the planner was aiming for a full battery). An event that starts in an Auto zone
     /// gets no points at all; the stretches before it that fall in a manual zone keep theirs.
@@ -1227,25 +1290,29 @@ internal class BatteryControlService
         }
 
         TimeZoneInfo zone = _timeProvider.LocalTimeZone;
-        DateTime localMidnight = _timeProvider.GetLocalNow().DateTime.Date;
-        bool InAuto(DateTimeOffset at) => IsAutoAt(zones, localMidnight, TimeZoneInfo.ConvertTime(at, zone).DateTime);
+        ResolvedZone? defaultZone = DefaultZone(_currentRules);
+        bool InAuto(DateTimeOffset at)
+        {
+            DateTime local = TimeZoneInfo.ConvertTime(at, zone).DateTime;
+            return IsAutoAt(zones, defaultZone, local.Hour * 60 + local.Minute);
+        }
 
         return InAuto(eventStart) ? [] : [.. points.Where(p => !InAuto(p.At))];
     }
 
-    /// <summary>Whether an Auto zone (which plans for VPP events itself) is the one in force at a local time.</summary>
-    internal static bool IsAutoAt(List<ResolvedZone> zones, DateTime localMidnight, DateTime local) =>
-        RuleAt(zones, 0, localMidnight, local) is SlotRule.Free;
-
-    /// <summary>The Auto zones' times, to notice that the rules changed which stretches the plan's points may cover.</summary>
-    private static string AutoZonesKey(List<ResolvedZone>? zones) =>
-        zones == null ? string.Empty : string.Join(",", zones.Where(z => z.Action == BatteryZoneAction.Auto).Select(z => $"{z.StartMinutes}-{z.EndMinutes}"));
+    /// <summary>
+    /// The Auto zones' times and the default for the gaps, to notice that the rules changed which stretches the plan's
+    /// points may cover.
+    /// </summary>
+    private string AutoZonesKey(List<ResolvedZone>? zones) =>
+        (zones == null ? string.Empty : string.Join(",", zones.Where(z => z.Action == BatteryZoneAction.Auto).Select(z => $"{z.StartMinutes}-{z.EndMinutes}")))
+        + $"|{_currentRules.DefaultBehaviour}:{_currentRules.DefaultAutoMinPercent}";
 
     /// <summary>
-    /// The Auto plan's slot for now. Slots outside the Auto zone follow the battery rule there (no rule: self-use);
-    /// the Auto zone's target is the least charge the plan keeps.
+    /// The Auto plan's slot for now. Slots outside Auto follow the battery rule there (no rule: the default, which is
+    /// self-use or Auto); the Auto zone's target (or the default's) is the least charge the plan keeps.
     /// </summary>
-    private async Task<PlannedSlot?> GetAutoSlotAsync(ResolvedZone autoZone, List<ResolvedZone> zones, double soc, BatteryState state,
+    private async Task<PlannedSlot?> GetAutoSlotAsync(ResolvedZone autoZone, List<ResolvedZone> zones, ResolvedZone? defaultZone, double soc, BatteryState state,
         bool isCarCharging, bool force)
     {
         double capacity = _homeBattery.BatteryCapacitykWh;
@@ -1261,7 +1328,7 @@ internal class BatteryControlService
 
         double exportLimitW = ResolveExportLimitW();
         AutoPlanRequest request = new(nowUtc, soc, current, floor, BuildPricePoints(), _vppEvents.EventsBetween(nowUtc, nowUtc.AddDays(2)),
-            local => RuleAt(zones, capacity, localMidnight, local), isCarCharging, capacity, exportLimitW, VppMaxChargeKw, AutoDischargeKw);
+            local => RuleAt(zones, capacity, localMidnight, local, defaultZone), isCarCharging, capacity, exportLimitW, VppMaxChargeKw, AutoDischargeKw);
         AutoPlan? plan = await _autoPlans.GetPlanAsync(request, force);
         PublishPlanIfDue(_lastPlanEvent, _lastPlanFacts, _lastPlanPrices);
         return plan?.First;
@@ -1269,13 +1336,15 @@ internal class BatteryControlService
 
     /// <summary>
     /// The battery rule in force at a local time, for slots the planner may not choose freely: an Auto zone is free, a
-    /// charge or export zone a target, no zone self-use. Minutes wrap at midnight, so the zones repeat every day, which is
+    /// charge or export zone a target, no zone the default: self-use, or free when the owner chose Auto for the gaps
+    /// (<paramref name="defaultZone"/>, null for self-use). Minutes wrap at midnight, so the zones repeat every day, which is
     /// how far past the days Octopus has published rates for the projection reads them.
     /// </summary>
-    internal static SlotRule RuleAt(List<ResolvedZone> zones, double capacityKwh, DateTime localMidnight, DateTime local)
+    internal static SlotRule RuleAt(List<ResolvedZone> zones, double capacityKwh, DateTime localMidnight, DateTime local,
+        ResolvedZone? defaultZone = null)
     {
         int minute = (int)Math.Floor((local - localMidnight).TotalMinutes) % 1440;
-        ResolvedZone? zone = FindBestZone(zones, minute < 0 ? minute + 1440 : minute);
+        ResolvedZone? zone = ZoneAt(zones, defaultZone, minute < 0 ? minute + 1440 : minute);
         return zone?.Action switch
         {
             BatteryZoneAction.Auto => new SlotRule.Free(),
@@ -1298,14 +1367,20 @@ internal class BatteryControlService
     /// The least charge the projection keeps: the active Auto zone's target, or else the highest of the Auto zones' (one
     /// floor serves the whole plan), or with no Auto zone the inverter's own minimum.
     /// </summary>
-    internal static double ProjectionFloorPercent(List<ResolvedZone> zones, ResolvedZone? activeZone, double? minDischargePercent)
+    internal static double ProjectionFloorPercent(List<ResolvedZone> zones, ResolvedZone? activeZone, double? minDischargePercent,
+        ResolvedZone? defaultZone = null)
     {
         if (activeZone?.Action == BatteryZoneAction.Auto && activeZone.TargetPercent > 0)
         {
             return activeZone.TargetPercent;
         }
 
+        // The default Auto counts as an Auto zone wherever it applies, which is only if some time is left uncovered.
         List<ResolvedZone> autoZones = [.. zones.Where(z => z.Action == BatteryZoneAction.Auto)];
+        if (defaultZone != null && HasUncoveredTime(zones))
+        {
+            autoZones.Add(defaultZone);
+        }
         if (autoZones.Count > 0)
         {
             double highest = autoZones.Max(z => z.TargetPercent);
@@ -1321,7 +1396,7 @@ internal class BatteryControlService
     /// zone rules as they would apply, so it shows Auto's behaviour where there is an Auto zone and what the manual rules
     /// will do elsewhere. Nothing here may stop the battery being controlled.
     /// </summary>
-    private async Task UpdateProjectionAsync(List<ResolvedZone> zones, ResolvedZone? activeZone, double? soc, BatteryState state,
+    private async Task UpdateProjectionAsync(List<ResolvedZone> zones, ResolvedZone? defaultZone, ResolvedZone? activeZone, double? soc, BatteryState state,
         bool isCarCharging, bool force)
     {
         try
@@ -1335,13 +1410,13 @@ internal class BatteryControlService
             DateTimeOffset nowUtc = _timeProvider.GetUtcNow();
             DateTime localMidnight = _timeProvider.GetLocalNow().DateTime.Date;
             DeviceSettingsDto? settings = await _deviceSettingsPersistence.GetSettingsAsync();
-            double floor = ProjectionFloorPercent(zones, activeZone, settings?.Battery?.MinDischargePercent);
+            double floor = ProjectionFloorPercent(zones, activeZone, settings?.Battery?.MinDischargePercent, defaultZone);
             double exportLimitW = ResolveExportLimitW();
 
             // The events up to the end of the projection's last day, with a day to spare for the offset.
             AutoPlanRequest request = new(nowUtc, soc.Value, ToAutoAction(state), floor, BuildPricePoints(),
                 _vppEvents.EventsBetween(nowUtc, nowUtc.AddDays(AutoPlanService.ProjectionDays + 1)),
-                local => RuleAt(zones, capacity, localMidnight, local), isCarCharging, capacity, exportLimitW, VppMaxChargeKw, AutoDischargeKw);
+                local => RuleAt(zones, capacity, localMidnight, local, defaultZone), isCarCharging, capacity, exportLimitW, VppMaxChargeKw, AutoDischargeKw);
             AutoProjection? projection = await _autoPlans.GetProjectionAsync(request, force);
             if (projection != null)
             {

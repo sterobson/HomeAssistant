@@ -69,6 +69,21 @@ describe('drawAutoZoneFloor', () => {
     expect(none.calls.some(c => c[0] === 'fillText')).toBe(false)
   })
 
+  it('tries a list of shorter labels widest first, so the default keeps its marker while there is room', () => {
+    const labels = ['Auto (default) ≥ 20%', 'Auto ≥ 20%']
+    const medium = stubContext()
+    drawAutoZoneFloor(medium.ctx, chartArea, { startPx: 100, endPx: 220, floorY: 340 }, 'Auto (default), keeps at least 20%', labels, colours)
+    expect(medium.calls).toContainEqual(['fillText', 'Auto (default) ≥ 20%', expect.any(Number), expect.any(Number)])
+
+    const short = stubContext()
+    drawAutoZoneFloor(short.ctx, chartArea, { startPx: 100, endPx: 170, floorY: 340 }, 'Auto (default), keeps at least 20%', labels, colours)
+    expect(short.calls).toContainEqual(['fillText', 'Auto ≥ 20%', expect.any(Number), expect.any(Number)])
+
+    const none = stubContext()
+    drawAutoZoneFloor(none.ctx, chartArea, { startPx: 100, endPx: 120, floorY: 340 }, 'Auto (default), keeps at least 20%', labels, colours)
+    expect(none.calls.some(c => c[0] === 'fillText')).toBe(false)
+  })
+
   it('puts the label below a floor too near the top', () => {
     const { ctx, calls } = stubContext()
     drawAutoZoneFloor(ctx, chartArea, { startPx: 100, endPx: 500, floorY: 30 }, 'Auto, keeps at least 95%', null, colours)
