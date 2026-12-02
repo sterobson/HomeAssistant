@@ -585,6 +585,21 @@ public sealed class VppTests
     }
 
     [TestMethod]
+    public void ABoostInTheRunUp_CanPushTheReserveToTheCap_AndIsFlagged()
+    {
+        // The 20.4 kWh house, an event at 17:00 and nothing cheap to charge in: 14:00 needs 44.1% + 3 h of draw = 58.8%, not a cut.
+        // A 12 kWh usage boost at 15:00-16:00 sits in what the battery must still carry, which takes it past full.
+        VppEvent vppEvent = ExportEvent(At(17));
+        VppEventPlanner.Forecast(At(14), vppEvent, [], Facts, TimeSpan.FromHours(1))[0].ReserveCapped.ShouldBeFalse();
+
+        VppBatteryFacts boosted = Facts with { Boosts = [new HomeAssistant.Services.Energy.Auto.UsageBoost(At(15), At(16), 12)] };
+        VppForecastPoint point = VppEventPlanner.Forecast(At(14), vppEvent, [], boosted, TimeSpan.FromHours(1))[0];
+
+        point.ReservePercent.ShouldBe(100);
+        point.ReserveCapped.ShouldBeTrue();
+    }
+
+    [TestMethod]
     public void AnEventTheBatteryCannotHold_IsFlaggedAsExceedingIt()
     {
         VppEventPlanner.EventExceedsBattery(ExportEvent(At(19, 30)), KevinFacts).ShouldBeFalse();

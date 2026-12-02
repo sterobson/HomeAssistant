@@ -1,0 +1,79 @@
+using HomeAssistant.Shared;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+
+namespace HomeAssistant.Services.Energy.Auto;
+
+/// <summary>
+/// A usage boost (owner, 2026-12-02): "I'll be using 4 kWh between 16:00 and 18:00": <see cref="Kwh"/> used evenly between
+/// <see cref="Start"/> and <see cref="End"/>, on top of the forecast house use. The planner adds it to the slots it covers,
+/// and the VPP event planner counts it as house draw. Pure.
+/// </summary>
+public readonly record struct UsageBoost(DateTimeOffset Start, DateTimeOffset End, double Kwh)
+{
+    /// <summary>
+    /// The energy used in [<paramref name="from"/>, <paramref name="to"/>): the boost's share of the time they overlap. A
+    /// boost already part way through is therefore counted only for what is left of it from <paramref name="from"/>.
+    /// </summary>
+    public double KwhBetween(DateTimeOffset from, DateTimeOffset to)
+    {
+        DateTimeOffset a = from > Start ? from : Start;
+        DateTimeOffset b = to < End ? to : End;
+        return b > a ? Kwh * ((b - a).TotalHours / (End - Start).TotalHours) : 0;
+    }
+
+    /// <summary>The boost is over: its end has passed.</summary>
+    public bool HasEndedAt(DateTimeOffset now) => End <= now;
+}
+
+/// <summary>Reading the owner's boosts from the device settings, and adding them up over a stretch of time.</summary>
+public static class UsageBoosts
+{
+    /// <summary>
+    /// The boosts that have not ended at <paramref name="now"/>, soonest first. One that cannot be read (a time that is not a
+    /// date, an end that is not after the start, no energy) is skipped rather than failing the plan.
+    /// </summary>
+    public static List<UsageBoost> Current(IReadOnlyList<UsageBoostDto>? dtos, DateTimeOffset now)
+    {
+        List<UsageBoost> boosts = [];
+        if (dtos == null)
+        {
+            return boosts;
+        }
+
+        foreach (UsageBoostDto dto in dtos)
+        {
+            if (dto != null
+                && double.IsFinite(dto.Kwh) && dto.Kwh > 0
+                && DateTimeOffset.TryParse(dto.Start, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTimeOffset start)
+                && DateTimeOffset.TryParse(dto.End, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTimeOffset end)
+                && end > start)
+            {
+                UsageBoost boost = new(start.ToUniversalTime(), end.ToUniversalTime(), dto.Kwh);
+                if (!boost.HasEndedAt(now))
+                {
+                    boosts.Add(boost);
+                }
+            }
+        }
+
+        boosts.Sort((x, y) => x.Start.CompareTo(y.Start));
+        return boosts;
+    }
+
+    /// <summary>The energy all <paramref name="boosts"/> use in [<paramref name="from"/>, <paramref name="to"/>).</summary>
+    public static double KwhBetween(IReadOnlyList<UsageBoost>? boosts, DateTimeOffset from, DateTimeOffset to) =>
+        boosts == null ? 0 : boosts.Sum(b => b.KwhBetween(from, to));
+
+    /// <summary>
+    /// The whole size of the boosts that use any energy in [<paramref name="from"/>, <paramref name="to"/>), for the planner's
+    /// reasons ("your 4 kWh boost"): summed, when more than one overlaps.
+    /// </summary>
+    public static double TotalKwhOfThoseBetween(IReadOnlyList<UsageBoost>? boosts, DateTimeOffset from, DateTimeOffset to) =>
+        boosts == null ? 0 : boosts.Where(b => b.KwhBetween(from, to) > 0).Sum(b => b.Kwh);
+
+    /// <summary>A stable text for the boosts, to tell whether they changed.</summary>
+    public static string Key(IEnumerable<UsageBoost> boosts) =>
+        string.Join(';', boosts.Select(b => string.Create(CultureInfo.InvariantCulture, $"{b.Start:O}|{b.End:O}|{b.Kwh}")));
+}

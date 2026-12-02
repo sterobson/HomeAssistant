@@ -32,6 +32,14 @@
       <span v-if="inverterProblem.detail"> {{ inverterProblem.detail }}</span>
     </div>
 
+    <ScenarioBanner
+      v-if="whatIf.active && !isYearlyMode && !isMonthlyMode"
+      :label="whatIf.label"
+      :working="whatIf.status === 'calculating'"
+      @edit="whatIf.panelOpen = true"
+      @back="whatIf.reset()"
+    />
+
     <div v-if="vppNotices.length > 0" class="vpp-notices">
       <div
         v-for="notice in vppNotices"
@@ -42,6 +50,20 @@
         <span class="vpp-notice-dot" aria-hidden="true"></span>
         {{ notice.text }}
       </div>
+    </div>
+
+    <div v-if="boostNotices.length > 0" class="vpp-notices boost-notices">
+      <button
+        v-for="notice in boostNotices"
+        :key="notice.key"
+        type="button"
+        class="vpp-notice boost-notice"
+        :title="`Change or cancel this usage ${BOOST_WORD}`"
+        @click="showBoostModal = true"
+      >
+        <span class="vpp-notice-dot boost-notice-dot" aria-hidden="true"></span>
+        {{ notice.text }}
+      </button>
     </div>
 
     <div class="chart-wrapper">
@@ -59,6 +81,7 @@
         :chart-mode="chartMode"
         :pending-rule-ids="savingRuleIds"
         :vpp-bands="vppBands"
+        :boost-bands="boostBands"
         :decision-segments="decisionSegments"
         :vpp-plan="vppPlanLines"
         :event-marker="autoEventMarkerForDay"
@@ -82,12 +105,27 @@
 
     <ForecastRecap :active="forecastRecap.active.value" :loading="forecastRecap.loading.value" :failed="forecastRecap.failed.value" :comparison="forecastRecap.comparison.value" />
 
-    <div v-if="outlook && !isYearlyMode && !isMonthlyMode" class="outlook-toggle-row">
-      <button class="outlook-toggle" :aria-expanded="showOutlook" @click="showOutlook = !showOutlook">
+    <div v-if="!isYearlyMode && !isMonthlyMode" class="outlook-toggle-row">
+      <button v-if="outlook" class="outlook-toggle" :aria-expanded="showOutlook" @click="showOutlook = !showOutlook">
         {{ showOutlook ? 'Hide next 7 days' : 'Show next 7 days' }}
       </button>
       <button class="outlook-toggle" @click="showCarModal = true">Expected car charging</button>
+      <button class="outlook-toggle" @click="showBoostModal = true">Add usage {{ BOOST_WORD }}</button>
+      <button class="outlook-toggle" :class="{ 'whatif-on': whatIf.active }" :aria-expanded="whatIf.panelOpen" @click="whatIf.panelOpen = !whatIf.panelOpen">
+        What if?
+      </button>
     </div>
+    <ScenarioPanel
+      v-if="whatIf.panelOpen && !isYearlyMode && !isMonthlyMode"
+      :scenario="whatIf.scenario"
+      :status="whatIf.status"
+      :error="whatIf.error"
+      :z-index="1000"
+      @change="whatIf.setScenario($event)"
+      @reset="whatIf.reset()"
+      @retry="whatIf.retry()"
+      @close="whatIf.panelOpen = false"
+    />
     <BatteryOutlook v-if="showOutlook && outlook && !isYearlyMode && !isMonthlyMode" :model="outlook" :mode="outlookMode" :days="outlookDays" :date-key="dateString" @select-day="showDay" />
 
     <div v-if="overlapError" class="overlap-toast">
@@ -126,6 +164,8 @@
 
     <ExpectedCarChargingModal v-if="showCarModal" @save="showCarModal = false" @cancel="showCarModal = false" />
 
+    <UsageBoostModal v-if="showBoostModal" :has-auto-zone="hasAutoZone" @close="showBoostModal = false" />
+
     <BatterySetupModal
       v-if="showSetupModal"
       @save="closeSetupModal"
@@ -135,7 +175,11 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, computed, reactive, watch, onMounted, onUnmounted } from 'vue'
+import { pricingEventIsForDay, reconnectDetector } from '../utils/liveRefresh.js'
+import ScenarioPanel from '../components/ScenarioPanel.vue'
+import ScenarioBanner from '../components/ScenarioBanner.vue'
+import { useBatteryScenario } from '../composables/useBatteryScenario.js'
 import BatteryChart from '../components/BatteryChart.vue'
 import ZoneEditorModal from '../components/ZoneEditorModal.vue'
 import ZonesListModal from '../components/ZonesListModal.vue'
@@ -144,6 +188,10 @@ import BatteryOutlook from '../components/BatteryOutlook.vue'
 import ForecastRecap from '../components/ForecastRecap.vue'
 import { useForecastRecap } from '../composables/useForecastRecap.js'
 import ExpectedCarChargingModal from '../components/ExpectedCarChargingModal.vue'
+import UsageBoostModal from '../components/UsageBoostModal.vue'
+import { useDeviceSettings } from '../composables/useDeviceSettings.js'
+import { BOOST_WORD } from '../utils/boostWord.js'
+import { boostBandsForDay, boostNoticeText, currentBoosts } from '../utils/usageBoosts.js'
 import Toast from '../components/Toast.vue'
 import { batteryApi } from '../services/batteryApi.js'
 import { batteryPlanApi } from '../services/batteryPlanApi.js'
@@ -833,6 +881,17 @@ const nowTimer = setInterval(() => { now.value = new Date() }, 60000)
 
 const { formatTimeDisplay } = useFormatting()
 
+// The owner's usage boosts (extra use they said they'd have, see utils/usageBoosts.js): the ones not yet over, marked on the
+// shown day's chart, listed above it, and drawn on the 7-day overview. Read here so they show without opening the editor.
+const { usageBoosts, loadSettings: loadDeviceSettings } = useDeviceSettings()
+loadDeviceSettings()
+const liveBoosts = computed(() => currentBoosts(usageBoosts.value, now.value))
+const boostBands = computed(() => boostBandsForDay(liveBoosts.value, dateString.value))
+const boostNotices = computed(() => liveBoosts.value.map(boost => ({
+  key: boost.id,
+  text: boostNoticeText(boost, formatTimeDisplay, now.value)
+})))
+
 const vppNotices = computed(() => unfinishedVppEvents(vppEvents.value, now.value).map(event => ({
   key: event.start.toISOString() + event.direction,
   text: vppEventNotice(event, now.value, formatTimeDisplay),
@@ -912,8 +971,13 @@ const currentBatteryPercent = computed(() => {
   return last && Number.isFinite(last.batteryPercent) ? last.batteryPercent : null
 })
 
+// The "What if?" panel (owner, 2026-12-02): while a what-if is on, the prediction below is the app's re-plan with the
+// sliders' inputs, drawn in place of the live one. `projection` itself is never touched, so going back is instant.
+const whatIf = reactive(useBatteryScenario())
+const shownProjection = computed(() => whatIf.projection || projection.value)
+
 // What is predicted: the projection (what is still to come, to today + 7), else the Auto plan from an older app.
-const predicted = computed(() => projectionToShow(projection.value, now.value) || autoPlan.value)
+const predicted = computed(() => projectionToShow(shownProjection.value, now.value) || autoPlan.value)
 
 const plannedSegments = computed(() => plannedSegmentsForDay(predicted.value, dateString.value, now.value))
 const plannedBatteryLine = computed(() =>
@@ -923,7 +987,7 @@ const plannedBatteryLine = computed(() =>
   )
 )
 const forecastEnergy = computed(() => forecastEnergyByHour(predicted.value, dateString.value, now.value))
-const forecastCost = computed(() => forecastCostByHour(projection.value, dateString.value, now.value))
+const forecastCost = computed(() => forecastCostByHour(shownProjection.value, dateString.value, now.value))
 
 // Forecast vs actual on a past day: the prediction kept for it, drawn over the real hourly bars with a summary beneath
 const forecastRecap = useForecastRecap(dateString, chartMode, energyHistory, now)
@@ -935,9 +999,10 @@ watch(showOutlook, (on) => localStorage.setItem('battery-show-outlook', on ? '1'
 // It follows the chart above: the battery % line, or one bar per day of the energy (hourly energy chart) or of the
 // net cost (hourly cost chart).
 const outlookMode = computed(() => (chartMode.value === 'energy' ? 'energy' : chartMode.value === 'cost-hourly' ? 'cost' : 'battery'))
-const outlookDays = computed(() => dailyProjectionTotals(projection.value, now.value))
+const outlookDays = computed(() => dailyProjectionTotals(shownProjection.value, now.value))
 const outlook = computed(() =>
-  outlookModel(projection.value, vppEvents.value, Number.isFinite(liveBatteryPercent.value) ? liveBatteryPercent.value : null, now.value)
+  outlookModel(shownProjection.value, vppEvents.value, Number.isFinite(liveBatteryPercent.value) ? liveBatteryPercent.value : null, now.value,
+    undefined, liveBoosts.value)
 )
 
 // The days after the one shown can be opened while the prediction reaches them, up to today + 7. Days before today
@@ -1029,6 +1094,16 @@ async function initializeSignalR() {
     signalR.on('battery-plan-changed', () => {
       loadBatteryPlan()
     })
+
+    // The app pushed a day's prices (a rate override began or ended): redraw them if it is the day shown
+    signalR.on('battery-pricing-changed', (data) => {
+      if (pricingEventIsForDay(data, dateString.value)) loadPricing()
+    })
+
+    // The app's answer to a "What if?" request (matched to it by requestId in useBatteryScenario)
+    signalR.on('battery-scenario-result', (data) => {
+      whatIf.handleResult(data)
+    })
   } catch (err) {
     console.error('Failed to connect to SignalR for battery updates:', err)
   }
@@ -1050,6 +1125,8 @@ onUnmounted(async () => {
     signalR.off('vpp-events-changed')
     signalR.off('battery-decisions-changed')
     signalR.off('battery-plan-changed')
+    signalR.off('battery-pricing-changed')
+    signalR.off('battery-scenario-result')
     await signalR.disconnect()
   }
 })
@@ -1063,6 +1140,12 @@ async function handleVisibilityChange() {
   }
 
   // Reload data to catch up on anything missed
+  reloadEverything()
+}
+
+// Fetch everything on the page again, for when events may have been missed (the app came back to the foreground, or the
+// live connection dropped and returned).
+function reloadEverything() {
   now.value = new Date()
   loadPricing()
   loadBatteryHistory()
@@ -1070,6 +1153,14 @@ async function handleVisibilityChange() {
   loadVppEvents()
   loadBatteryDecisions()
   loadBatteryPlan()
+}
+
+// A connection that dropped and came back may have missed any of the events above
+const reconnected = reconnectDetector()
+if (signalR) {
+  watch(signalR.isConnected, (connected) => {
+    if (reconnected(connected)) reloadEverything()
+  })
 }
 
 // Zone rules
@@ -1091,6 +1182,9 @@ function handleEditZoneFromList(ruleId) {
 // Setup modal state
 const showSetupModal = ref(false)
 const showCarModal = ref(false)
+const showBoostModal = ref(false)
+// Only Auto zones plan around a usage boost, so the editor says so when there are none
+const hasAutoZone = computed(() => (rules.value || []).some(rule => rule.action === 'auto'))
 
 // Modal state
 const showModal = ref(false)
@@ -1312,6 +1406,11 @@ function handleDelete(ruleId) {
   background: var(--bg-tertiary);
 }
 
+.outlook-toggle.whatif-on {
+  border-color: var(--color-warning);
+  color: var(--text-primary);
+}
+
 .inverter-warning {
   flex-shrink: 0;
   margin: 0 1rem 0.5rem;
@@ -1364,6 +1463,22 @@ function handleDelete(ruleId) {
 
 .vpp-notice-opted-out {
   color: var(--text-secondary);
+}
+
+.boost-notice {
+  background: none;
+  border: none;
+  padding: 0;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.boost-notice:hover {
+  text-decoration: underline;
+}
+
+.boost-notice-dot {
+  background: #e84393;
 }
 
 .vpp-notice-opted-out .vpp-notice-dot {

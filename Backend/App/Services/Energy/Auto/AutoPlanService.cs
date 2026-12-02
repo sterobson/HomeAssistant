@@ -41,7 +41,18 @@ public interface IAutoPlanService
 
     /// <summary>The newest projection made.</summary>
     AutoProjection? LatestProjection { get; }
+
+    /// <summary>
+    /// A one-off "what if?" projection (owner, 2026-12-02): the same inputs as the live one, from the controller's latest
+    /// request, with <paramref name="scenario"/> applied to the slots. Never changes <see cref="Latest"/>,
+    /// <see cref="LatestProjection"/> or what the controller does. Refuses (with a reason) while another is being worked out,
+    /// too soon after the last, or before the controller has made a request.
+    /// </summary>
+    Task<ScenarioOutcome> GetScenarioProjectionAsync(ProjectionScenario scenario);
 }
+
+/// <summary>A scenario's projection, or why there is none. <paramref name="Retry"/>: asking again shortly is likely to work.</summary>
+public record ScenarioOutcome(AutoProjection? Projection, string? Error, bool Retry = false);
 
 /// <summary>
 /// Builds the Auto zone's plan each pass (owner, 2026-12-01): slots every half hour from now to the end of tomorrow,
@@ -73,6 +84,12 @@ internal class AutoPlanService : IAutoPlanService
     private static readonly TimeSpan ProjectionInterval = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan HistoryInterval = TimeSpan.FromHours(1);
 
+    /// <summary>A scenario may start no sooner than this after the last (planning 7 days takes about a second).</summary>
+    internal static readonly TimeSpan ScenarioMinInterval = TimeSpan.FromSeconds(3);
+
+    /// <summary>A scenario plans from the controller's latest request, which must be no older than this.</summary>
+    internal static readonly TimeSpan ScenarioMaxRequestAge = TimeSpan.FromMinutes(30);
+
     private readonly ISunlightForecast _sunlight;
     private readonly IEnergyHistoryApiClient _history;
     private readonly HistoryService _recorder;
@@ -89,6 +106,12 @@ internal class AutoPlanService : IAutoPlanService
     private DateTimeOffset _historyReadAt = DateTimeOffset.MinValue;
     private DateTimeOffset _plannedAt = DateTimeOffset.MinValue;
     private DateTimeOffset _projectedAt = DateTimeOffset.MinValue;
+
+    // The newest request the controller made for the projection, which a "what if?" re-plans from. Kept apart from the
+    // live projection's own fields so a scenario can never disturb them.
+    private AutoPlanRequest? _lastProjectionRequest;
+    private readonly SemaphoreSlim _scenarioGate = new(1, 1);
+    private DateTimeOffset _scenarioAt = DateTimeOffset.MinValue;
 
     public AutoPlan? Latest { get; private set; }
 
@@ -140,8 +163,69 @@ internal class AutoPlanService : IAutoPlanService
         }
     }
 
+    public async Task<ScenarioOutcome> GetScenarioProjectionAsync(ProjectionScenario scenario)
+    {
+        if (!await _scenarioGate.WaitAsync(0))
+        {
+            return new ScenarioOutcome(null, "Another what-if is still being worked out", Retry: true);
+        }
+
+        try
+        {
+            AutoPlanRequest? request = _lastProjectionRequest;
+            DateTimeOffset now = _timeProvider.GetUtcNow();
+            if (request == null || now - request.Now > ScenarioMaxRequestAge)
+            {
+                return new ScenarioOutcome(null, "The battery controller has not made its forecast recently");
+            }
+
+            if (now - _scenarioAt < ScenarioMinInterval)
+            {
+                return new ScenarioOutcome(null, "Too soon after the last what-if", Retry: true);
+            }
+
+            _scenarioAt = now;
+
+            // The lock only guards reading the history and building the slots (it is shared with the plan the battery is
+            // controlled by); the planning itself, the long part, runs outside it.
+            List<AutoSlot> slots;
+            List<double>? carKwh;
+            TimeZoneInfo zone;
+            await _lock.WaitAsync();
+            try
+            {
+                // The owner's expected car charging is in, as in the live projection.
+                (slots, carKwh, zone) = await BuildSlotsAsync(request, ProjectionDays, includeExpectedCar: true);
+            }
+            finally
+            {
+                _lock.Release();
+            }
+
+            if (slots.Count == 0)
+            {
+                return new ScenarioOutcome(null, "There is nothing to plan from yet");
+            }
+
+            List<AutoSlot> scaled = scenario.Apply(slots, carKwh);
+            AutoPlan plan = await PlanOnLargeStackAsync(scaled, scenario.Apply(BatteryFor(request)), request.CapacityKwh * request.SocPercent / 100,
+                scenario.StartingAction(request.CurrentAction), zone);
+            return new ScenarioOutcome(new AutoProjection(scaled, scenario.Relabel(plan), now, carKwh), null);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Could not make the what-if battery projection");
+            return new ScenarioOutcome(null, "The app could not work that out");
+        }
+        finally
+        {
+            _scenarioGate.Release();
+        }
+    }
+
     public async Task<AutoProjection?> GetProjectionAsync(AutoPlanRequest request, bool force)
     {
+        _lastProjectionRequest = request;
         if (!force && LatestProjection != null && request.Now - _projectedAt < ProjectionInterval)
         {
             return LatestProjection;
@@ -196,9 +280,27 @@ internal class AutoPlanService : IAutoPlanService
 
         // Only the projection looks at when the owner expects the car to charge: the plan the controller follows is left as it was.
         IReadOnlyList<ExpectedCarChargeDto>? expectedCar = includeExpectedCar ? await ReadExpectedCarChargingAsync() : null;
+
+        // The owner's usage boosts (2026-12-02) go into both: they are known extra use, so the plan the controller follows
+        // and the projection alike plan around them.
+        List<UsageBoost> boosts = await ReadUsageBoostsAsync(request.Now);
         (List<AutoSlot> slots, List<double> carKwh) = BuildSlotsWithCar(request, zone, days, _pastSolar, _pastUse, _todaySolar, sunlight,
-            ReadPlannedDispatches(), expectedCar);
+            ReadPlannedDispatches(), expectedCar, boosts);
         return (slots, expectedCar is { Count: > 0 } ? carKwh : null, zone);
+    }
+
+    /// <summary>The owner's usage boosts that have not ended, from the device settings; none when unset or unreadable.</summary>
+    private async Task<List<UsageBoost>> ReadUsageBoostsAsync(DateTimeOffset now)
+    {
+        try
+        {
+            return UsageBoosts.Current((await _settings.GetSettingsAsync())?.Battery?.UsageBoosts, now);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not read the usage boosts; the plan leaves them out");
+            return [];
+        }
     }
 
     /// <summary>The owner's expected car charging windows from the device settings; none when unset or unreadable.</summary>
@@ -252,8 +354,9 @@ internal class AutoPlanService : IAutoPlanService
     internal static List<AutoSlot> BuildSlots(AutoPlanRequest request, TimeZoneInfo zone, int days,
         IReadOnlyDictionary<DateOnly, double?[]> pastSolar, IReadOnlyDictionary<DateOnly, double?[]> pastUse,
         IReadOnlyDictionary<DateTime, double> todaySolar, IReadOnlyDictionary<DateTime, double> sunlight,
-        IReadOnlyList<(DateTimeOffset Start, DateTimeOffset End)> dispatches, IReadOnlyList<ExpectedCarChargeDto>? expectedCar = null) =>
-        BuildSlotsWithCar(request, zone, days, pastSolar, pastUse, todaySolar, sunlight, dispatches, expectedCar).Slots;
+        IReadOnlyList<(DateTimeOffset Start, DateTimeOffset End)> dispatches, IReadOnlyList<ExpectedCarChargeDto>? expectedCar = null,
+        IReadOnlyList<UsageBoost>? boosts = null) =>
+        BuildSlotsWithCar(request, zone, days, pastSolar, pastUse, todaySolar, sunlight, dispatches, expectedCar, boosts).Slots;
 
     /// <summary>
     /// <see cref="BuildSlots"/>, and with it the energy (kWh) the owner's <paramref name="expectedCar"/> windows add in each
@@ -265,11 +368,17 @@ internal class AutoPlanService : IAutoPlanService
     /// running covers a slot, that supplies the car flag and (for a dispatch) the cheap price, but no energy: the dispatch
     /// adds none to the use, so the window still supplies the kWh, once, and the same charge is never counted twice. (A
     /// dispatch outside every window still adds no car energy, as before.)
+    ///
+    /// The owner's <paramref name="boosts"/> (usage boosts, 2026-12-02) add their energy to the use of the slots they cover,
+    /// spread evenly over the time, the same way (divided by the margin first, and recorded in <see cref="AutoSlot.BoostKwh"/>).
+    /// A slot's share is the boost's share of the time they overlap, so a boost already part way through adds only what is
+    /// left of it from now, and one that has ended adds nothing. Unlike the car they are no reason to hold the battery.
     /// </summary>
     internal static (List<AutoSlot> Slots, List<double> CarKwh) BuildSlotsWithCar(AutoPlanRequest request, TimeZoneInfo zone, int days,
         IReadOnlyDictionary<DateOnly, double?[]> pastSolar, IReadOnlyDictionary<DateOnly, double?[]> pastUse,
         IReadOnlyDictionary<DateTime, double> todaySolar, IReadOnlyDictionary<DateTime, double> sunlight,
-        IReadOnlyList<(DateTimeOffset Start, DateTimeOffset End)> dispatches, IReadOnlyList<ExpectedCarChargeDto>? expectedCar)
+        IReadOnlyList<(DateTimeOffset Start, DateTimeOffset End)> dispatches, IReadOnlyList<ExpectedCarChargeDto>? expectedCar,
+        IReadOnlyList<UsageBoost>? boosts = null)
     {
         DateTime localNow = TimeZoneInfo.ConvertTime(request.Now, zone).DateTime;
         DateOnly today = DateOnly.FromDateTime(localNow);
@@ -319,10 +428,15 @@ internal class AutoPlanService : IAutoPlanService
                 slotLoad += expectedKwh / AutoPlanner.LoadMargin;
             }
 
+            // The owner's usage boosts: their share of this slot, and how big the boost is, for the reasons.
+            double boostKwh = UsageBoosts.KwhBetween(boosts, start, next);
+            double boostTotalKwh = boostKwh > 0 ? UsageBoosts.TotalKwhOfThoseBetween(boosts, start, next) : 0;
+            slotLoad += boostKwh / AutoPlanner.LoadMargin;
+
             bool vpp = request.Events.Any(e => e.Direction == VppEventDirection.Export && !e.OptedOut && e.Start < next && e.End > start);
             slots.Add(new AutoSlot(start, slotHours, import, export,
                 solar.GetValueOrDefault(hourKey) * slotHours, slotLoad,
-                vpp, car, request.RuleAt(localStart)));
+                vpp, car, request.RuleAt(localStart), boostKwh, boostTotalKwh));
             carKwhBySlot.Add(expectedKwh);
             start = next;
         }

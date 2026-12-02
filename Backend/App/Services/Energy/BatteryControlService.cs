@@ -51,8 +51,22 @@ internal class BatteryControlService
     private AutoPlan? _publishedAutoPlan;
     private AutoProjection? _publishedProjection;
 
-    /// <summary>Set when rules or VPP events change, so the next pass re-makes the 7-day projection at once.</summary>
+    /// <summary>Set when rules, VPP events or usage boosts change, so the next pass re-makes the 7-day projection at once.</summary>
     private bool _forceProjection;
+
+    /// <summary>
+    /// Set when the import rate changes (and with <see cref="_forceProjection"/>), so the next pass re-makes the Auto plan
+    /// and the projection at once instead of up to a minute and 15 minutes later: the prices they were made from are no
+    /// longer the prices (2026-12-02: the rate went back to 35.6p at 11:00 while the page still showed the cheap plan).
+    /// </summary>
+    private bool _forceRePlan;
+
+    /// <summary>Set when the owner's usage boosts change, so the next pass re-makes the Auto plan at once too (it is otherwise made at most once a minute).</summary>
+    private bool _forceAutoPlan;
+
+    /// <summary>The usage boosts the plans were last told about (<see cref="UsageBoosts.Key"/>), to notice a change.</summary>
+    private string _usageBoostsKey = string.Empty;
+
     private VppEvent? _lastPlanEvent;
     private VppBatteryFacts? _lastPlanFacts;
     private IReadOnlyList<PricePoint>? _lastPlanPrices;
@@ -170,6 +184,36 @@ internal class BatteryControlService
             }
         };
 
+        // The owner added, changed or cancelled a usage boost (2026-12-02): they ride in the device settings, so this is the
+        // "device-settings-changed" event. Re-plan at once, the Auto plan and the projection both, rather than at the next
+        // check; any other settings change is left alone.
+        _deviceSettingsPersistence.SettingsUpdated += async () =>
+        {
+            try
+            {
+                string key = UsageBoosts.Key(UsageBoosts.Current((await _deviceSettingsPersistence.GetSettingsAsync())?.Battery?.UsageBoosts,
+                    _timeProvider.GetUtcNow()));
+                if (key == _usageBoostsKey)
+                {
+                    return;
+                }
+
+                _usageBoostsKey = key;
+                _forceProjection = true;
+                _forceAutoPlan = true;
+                _logger.LogInformation("Usage boosts changed via device settings, re-planning");
+                await SetBatteryState("usage boosts changed");
+            }
+            catch (ObjectDisposedException)
+            {
+                _logger.LogDebug("Ignoring SettingsUpdated callback - app context has been disposed");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error handling a usage boost change");
+            }
+        };
+
         // Run every 10 minutes, in case there's been a state change we somehow missed.
         _scheduler.SchedulePeriodic(TimeSpan.FromMinutes(10), async () =>
         {
@@ -256,18 +300,26 @@ internal class BatteryControlService
         ScheduleVppTriggers();
 
         // Listen for the import unit rate changing
-        _electricityMeter.OnCurrentRatePerKwhChanged(async change =>
+        _electricityMeter.OnCurrentRatePerKwhChanged(async change => await OnImportRateChangedAsync(change.New));
+    }
+
+    /// <summary>
+    /// The import rate changed: lay it over the published rates, then decide again with the Auto plan and the projection
+    /// re-made at once (the plan was made from prices that are no longer the prices) and published straight away.
+    /// </summary>
+    internal async Task OnImportRateChangedAsync(double? newImportRate)
+    {
+        try
         {
-            try
-            {
-                await ReactToRateChangeAsync(change.New);
-                await SetBatteryState("import rate changed");
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Error handling import rate change");
-            }
-        });
+            await ReactToRateChangeAsync(newImportRate);
+            _forceRePlan = true;
+            _forceProjection = true;
+            await SetBatteryState("import rate changed");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error handling import rate change");
+        }
     }
 
     private async Task EnsureInitializedAsync()
@@ -481,6 +533,8 @@ internal class BatteryControlService
                 effectiveTargetPercent = _graduatedInitialPercent.Value + (activeZone.TargetPercent - _graduatedInitialPercent.Value) * progress;
             }
 
+            await NoteUsageBoostsAsync();
+
             // An Axle VPP event: while one is coming the zones may not export what it needs, and the plan may charge or
             // hold the battery for it; while an export event runs, it discharges whatever the zones say.
             VppPlan vppPlan = await BuildVppPlanAsync(homeBatteryChargePct);
@@ -582,7 +636,7 @@ internal class BatteryControlService
             if (isAuto && homeBatteryChargePct.HasValue)
             {
                 autoSlot = await GetAutoSlotAsync(activeZone!, resolvedZones, homeBatteryChargePct.Value, currentHomeBatteryState,
-                    isCarCharging, force: isCarCharging != _previousIsCarCharging);
+                    isCarCharging, force: _forceRePlan || _forceAutoPlan || isCarCharging != _previousIsCarCharging);
                 if (autoSlot != null)
                 {
                     desiredHomeBatteryState = ToBatteryState(autoSlot.Action, isCarCharging);
@@ -648,6 +702,8 @@ internal class BatteryControlService
             await UpdateProjectionAsync(resolvedZones, activeZone, homeBatteryChargePct, desiredHomeBatteryState, isCarCharging,
                 force: _forceProjection || isCarCharging != _previousIsCarCharging);
             _forceProjection = false;
+            _forceRePlan = false;
+            _forceAutoPlan = false;
 
             if (!_inverterPublishReady)
             {
@@ -782,6 +838,24 @@ internal class BatteryControlService
     private static string? InverterKey(InverterStatusDto? status) =>
         status == null ? null : $"{status.Locked}|{status.IgnoringCommands}|{status.LockState}|{status.Wanted}|{status.Reads}|{status.Since}";
 
+    /// <summary>
+    /// Remembers which usage boosts this pass plans with, so a later settings change is compared with what was really in use.
+    /// Without it the first change after a start is compared with "none": cancelling the only boost, which was there when the
+    /// app started, would look like no change and no re-plan would be forced.
+    /// </summary>
+    private async Task NoteUsageBoostsAsync()
+    {
+        try
+        {
+            _usageBoostsKey = UsageBoosts.Key(UsageBoosts.Current((await _deviceSettingsPersistence.GetSettingsAsync())?.Battery?.UsageBoosts,
+                _timeProvider.GetUtcNow()));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Could not read the usage boosts to remember them");
+        }
+    }
+
     private async Task<VppPlan> BuildVppPlanAsync(double? stateOfChargePercent)
     {
         DateTimeOffset nowUtc = _timeProvider.GetUtcNow();
@@ -796,7 +870,9 @@ internal class BatteryControlService
         DeviceSettingsDto? settings = await _deviceSettingsPersistence.GetSettingsAsync();
         double floorPercent = settings?.Battery?.MinDischargePercent ?? VppDefaultFloorPercent;
         double exportLimitW = ResolveExportLimitW();
-        VppBatteryFacts facts = new(_homeBattery.BatteryCapacitykWh, exportLimitW, floorPercent, VppHouseLoadKw, VppMaxChargeKw);
+        // The owner's usage boosts count as house draw: one over the event raises what it needs, one before it what is held back.
+        List<UsageBoost> boosts = UsageBoosts.Current(settings?.Battery?.UsageBoosts, nowUtc);
+        VppBatteryFacts facts = new(_homeBattery.BatteryCapacitykWh, exportLimitW, floorPercent, VppHouseLoadKw, VppMaxChargeKw, boosts);
         LogEventSizeOnce(nextEvent, facts);
         List<PricePoint> prices = BuildPricePoints();
         (_lastPlanEvent, _lastPlanFacts, _lastPlanPrices) = (nextEvent, facts, prices);
@@ -1433,8 +1509,11 @@ internal class BatteryControlService
 
             List<PricingSlot> slots = PricingSlot.FromEnergyRatesExact(_cachedImportRates, _cachedExportRates, now);
 
+            // Home Assistant's half hours know where a smart-charge dispatch stops; the published rates do not.
+            List<EnergyRate>? dispatchAwareRates = await _ratesReader.GetDispatchAwareImportRatesAsync(
+                now.Date.ToUniversalTime(), now.Date.AddDays(2).ToUniversalTime());
             int overrideEndMinutes = PriceAnalysis.DetermineOverrideEndMinutes(
-                _cachedImportRates, now, sensorPencePerKwh);
+                _cachedImportRates, now, sensorPencePerKwh, dispatchAwareRates: dispatchAwareRates);
 
             _activeOverride = new ActiveRateOverride(currentMinutes, overrideEndMinutes, sensorPencePerKwh, now.Date);
             _cachedPricingSlots = ApplyRateOverride(slots, currentMinutes, overrideEndMinutes, sensorPencePerKwh);

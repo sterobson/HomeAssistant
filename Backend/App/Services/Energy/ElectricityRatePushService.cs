@@ -67,7 +67,7 @@ internal class ElectricityRatePushService
         });
     }
 
-    private async Task PushScheduledPricingAsync()
+    internal async Task PushScheduledPricingAsync()
     {
         if (string.IsNullOrEmpty(_configuration.HouseId))
         {
@@ -100,7 +100,7 @@ internal class ElectricityRatePushService
         }
     }
 
-    private async Task PushPricingForDateAsync(DateTime date)
+    internal async Task PushPricingForDateAsync(DateTime date)
     {
         DateTime dayStart = date.Date;
         DateTime dayEnd = dayStart.AddDays(1);
@@ -123,6 +123,13 @@ internal class ElectricityRatePushService
         else
         {
             slots = apiSlots;
+        }
+
+        // Every override the live sensor has put on this day, so the hourly push does not undo them: the published rates
+        // know nothing of a smart-charge dispatch, and without this the cheap half hours vanished from the day's prices.
+        foreach (AppliedOverride applied in _overrides.Where(o => o.Date == date.Date).OrderBy(o => o.StartMinute).ToList())
+        {
+            slots = BatteryControlService.ApplyRateOverride(slots, applied.StartMinute, applied.EndMinute, applied.Pence);
         }
 
         string dateStr = date.ToString("yyyy-MM-dd");
@@ -308,7 +315,18 @@ internal class ElectricityRatePushService
         return rate;
     }
 
-    private async Task HandleRateChangeAsync(double? newSensorRate)
+    /// <summary>A rate the live sensor switched to that differs from what Octopus published: this day, from minute, to minute (exclusive), at pence.</summary>
+    private sealed class AppliedOverride
+    {
+        public DateTime Date { get; init; }
+        public int StartMinute { get; init; }
+        public int EndMinute { get; set; }
+        public double Pence { get; init; }
+    }
+
+    private readonly List<AppliedOverride> _overrides = [];
+
+    internal async Task HandleRateChangeAsync(double? newSensorRate)
     {
         if (string.IsNullOrEmpty(_configuration.HouseId))
         {
@@ -327,6 +345,22 @@ internal class ElectricityRatePushService
             // Sensor reports in £/kWh, Octopus API uses p/kWh — convert sensor to pence
             double sensorPencePerKwh = newSensorRate.Value * 100;
 
+            DateTime now = _timeProvider.GetLocalNow().DateTime;
+            int currentMinute = now.Hour * 60 + now.Minute;
+
+            // The sensor has moved on, so an override pushed earlier for a rate it has now left ends here, whatever end
+            // it was given then (2026-12-02: a 30-minute dispatch's override was guessed at an hour, the sensor went back
+            // to the day rate at 11:00, and the stored prices kept the cheap rate to 11:30 until the next hourly push).
+            _overrides.RemoveAll(o => o.Date < now.Date);
+            bool endedOne = false;
+            foreach (AppliedOverride pending in _overrides.Where(o => o.Date == now.Date && o.EndMinute > currentMinute))
+            {
+                pending.EndMinute = Math.Max(pending.StartMinute, currentMinute);
+                endedOne = true;
+            }
+
+            _overrides.RemoveAll(o => o.EndMinute <= o.StartMinute);
+
             EnergyRate octopusRate = await _ratesReader.GetCurrentElectricityImportRateAsync();
             double octopusImportPrice = octopusRate.RateIncVat;
 
@@ -334,6 +368,11 @@ internal class ElectricityRatePushService
             if (Math.Abs(sensorPencePerKwh - octopusImportPrice) < 0.1)
             {
                 _logger.LogDebug("Sensor rate matches Octopus rate ({Rate}p/kWh), no override needed", octopusImportPrice);
+                if (endedOne)
+                {
+                    await PushPricingForDateAsync(now.Date);
+                }
+
                 return;
             }
 
@@ -341,108 +380,20 @@ internal class ElectricityRatePushService
                 "Sensor rate ({SensorRate}p/kWh) differs from Octopus rate ({OctopusRate}p/kWh), pushing override",
                 sensorPencePerKwh, octopusImportPrice);
 
-            DateTime now = _timeProvider.GetLocalNow().DateTime;
-            int currentMinute = now.Hour * 60 + now.Minute;
-
             DateTime dayStartUtc = TimeZoneInfo.ConvertTimeToUtc(now.Date, TimeZoneInfo.Local);
             DateTime dayEndUtc = TimeZoneInfo.ConvertTimeToUtc(now.Date.AddDays(1), TimeZoneInfo.Local);
             List<EnergyRate> importRates = await _ratesReader.GetElectricityImportRatesAsync(dayStartUtc, dayEndUtc);
+            List<EnergyRate>? dispatchAwareRates = await _ratesReader.GetDispatchAwareImportRatesAsync(dayStartUtc, dayEndUtc.AddDays(1));
 
             int revertMinute = PriceAnalysis.DetermineOverrideEndMinutes(
-                importRates, now, sensorPencePerKwh);
+                importRates, now, sensorPencePerKwh, dispatchAwareRates: dispatchAwareRates);
 
-            // Push today's pricing with the override
-            await PushOverrideForDateAsync(now.Date, currentMinute, revertMinute, sensorPencePerKwh);
-
-            // If the override extends past midnight, also push tomorrow
-            if (revertMinute >= 1440)
-            {
-                int tomorrowRevertMinute = revertMinute - 1440;
-                await PushOverrideForDateAsync(now.Date.AddDays(1), 0, tomorrowRevertMinute, sensorPencePerKwh);
-            }
+            _overrides.Add(new AppliedOverride { Date = now.Date, StartMinute = currentMinute, EndMinute = revertMinute, Pence = sensorPencePerKwh });
+            await PushPricingForDateAsync(now.Date);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error handling rate change override");
         }
-    }
-
-    private async Task PushOverrideForDateAsync(DateTime date, int overrideStartMinute, int overrideEndMinute, double sensorImportRate)
-    {
-        DateTime dayStart = date.Date;
-        DateTime dayEnd = dayStart.AddDays(1);
-        TimeZoneInfo localZone = TimeZoneInfo.Local;
-        DateTime dayStartUtc = TimeZoneInfo.ConvertTimeToUtc(dayStart, localZone);
-        DateTime dayEndUtc = TimeZoneInfo.ConvertTimeToUtc(dayEnd, localZone);
-
-        List<EnergyRate> importRates = await _ratesReader.GetElectricityImportRatesAsync(dayStartUtc, dayEndUtc);
-        List<EnergyRate> exportRates = await _ratesReader.GetElectricityExportRatesAsync(dayStartUtc, dayEndUtc);
-
-        List<PricingSlot> slots = PricingSlot.FromEnergyRatesExact(importRates, exportRates, date);
-
-        // Clamp override end to this day
-        int effectiveEnd = Math.Min(overrideEndMinute, 1439);
-
-        // Find the export rate at the override start time for the override point
-        DateTime overrideLocalTime = dayStart.AddMinutes(overrideStartMinute);
-        DateTime overrideUtcTime = TimeZoneInfo.ConvertTimeToUtc(overrideLocalTime, localZone);
-        EnergyRate? exportAtOverride = exportRates
-            .FirstOrDefault(r => r.StartTimeUtc <= overrideUtcTime && r.EndTimeUtc > overrideUtcTime);
-
-        // Remove any existing points within the override window
-        slots.RemoveAll(s => s.TimeMinutes > overrideStartMinute && s.TimeMinutes < effectiveEnd);
-
-        // Insert override start point
-        PricingSlot? existingAtStart = slots.FirstOrDefault(s => s.TimeMinutes == overrideStartMinute);
-        if (existingAtStart != null)
-        {
-            existingAtStart.ImportPrice = sensorImportRate;
-        }
-        else
-        {
-            slots.Add(new PricingSlot
-            {
-                TimeMinutes = overrideStartMinute,
-                ImportPrice = sensorImportRate,
-                ExportPrice = exportAtOverride?.RateIncVat ?? 0
-            });
-        }
-
-        // Insert revert point (back to Octopus rate) if within this day
-        if (effectiveEnd < 1440)
-        {
-            DateTime revertLocalTime = dayStart.AddMinutes(effectiveEnd);
-            DateTime revertUtcTime = TimeZoneInfo.ConvertTimeToUtc(revertLocalTime, localZone);
-
-            EnergyRate? importAtRevert = importRates
-                .FirstOrDefault(r => r.StartTimeUtc <= revertUtcTime && r.EndTimeUtc > revertUtcTime);
-            EnergyRate? exportAtRevert = exportRates
-                .FirstOrDefault(r => r.StartTimeUtc <= revertUtcTime && r.EndTimeUtc > revertUtcTime);
-
-            PricingSlot? existingAtEnd = slots.FirstOrDefault(s => s.TimeMinutes == effectiveEnd);
-            if (existingAtEnd != null)
-            {
-                existingAtEnd.ImportPrice = importAtRevert?.RateIncVat ?? 0;
-                existingAtEnd.ExportPrice = exportAtRevert?.RateIncVat ?? 0;
-            }
-            else
-            {
-                slots.Add(new PricingSlot
-                {
-                    TimeMinutes = effectiveEnd,
-                    ImportPrice = importAtRevert?.RateIncVat ?? 0,
-                    ExportPrice = exportAtRevert?.RateIncVat ?? 0
-                });
-            }
-        }
-
-        // Sort by time
-        slots = slots.OrderBy(s => s.TimeMinutes).ToList();
-
-        string dateStr = date.ToString("yyyy-MM-dd");
-        await _pricingApiClient.PostPricingAsync(_configuration.HouseId, dateStr, slots);
-
-        _logger.LogInformation("Pushed override pricing for {Date}: override at minute {Start}, revert at minute {End}",
-            dateStr, overrideStartMinute, effectiveEnd);
     }
 }

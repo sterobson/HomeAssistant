@@ -1223,6 +1223,76 @@ public sealed class BatteryControlServiceTests
         zone.ShouldBeNull("Expired override should not be re-applied");
     }
 
+    /// <summary>
+    /// 2026-12-02: Octopus planned one 30-minute dispatch, 10:30 to 11:00, and the live rate sensor dropped to 7.6p at 10:30:02.
+    /// The published (REST) rates are three blocks and know nothing of it, so the override was guessed at an hour (minutes
+    /// 630-690, "Applied rate override 7.6p/kWh: override minutes 630-690") and the battery plan charged for another half hour
+    /// at a price that was really 35.6p. The override now ends where Home Assistant's half hours say the dispatch does.
+    /// </summary>
+    [TestMethod]
+    public async Task ReactToRateChangeAsync_ADispatchOverride_EndsWhenTheDispatchDoes()
+    {
+        ServiceProvider serviceProvider = GetServiceProvider();
+        BatteryControlService sut = serviceProvider.GetRequiredService<BatteryControlService>();
+        FakeTimeProvider timeProvider = serviceProvider.GetRequiredService<FakeTimeProvider>();
+        timeProvider.SetSpecificDateTime(new DateTimeOffset(2026, 12, 2, 10, 30, 2, TimeSpan.Zero));
+
+        // What Octopus publishes for Intelligent Octopus Go: cheap overnight, 35.6164p in between.
+        List<EnergyRate> published =
+        [
+            new EnergyRate { StartTimeUtc = new DateTime(2026, 12, 2, 0, 0, 0, DateTimeKind.Utc), EndTimeUtc = new DateTime(2026, 12, 2, 5, 30, 0, DateTimeKind.Utc), RateIncVat = 7.6 },
+            new EnergyRate { StartTimeUtc = new DateTime(2026, 12, 2, 5, 30, 0, DateTimeKind.Utc), EndTimeUtc = new DateTime(2026, 12, 2, 23, 30, 0, DateTimeKind.Utc), RateIncVat = 35.6164 },
+            new EnergyRate { StartTimeUtc = new DateTime(2026, 12, 2, 23, 30, 0, DateTimeKind.Utc), EndTimeUtc = new DateTime(2026, 12, 3, 5, 30, 0, DateTimeKind.Utc), RateIncVat = 7.6 },
+        ];
+        List<EnergyRate> exportRates =
+        [
+            new EnergyRate { StartTimeUtc = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc), EndTimeUtc = new DateTime(2026, 12, 4, 0, 0, 0, DateTimeKind.Utc), RateIncVat = 12.0 }
+        ];
+        IElectricityRatesReader ratesReader = serviceProvider.GetRequiredService<IElectricityRatesReader>();
+        ratesReader.GetElectricityImportRatesAsync(Arg.Any<DateTime>(), Arg.Any<DateTime>()).Returns(published);
+        ratesReader.GetElectricityExportRatesAsync(Arg.Any<DateTime>(), Arg.Any<DateTime>()).Returns(exportRates);
+        ratesReader.GetDispatchAwareImportRatesAsync(Arg.Any<DateTime>(), Arg.Any<DateTime>()).Returns(HalfHourRates(
+            new DateTime(2026, 12, 2, 0, 0, 0, DateTimeKind.Utc), 48 * 2, (slot) =>
+            {
+                // Half hour of the day: cheap until 05:30, for the 10:30 dispatch, and from 23:30.
+                int ofDay = slot % 48;
+                return ofDay < 11 || ofDay == 21 || ofDay >= 47 ? 7.6 : 35.6164;
+            }));
+
+        sut.SetCachedRates(published, exportRates);
+        sut.SetCurrentRules(new BatteryZoneRules
+        {
+            Rules =
+            [
+                new BatteryZoneRule
+                {
+                    Id = "cheap-import",
+                    StartTime = new TimeDefinition { Type = TimeDefinitionType.StartOfCheapImport },
+                    EndTime = new TimeDefinition { Type = TimeDefinitionType.EndOfCheapImport },
+                    Action = BatteryZoneAction.Import,
+                    TargetPercent = 100
+                }
+            ]
+        });
+
+        await sut.ReactToRateChangeAsync(0.076);
+
+        sut.GetActiveZone(10 * 60 + 30).ShouldNotBeNull("The dispatch's half hour, 10:30, is cheap");
+        sut.GetActiveZone(10 * 60 + 59).ShouldNotBeNull("... until 11:00");
+        sut.GetActiveZone(11 * 60 + 1).ShouldBeNull("11:00 to 11:30 is at the day rate: the dispatch has ended");
+    }
+
+    private static List<EnergyRate> HalfHourRates(DateTime start, int count, Func<int, double> penceForSlot)
+    {
+        List<EnergyRate> rates = [];
+        for (int i = 0; i < count; i++)
+        {
+            rates.Add(new EnergyRate { StartTimeUtc = start.AddMinutes(30 * i), EndTimeUtc = start.AddMinutes(30 * (i + 1)), RateIncVat = penceForSlot(i) });
+        }
+
+        return rates;
+    }
+
     // ========================================================================
     // ApplyRateOverride - reference bug fix
     // ========================================================================
