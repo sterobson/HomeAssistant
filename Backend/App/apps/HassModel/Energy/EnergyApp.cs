@@ -1,5 +1,6 @@
 using HomeAssistant.Services;
 using HomeAssistant.Services.Energy;
+using HomeAssistant.Services.Energy.Auto;
 using HomeAssistant.Services.Energy.Vpp;
 using HomeAssistant.Services.Notifications;
 using System.Reactive.Concurrency;
@@ -23,9 +24,13 @@ internal class EnergyApp
         PowerMonitorService powerMonitorService,
         VppEventService vppEventService,
         PushNotificationService pushNotificationService,
+        BatteryScenarioService batteryScenarioService,
         IGracefulShutdownService shutdownService)
     {
         CancellationToken shutdownToken = shutdownService.ShutdownToken;
+
+        // Answers the battery page's "What if?" panel. It shares this app's AutoPlanService with the battery controller.
+        batteryScenarioService.Initialize();
 
         // Before the battery controller starts, so its first pass already knows any stored event.
         vppEventService.Start();

@@ -167,6 +167,17 @@ try
                 .AddHttpClient<ISunlightForecast, OpenMeteoClient>()
                 .Services
                 .AddScoped<IAutoPlanService, AutoPlanService>()
+                // The battery page's "What if?" panel: re-plans the week with scaled inputs on request (owner, 2026-12-02).
+                .AddHttpClient<IBatteryScenarioApiClient, BatteryScenarioApiClient>((serviceProvider, client) =>
+                {
+                    WebSynchronisationConfiguration config = serviceProvider.GetRequiredService<WebSynchronisationConfiguration>();
+                    if (!string.IsNullOrEmpty(config.ScheduleApiUrl))
+                    {
+                        client.BaseAddress = new Uri(config.ScheduleApiUrl);
+                    }
+                })
+                .Services
+                .AddScoped<BatteryScenarioService>()
                 .AddScoped<VppEventService>()
                 .AddScoped<IVppEventSource>(provider => provider.GetRequiredService<VppEventService>())
                 .AddHttpClient<IBatteryRulesApiClient, BatteryRulesApiClient>((serviceProvider, client) =>

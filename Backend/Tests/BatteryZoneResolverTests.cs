@@ -1191,6 +1191,81 @@ public sealed class BatteryZoneResolverTests
         return rates;
     }
 
+    /// <summary>
+    /// Home Assistant's half hours for 2026-12-02 and 03: cheap (7.6p) until 05:30 and from 23:30, 35.6164p between, and the
+    /// half hours from <paramref name="dispatchFrom"/> to <paramref name="dispatchTo"/> (UTC hours, today) at 7.6p as well.
+    /// </summary>
+    private static List<EnergyRate> DispatchDayRates(double dispatchFrom, double dispatchTo)
+    {
+        List<EnergyRate> rates = [];
+        DateTime day = new(2026, 12, 2, 0, 0, 0, DateTimeKind.Utc);
+        for (int i = 0; i < 96; i++)
+        {
+            double hour = (i % 48) / 2.0;
+            bool dispatch = i < 48 && hour >= dispatchFrom && hour < dispatchTo;
+            bool cheap = dispatch || hour < 5.5 || hour >= 23.5;
+            rates.Add(new EnergyRate { StartTimeUtc = day.AddMinutes(30 * i), EndTimeUtc = day.AddMinutes(30 * (i + 1)), RateIncVat = cheap ? 7.6 : 35.6164 });
+        }
+
+        return rates;
+    }
+
+    /// <summary>What Octopus's REST endpoint publishes for the IOG tariff: three blocks, no knowledge of any dispatch.</summary>
+    private static List<EnergyRate> PublishedIogRates() =>
+    [
+        new EnergyRate { StartTimeUtc = new DateTime(2026, 12, 2, 0, 0, 0, DateTimeKind.Utc), EndTimeUtc = new DateTime(2026, 12, 2, 5, 30, 0, DateTimeKind.Utc), RateIncVat = 7.6 },
+        new EnergyRate { StartTimeUtc = new DateTime(2026, 12, 2, 5, 30, 0, DateTimeKind.Utc), EndTimeUtc = new DateTime(2026, 12, 2, 23, 30, 0, DateTimeKind.Utc), RateIncVat = 35.6164 },
+        new EnergyRate { StartTimeUtc = new DateTime(2026, 12, 2, 23, 30, 0, DateTimeKind.Utc), EndTimeUtc = new DateTime(2026, 12, 3, 5, 30, 0, DateTimeKind.Utc), RateIncVat = 7.6 },
+    ];
+
+    [TestMethod]
+    public void DetermineOverrideEndMinutes_ADispatchOfOneHalfHour_EndsWhenItDoes()
+    {
+        // 2026-12-02: the one planned dispatch was 10:30 to 11:00 and the sensor dropped to 7.6p at 10:30:02. The override was
+        // 630-690 (an hour); it must end at 11:00 (660).
+        int result = PriceAnalysis.DetermineOverrideEndMinutes(
+            PublishedIogRates(), new DateTime(2026, 12, 2, 10, 30, 2), 7.6, dispatchAwareRates: DispatchDayRates(10.5, 11));
+
+        result.ShouldBe(660);
+    }
+
+    [TestMethod]
+    public void DetermineOverrideEndMinutes_ADispatchOfSeveralHalfHours_RunsToItsLastOne()
+    {
+        // The sensor stays at 7.6p through all of 10:30 to 12:00, so it reports no change at 11:00 or 11:30: the override has
+        // to cover the lot, not just the half hour it was switched on in.
+        int result = PriceAnalysis.DetermineOverrideEndMinutes(
+            PublishedIogRates(), new DateTime(2026, 12, 2, 10, 30, 2), 7.6, dispatchAwareRates: DispatchDayRates(10.5, 12));
+
+        result.ShouldBe(720);
+    }
+
+    [TestMethod]
+    public void DetermineOverrideEndMinutes_ADispatchThatRunsIntoTheCheapNight_RunsToTheEndOfTheDay()
+    {
+        int result = PriceAnalysis.DetermineOverrideEndMinutes(
+            PublishedIogRates(), new DateTime(2026, 12, 2, 20, 0, 2), 7.6, dispatchAwareRates: DispatchDayRates(20, 24));
+
+        result.ShouldBe(1440);
+    }
+
+    [TestMethod]
+    public void DetermineOverrideEndMinutes_WithNoHomeAssistantRates_StillGuessesAnHour()
+    {
+        PriceAnalysis.DetermineOverrideEndMinutes(PublishedIogRates(), new DateTime(2026, 12, 2, 10, 30, 2), 7.6).ShouldBe(690);
+        PriceAnalysis.DetermineOverrideEndMinutes(PublishedIogRates(), new DateTime(2026, 12, 2, 10, 30, 2), 7.6, dispatchAwareRates: []).ShouldBe(690);
+    }
+
+    [TestMethod]
+    public void DetermineOverrideEndMinutes_WhenHomeAssistantDisagreesAboutTheRate_StillGuessesAnHour()
+    {
+        // Home Assistant has no dispatch there, so its half hour is not at the rate the sensor reports: nothing to go by.
+        int result = PriceAnalysis.DetermineOverrideEndMinutes(
+            PublishedIogRates(), new DateTime(2026, 12, 2, 10, 30, 2), 7.6, dispatchAwareRates: DispatchDayRates(13, 14));
+
+        result.ShouldBe(690);
+    }
+
     [TestMethod]
     public void DetermineOverrideEndMinutes_AlignedRateChange_ReturnsNextChangeTime()
     {

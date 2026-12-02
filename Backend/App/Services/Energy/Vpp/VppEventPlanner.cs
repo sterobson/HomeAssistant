@@ -1,3 +1,4 @@
+using HomeAssistant.Services.Energy.Auto;
 using System.Collections.Generic;
 using System.Linq;
 
@@ -21,12 +22,18 @@ public enum VppEventDirection
 public record PricePoint(DateTimeOffset At, double ImportPence, double ExportPence);
 
 /// <summary>The battery's figures the planner works from.</summary>
+/// <param name="Boosts">
+/// The owner's usage boosts (2026-12-02), counted as house draw on top of <paramref name="HouseLoadKw"/>: one that overlaps
+/// an event adds its energy there to what the event needs, and one in the lead-up adds to what the house draws from the
+/// battery before it. Null: none.
+/// </param>
 public record VppBatteryFacts(
     double CapacityKwh,
     double ExportLimitW,
     double FloorPercent,
     double HouseLoadKw,
-    double MaxChargeKw);
+    double MaxChargeKw,
+    IReadOnlyList<UsageBoost>? Boosts = null);
 
 public enum VppPlanAction
 {
@@ -94,9 +101,13 @@ public static class VppEventPlanner
     /// <summary>Grid to battery, applied to energy charged.</summary>
     public const double ChargeEfficiency = 0.95;
 
-    /// <summary>The kWh the battery must hold above its floor at the event's start to export at the limit throughout.</summary>
+    /// <summary>
+    /// The kWh the battery must hold above its floor at the event's start to export at the limit throughout. A usage boost
+    /// inside the event is house draw too: the export limit caps the grid, not the house, so the battery covers it as well.
+    /// </summary>
     public static double EventEnergyKwh(VppEvent vppEvent, VppBatteryFacts facts) =>
-        ((facts.ExportLimitW / 1000.0) + facts.HouseLoadKw) * vppEvent.Duration.TotalHours / DischargeEfficiency;
+        (((facts.ExportLimitW / 1000.0) + facts.HouseLoadKw) * vppEvent.Duration.TotalHours
+            + UsageBoosts.KwhBetween(facts.Boosts, vppEvent.Start, vppEvent.End)) / DischargeEfficiency;
 
     /// <summary>The state of charge (%) the battery needs at the event's start.</summary>
     public static double RequiredAtStartPercent(VppEvent vppEvent, VppBatteryFacts facts) =>
@@ -281,7 +292,7 @@ public static class VppEventPlanner
             return floorKwh;
         }
 
-        double needKwh = needAfterKwh + (houseDraws ? facts.HouseLoadKw * slot.Hours : 0);
+        double needKwh = needAfterKwh + (houseDraws ? (facts.HouseLoadKw * slot.Hours) + UsageBoosts.KwhBetween(facts.Boosts, slot.From, slot.To) : 0);
         if (canCharge)
         {
             needKwh -= facts.MaxChargeKw * slot.Hours * ChargeEfficiency;

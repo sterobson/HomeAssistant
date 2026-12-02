@@ -168,7 +168,15 @@ export function useSignalR(houseId) {
   async function ensureConnected() {
     if (!isConnectionHealthy()) {
       console.log('Connection not healthy, reconnecting...')
+      // disconnect() forgets this instance's handlers (it is also what a page does when it goes away), so keep them for
+      // the new connection: without this a phone that woke up lost every handler registered with on(), and a page that
+      // is waiting on a message (the battery page's what-if answer) never heard it.
+      const mine = [...ownedEvents].map(name => [name, allListeners.get(name)]).filter(([, handler]) => handler)
       await disconnect()
+      mine.forEach(([name, handler]) => {
+        allListeners.set(name, handler)
+        ownedEvents.add(name)
+      })
       await connect()
       return true // Reconnected
     }

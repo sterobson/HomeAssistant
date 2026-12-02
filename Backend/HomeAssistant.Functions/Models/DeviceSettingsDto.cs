@@ -73,6 +73,25 @@ public class BatterySettingsDto
     public int? MaxChargeCurrentAmps { get; set; }
     public int? BatteryFullPercent { get; set; }
     public int? MinDischargePercent { get; set; }
+
+    /// <summary>
+    /// The owner's one-off "usage boosts" (extra energy used in a window), for the Auto plan and the 7-day projection.
+    /// Stored and served as-is: the NetDaemon app reads it. Mirrors Backend/App/Shared/DeviceSettingsDto.cs — a field
+    /// missing here is dropped on save, so keep the two in step.
+    /// </summary>
+    public List<UsageBoostDto>? UsageBoosts { get; set; }
+}
+
+/// <summary>One usage boost: Kwh used evenly between Start and End (ISO 8601). Mirrors Backend/App/Shared/DeviceSettingsDto.cs.</summary>
+public class UsageBoostDto
+{
+    public string Id { get; set; } = string.Empty;
+
+    public double Kwh { get; set; }
+
+    public string Start { get; set; } = string.Empty;
+
+    public string End { get; set; } = string.Empty;
 }
 
 public class HeatingSettingsDto

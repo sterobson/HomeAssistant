@@ -27,6 +27,11 @@ namespace HomeAssistant.apps.Energy;
 /// events do not clearly fix that either (open integration bugs on IOG dispatch sensors:
 /// #1884, #1892, #1898, #1901). If forward visibility of dispatches is ever wanted, merge
 /// HA's cheap slots into REST's here rather than swapping the order. See HOME-ASSISTANT.md.
+///
+/// How long an override lasts is the exception (2026-12-02): REST cannot say when a dispatch
+/// ends, so the override used to be guessed at an hour, and a 30-minute dispatch was believed
+/// cheap for twice as long. <see cref="GetDispatchAwareImportRatesAsync"/> hands the override
+/// the HA events' half hours instead, which do know where the dispatch stops.
 /// </summary>
 internal class FallbackElectricityRatesReader : IElectricityRatesReader
 {
@@ -91,6 +96,9 @@ internal class FallbackElectricityRatesReader : IElectricityRatesReader
         WarnNoImportRates($"{from:u} to {to:u}");
         return rates;
     }
+
+    public Task<List<EnergyRate>> GetDispatchAwareImportRatesAsync(DateTime from, DateTime to) =>
+        Task.FromResult(_homeAssistant.GetImportRates(from, to));
 
     public Task<EnergyRate> GetCurrentElectricityExportRateAsync() => _primary.GetCurrentElectricityExportRateAsync();
 
