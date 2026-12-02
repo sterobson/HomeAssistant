@@ -56,7 +56,8 @@ public class BatteryPlanDto
     /// <summary>
     /// The projection (owner, 2026-12-02): what the battery is expected to do, hour by hour, from now to the end of the
     /// seventh day after today. By the Auto plan's reckoning where there is an Auto zone, and by the battery rules where
-    /// there is not. Never includes a car that is not already charging or planned by Octopus. Empty until the first one is
+    /// there is not. Includes the car only when it is already charging, Octopus has planned it, or the owner has set
+    /// expected car charging windows (each point's <c>CarKwh</c>). Empty until the first one is
     /// made. Linked into the Functions app, which stores it as it is: deploy it first.
     /// </summary>
     public List<BatteryProjectionPointDto> Projection { get; set; } = [];
@@ -103,10 +104,16 @@ public class BatteryProjectionPointDto
     /// <summary>Predicted charge at the end of the hour.</summary>
     public double SocPercent { get; set; }
 
-    /// <summary>Forecast solar and house use (without the car) in the hour, as planned (use ×1.1).</summary>
+    /// <summary>Forecast solar and house use in the hour, as planned (use ×1.1; the owner's expected car charging is added to the use exactly, see <see cref="CarKwh"/>).</summary>
     public double SolarKwh { get; set; }
 
     public double LoadKwh { get; set; }
+
+    /// <summary>
+    /// The part of <see cref="LoadKwh"/> that is the car charging the owner expects (their "Expected car charging"
+    /// windows), 0 when none are set. Already inside <see cref="LoadKwh"/>: house use without the car is the difference.
+    /// </summary>
+    public double CarKwh { get; set; }
 
     public double ImportKwh { get; set; }
 

@@ -20,6 +20,30 @@ public class RealtimePowerSettingsDto
 public class CarChargerSettingsDto
 {
     public string? ChargerCurrentSensorId { get; set; }
+
+    /// <summary>
+    /// When the car is normally charged, for the 7-day projection. Stored and served as-is: the NetDaemon app reads it.
+    /// Mirrors Backend/App/Shared/DeviceSettingsDto.cs — a field missing here is dropped on save, so keep the two in step.
+    /// </summary>
+    public List<ExpectedCarChargeDto>? ExpectedCharging { get; set; }
+}
+
+/// <summary>One recurring window in which the car is expected to charge (local wall clock). Mirrors Backend/App/Shared/DeviceSettingsDto.cs.</summary>
+public class ExpectedCarChargeDto
+{
+    public string Id { get; set; } = string.Empty;
+
+    /// <summary>The Days flags used by schedules (Mon = 1 ... Sun = 64).</summary>
+    public HomeAssistant.Shared.Climate.Days Days { get; set; } = HomeAssistant.Shared.Climate.Days.Everyday;
+
+    public string Start { get; set; } = "23:30";
+
+    /// <summary>Local end time "HH:mm"; the day after the start when not later than it.</summary>
+    public string End { get; set; } = "03:30";
+
+    public double? Kw { get; set; }
+
+    public double? Kwh { get; set; }
 }
 
 public class BatterySettingsDto

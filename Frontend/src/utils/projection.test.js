@@ -404,3 +404,44 @@ describe('weekStrip', () => {
     expect(weekStrip(null)).toEqual([])
   })
 })
+
+describe('the owner\'s expected car charging in the projection', () => {
+  // 3 hours at 7 kWh of car inside a 7.5 kWh use, the rest of the hours 0.5
+  const raw = run(START, 12 + 24, i => (i >= 13 && i < 16 ? { loadKwh: 7.5, carKwh: 7 } : { loadKwh: 0.5 }))
+
+  it('reads the car energy of each hour, and 0 when the app does not send it', () => {
+    const p = projectionOf([point('2026-12-03T01:00:00Z', { carKwh: 7, loadKwh: 7.5 }), point('2026-12-03T02:00:00Z'), point('2026-12-03T03:00:00Z', { carKwh: -2 })])
+    expect(p.slots.map(s => s.carKwh)).toEqual([7, 0, 0])
+  })
+
+  it('shows the car apart from the house in each day\'s totals, which still add up to the use', () => {
+    const days = dailyProjectionTotals(projectionOf(raw), NOW)
+    // The car runs in hours 13, 14 and 15 from 12:00, which is 01:00 to 04:00 tomorrow
+    expect(days[0].carKwh).toBe(0)
+    expect(days[0].houseKwh).toBe(6)
+    expect(days[1].carKwh).toBe(21)
+    expect(days[1].houseKwh).toBeCloseTo(0.5 * 24 + 3 * 0.5 - 3 * 0.5, 5)
+    expect(days[1].houseKwh + days[1].carKwh).toBeCloseTo(0.5 * 21 + 3 * 7.5, 5)
+  })
+
+  it('never takes more than the use as the car, so the house is never negative', () => {
+    const days = dailyProjectionTotals(projectionOf(run(START, 12, () => ({ loadKwh: 1, carKwh: 5 }))), NOW)
+    expect(days[0].carKwh).toBe(12)
+    expect(days[0].houseKwh).toBe(0)
+  })
+
+  it('adds up the car in the overview model, 0 without it', () => {
+    expect(outlookModel(projectionOf(raw), [], 50, NOW).carKwh).toBe(21)
+    expect(outlookModel(projectionOf(run(START, 12)), [], 50, NOW).carKwh).toBe(0)
+  })
+
+  it('mentions the car in a day\'s tooltip and an hour\'s, only when there is some', () => {
+    const [today, tomorrow] = dailyProjectionTotals(projectionOf(raw), NOW)
+    expect(dailyTotalsTooltipLines(today, 'energy').some(l => l.startsWith('Car '))).toBe(false)
+    expect(dailyTotalsTooltipLines(tomorrow, 'energy')).toContain('Car 21.0 kWh (expected charging)')
+    const withCar = projectionOf([point('2026-12-03T01:00:00Z', { carKwh: 7, loadKwh: 7.5 })])
+    const lines = outlookTooltipLines({ slot: withCar.slots[0], x: 0, y: 50 })
+    expect(lines).toContain('Includes the car: 7.0 kWh')
+    expect(outlookTooltipLines({ slot: projectionOf([point('2026-12-03T01:00:00Z')]).slots[0], x: 0, y: 50 }).some(l => l.includes('car'))).toBe(false)
+  })
+})
