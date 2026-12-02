@@ -9,6 +9,7 @@ using HomeAssistant.Services;
 using HomeAssistant.Services.Climate;
 using HomeAssistant.Services.Energy;
 using HomeAssistant.Services.Energy.Auto;
+using HomeAssistant.Services.Energy.Tariffs;
 using HomeAssistant.Services.Energy.Vpp;
 using HomeAssistant.Services.HouseDevices;
 using HomeAssistant.Services.WasteManagement;
@@ -159,6 +160,20 @@ try
                 })
                 .Services
                 .AddScoped<BatteryScenarioService>()
+                // The battery page's "Tariff what-if": what a past month would have cost on another Octopus tariff (owner, 2026-12-02).
+                .AddHttpClient<ITariffWhatIfApiClient, TariffWhatIfApiClient>((serviceProvider, client) =>
+                {
+                    WebSynchronisationConfiguration config = serviceProvider.GetRequiredService<WebSynchronisationConfiguration>();
+                    if (!string.IsNullOrEmpty(config.ScheduleApiUrl))
+                    {
+                        client.BaseAddress = new Uri(config.ScheduleApiUrl);
+                    }
+                })
+                .Services
+                .AddHttpClient<IOctopusTariffSource, OctopusTariffClient>((httpClient, serviceProvider) => new OctopusTariffClient(httpClient,
+                    serviceProvider.GetRequiredService<ILogger<OctopusTariffClient>>(), LocalStorageFolder.Resolve(), serviceProvider.GetRequiredService<TimeProvider>()))
+                .Services
+                .AddScoped<TariffWhatIfService>()
                 .AddScoped<VppEventService>()
                 .AddScoped<IVppEventSource>(provider => provider.GetRequiredService<VppEventService>())
                 .AddHttpClient<IBatteryRulesApiClient, BatteryRulesApiClient>((serviceProvider, client) =>

@@ -1,6 +1,7 @@
 using HomeAssistant.Services;
 using HomeAssistant.Services.Energy;
 using HomeAssistant.Services.Energy.Auto;
+using HomeAssistant.Services.Energy.Tariffs;
 using HomeAssistant.Services.Energy.Vpp;
 using System.Reactive.Concurrency;
 using System.Threading;
@@ -23,12 +24,16 @@ internal class EnergyApp
         PowerMonitorService powerMonitorService,
         VppEventService vppEventService,
         BatteryScenarioService batteryScenarioService,
+        TariffWhatIfService tariffWhatIfService,
         IGracefulShutdownService shutdownService)
     {
         CancellationToken shutdownToken = shutdownService.ShutdownToken;
 
         // Answers the battery page's "What if?" panel. It shares this app's AutoPlanService with the battery controller.
         batteryScenarioService.Initialize();
+
+        // Answers the battery page's "Tariff what-if": reads the stored history and Octopus's public rates, and plans in memory.
+        tariffWhatIfService.Initialize();
 
         // Before the battery controller starts, so its first pass already knows any stored event.
         vppEventService.Start();

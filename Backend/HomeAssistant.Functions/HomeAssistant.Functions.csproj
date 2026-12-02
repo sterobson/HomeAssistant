@@ -33,6 +33,7 @@
     <Compile Include="..\App\Shared\Energy\AxleStatusDto.cs" Link="Shared\Energy\AxleStatusDto.cs" />
     <Compile Include="..\App\Shared\Energy\BatteryDecisionDto.cs" Link="Shared\Energy\BatteryDecisionDto.cs" />
     <Compile Include="..\App\Shared\Energy\BatteryScenarioDto.cs" Link="Shared\Energy\BatteryScenarioDto.cs" />
+    <Compile Include="..\App\Shared\Energy\TariffWhatIfDto.cs" Link="Shared\Energy\TariffWhatIfDto.cs" />
   </ItemGroup>
 
   <ItemGroup>
