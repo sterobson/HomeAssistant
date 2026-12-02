@@ -616,8 +616,17 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   floor is the Auto zone's target or else the inverter's `MinDischargePercent`. Inputs: `SolarForecaster` on Open-Meteo's
   now 8 forecast days (an hour without a sunlight forecast falls back to last week's average), `LoadForecaster`,
   `PriceAt` (now repeats the last known day's local pattern however far past; it used to stop after 3 days and would
-  have held the last price flat), Octopus planned dispatches, and VPP export events. **The car is not forecast**: only
-  a charge already running (first slot) and Octopus's planned dispatches are known. It is made at the end of
+  have held the last price flat), Octopus planned dispatches, and VPP export events. **The car is not forecast on its own**: only
+  a charge already running (first slot) and Octopus's planned dispatches are known, **plus the owner's expected car
+  charging** (2026-12-02, built, not yet deployed): the device setting `carCharger.expectedCharging`, recurring windows (days
+  they start on, local `start`/`end` "HH:mm" on the Europe/London wall clock, the end the next day when not later than the
+  start, optional `kw` default 7 and optional `kwh` cap per window; a start in the hour a clock change skips begins when
+  that hour ends, one in the repeated hour at its first occurrence). `ExpectedCarCharging.Expand` lays them out in real
+  time and `BuildSlotsWithCar` adds each slot's car energy to its use (divided by `AutoPlanner.LoadMargin` so the planned use
+  holds exactly the car's kWh) and marks it `CarCharging`, so the battery is held, as the controller does while the car
+  charges. It is priced as the slot is (not forced to the cheap rate as an Octopus dispatch is). A slot a dispatch or a running charge
+  already covers gets nothing from the windows. **Only the projection reads them**: `GetPlanAsync`, the plan the controller
+  follows, passes `includeExpectedCar: false`. Published per hour as `carKwh` (inside `loadKwh`), drawn as a separate Car bar. It is made at the end of
   `SetBatteryState` (so it can never delay a command), at most every 15 minutes, at once when the car starts or
   stops, VPP events or the rules change, and published by `PublishPlanIfDue` as `BatteryPlanDto.Projection`:
   `ProjectionPoints.Hourly` adds the slots into UTC hours (energy and cost summed, charge at the hour's end, the action
@@ -628,7 +637,7 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   event); the 1.1× use margin is in its energy and cost figures. Tests: `ProjectionTests`. Frontend: see
   [Frontend/README.md](Frontend/README.md) ("The 7-day projection").
 - **Deploy order:** Functions first (it links `VppEventDto`, `AxleStatusDto`, `BatteryDecisionDto` and, for the
-  projection, `BatteryProjectionPointDto`, and drops
+  projection, `BatteryProjectionPointDto` (with `carKwh`) and `DeviceSettingsDto`'s `carCharger.expectedCharging`, and drops
   unknown energy fields), then the NetDaemon app on each house (it then reports its public key), then the frontend,
   then enter each house's token on the website.
 

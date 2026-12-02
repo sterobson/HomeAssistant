@@ -333,7 +333,8 @@ editor has been seen rendered; the Auto zone on the chart has not yet been drawn
 **The 7-day projection and "Next 7 days"** (built 2026-12-02, backend not yet live). `GET battery-plan` also carries
 `projection`: one point per UTC hour from now to the end of the seventh day after today, from the same planner but
 **with or without an Auto zone** (then it is what the manual rules will do), over forecast solar, average use, prices,
-Octopus's planned car charging and VPP export events; the car is not forecast, and the page says so. [utils/projection.js](src/utils/projection.js)
+Octopus's planned car charging and VPP export events; the car is not forecast on its own, and the page says "Doesn't
+include the car" unless the owner has set **expected car charging** (below). [utils/projection.js](src/utils/projection.js)
 (tested, GMT, BST, midnight inside the horizon, the clocks changing, clipping to today + 7) reads it
 (`normaliseProjection`; a point has the shape of a one-hour Auto slot, so `slots` are drawn by the **same functions as
 the Auto plan**: `plannedBatteryLineForDay`, `plannedSegmentsForDay`, `forecastEnergyByHour`, `planReachesDay`).
@@ -346,6 +347,23 @@ day** (`canGoToNextDay`); on a future day the Energy view shows the forecast sol
 as the history's is) in hours with no real figure. Prices past the day Octopus has published are empty on the Battery
 chart, though the projection assumed the last known day's pattern. `GET vpp-events` is now always asked for 31 days back
 to 9 ahead (`vppEventsPageRange`; the API's default stops 2 days ahead), so a future day's bands show.
+**Expected car charging** (owner, 2026-12-02; built, not yet deployed or tried on a real house, checked in the browser
+against a stub API): the "Expected car charging" button beside "Show next 7 days" opens
+[ExpectedCarChargingModal.vue](src/components/ExpectedCarChargingModal.vue), a list of recurring windows (days it
+starts on, local start and end time, an optional charge rate in kW, default 7, and an optional most energy per charge
+in kWh) with add, edit and delete; Save writes the whole list to `carCharger.expectedCharging` in the device settings
+(`saveExpectedCarCharging` in `useDeviceSettings`, which merges into the loaded blob like the other saves). All the rules
+are in [utils/expectedCarCharging.js](src/utils/expectedCarCharging.js) (tested): validation, the window's length and
+energy, the one-line summary, and `normaliseCarWindows`, which drops anything unreadable and sorts by start time. The
+times are the house's wall clock and are never converted here; the NetDaemon app lays them out against Europe/London, so
+they stay right across a clock change. **Only the prediction reads them**, never the live controller. Each projection
+point then carries `carKwh` (inside `loadKwh`), and `dailyProjectionTotals` splits it out: `houseKwh` is the house
+without the car, `carKwh` its own teal **Car** bar below the axis next to House in the Energy overview (the series
+appears only when some car energy is predicted), and the tooltips say "Car … kWh (expected charging)". The overview
+note reads "Includes the car, from the charging you've set" when `model.carKwh > 0` (`outlookModel` sums it), else
+"Doesn't include the car." The prediction is remade every 15 minutes, so a change shows within about that long; nothing
+tells the app to re-plan at once. `BatterySetupModal` used to save a payload of only the sections it edits (replacing
+the whole blob, so the heating settings went with it); it now starts from the held settings, which also keeps these windows.
 The owner's steer (2026-12-02) is that predictions should show **the way history does, a day at a time, dashed**, not
 all 7 days at once; so the day views above are the main thing, with dashed outlines on the predicted bars as well as the
 predicted line and strip. [BatteryOutlook.vue](src/components/BatteryOutlook.vue) is an optional **"Next 7 days"**

@@ -12,7 +12,7 @@
 
       <div class="car-body">
         <p class="car-intro">
-          Tell the next 7 days prediction when the car normally charges, so the days it predicts include it.
+          Tell the 7-day prediction when the car normally charges, so the days it predicts include it.
           Only the prediction uses this; it doesn't change what the battery does. A charge Octopus has planned,
           or one that is running now, is used as it comes and never counted twice. The prediction is made again
           every 15 minutes, so a change shows within about that time.
@@ -311,6 +311,7 @@ async function handleSave() {
 .car-body {
   padding: 1rem 1.5rem;
   overflow-y: auto;
+  flex: 1 1 auto;
 }
 
 .car-intro {
