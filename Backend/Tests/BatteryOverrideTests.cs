@@ -129,6 +129,19 @@ public sealed class BatteryOverrideTests
     }
 
     [TestMethod]
+    public void EditingARunningOverride_ChangesTheKey_SoTheStripGetsTheNewReason()
+    {
+        BatteryOverrideEffect before = BatteryOverrides.At(BatteryOverrides.Current([Dto("h", "hold", At(11, 0), At(16, 0))], Noon), Noon);
+        BatteryOverrideEffect extended = BatteryOverrides.At(BatteryOverrides.Current([Dto("h", "hold", At(11, 0), At(17, 0))], Noon), Noon);
+        BatteryOverrideEffect retargeted = BatteryOverrides.At(BatteryOverrides.Current([Dto("c", "charge", At(11, 0), At(16, 0), 80)], Noon), Noon);
+        BatteryOverrideEffect retargetedAgain = BatteryOverrides.At(BatteryOverrides.Current([Dto("c", "charge", At(11, 0), At(16, 0), 90)], Noon), Noon);
+
+        extended.Key.ShouldNotBe(before.Key);
+        retargetedAgain.Key.ShouldNotBe(retargeted.Key);
+        BatteryOverrideEffect.None.Key.ShouldNotBe(before.Key);
+    }
+
+    [TestMethod]
     public void TheReasons_SayWhatIsHappeningAndUntilWhen()
     {
         TimeZoneInfo zone = TimeZoneInfo.Utc;
@@ -369,6 +382,70 @@ public sealed class BatteryOverrideTests
     }
 
     // ===================================================================================================================
+    // The real AutoPlanService reads the overrides from the settings: the live plan, the projection and the what-if
+    // ===================================================================================================================
+
+    private static AutoPlanService MakeService(DeviceSettingsDto held)
+    {
+        ISunlightForecast sunlight = Substitute.For<ISunlightForecast>();
+        sunlight.GetAsync(Arg.Any<System.Threading.CancellationToken>()).Returns(Task.FromResult<IReadOnlyDictionary<DateTime, double>?>(null));
+        IDeviceSettingsPersistenceService settings = Substitute.For<IDeviceSettingsPersistenceService>();
+        settings.GetSettingsAsync().Returns(_ => Task.FromResult(held));
+        FakeTimeProvider time = new();
+        time.SetSpecificDateTime(Noon);
+        return new AutoPlanService(sunlight, Substitute.For<IEnergyHistoryApiClient>(),
+            new HistoryService(new HomeAssistantConfiguration(), Substitute.For<ILogger<HistoryService>>()),
+            Substitute.For<NetDaemon.HassModel.IHaContext>(), settings, new WebSynchronisationConfiguration(), time, Substitute.For<ILogger<AutoPlanService>>());
+    }
+
+    [TestMethod]
+    public async Task TheLivePlan_TheProjection_AndTheWhatIf_AllFollowARunningHold_UntilItIsCancelled()
+    {
+        DeviceSettingsDto held = new() { Battery = new BatterySettingsDto { Overrides = [Dto("h", "hold", At(11, 0), At(16, 0))] } };
+        AutoPlanService service = MakeService(held);
+        AutoPlanRequest request = Request(Noon);
+
+        AutoPlan? plan = await service.GetPlanAsync(request, force: true);
+        plan!.First!.Action.ShouldBe(AutoAction.Hold);
+        plan.First.Reason.ShouldBe("Holding: your override until 16:00");
+
+        AutoProjection? projection = await service.GetProjectionAsync(request, force: true);
+        projection!.Slots[0].Rule.ShouldBeOfType<SlotRule.OwnerOverride>();
+        projection.Plan.First!.Action.ShouldBe(AutoAction.Hold);
+
+        // The what-if re-plans from the same slots, so it holds too (and with export closed, nothing in the override changes)
+        ScenarioOutcome whatIf = await service.GetScenarioProjectionAsync(new ProjectionScenario(1, 1, ExportAllowed: false));
+        whatIf.Projection!.Plan.First!.Action.ShouldBe(AutoAction.Hold);
+
+        // Cancelled: the very next forced re-plan has no override in it
+        held.Battery!.Overrides = [];
+        AutoPlan? after = await service.GetPlanAsync(request, force: true);
+        after!.First!.Action.ShouldNotBe(AutoAction.Hold);
+        after.First.Reason.ShouldNotContain("override");
+        AutoProjection? afterProjection = await service.GetProjectionAsync(request, force: true);
+        afterProjection!.Slots.ShouldAllBe(s => s.Rule is SlotRule.Free);
+    }
+
+    [TestMethod]
+    public async Task AnUnreadableSettingsRead_MeansNoOverrides_NotAnException()
+    {
+        ISunlightForecast sunlight = Substitute.For<ISunlightForecast>();
+        sunlight.GetAsync(Arg.Any<System.Threading.CancellationToken>()).Returns(Task.FromResult<IReadOnlyDictionary<DateTime, double>?>(null));
+        IDeviceSettingsPersistenceService settings = Substitute.For<IDeviceSettingsPersistenceService>();
+        settings.GetSettingsAsync().Returns<Task<DeviceSettingsDto?>>(_ => throw new InvalidOperationException("storage is down"));
+        FakeTimeProvider time = new();
+        time.SetSpecificDateTime(Noon);
+        AutoPlanService service = new(sunlight, Substitute.For<IEnergyHistoryApiClient>(),
+            new HistoryService(new HomeAssistantConfiguration(), Substitute.For<ILogger<HistoryService>>()),
+            Substitute.For<NetDaemon.HassModel.IHaContext>(), settings, new WebSynchronisationConfiguration(), time, Substitute.For<ILogger<AutoPlanService>>());
+
+        AutoPlan? plan = await service.GetPlanAsync(Request(Noon), force: true);
+
+        plan.ShouldNotBeNull();
+        plan.First!.Reason.ShouldNotContain("override");
+    }
+
+    // ===================================================================================================================
     // The controller, with fakes
     // ===================================================================================================================
 
@@ -575,6 +652,35 @@ public sealed class BatteryOverrideTests
 
         (await h.PassAtAsync(Noon, "app startup")).ShouldBe(BatteryState.Stopped);
         (await h.WaitForDecisionsAsync(1)).Single().Cause.ShouldBe("override");
+    }
+
+    [TestMethod]
+    public async Task EditingARunningOverride_RecordsANewDecisionWithTheNewEndTime()
+    {
+        Harness h = new(Noon);
+        h.SetOverrides(Dto("h", "hold", At(11, 0), At(16, 0)));
+        h.Sut.Start();
+
+        await h.PassAtAsync(Noon);
+        h.SetOverrides(Dto("h", "hold", At(11, 0), At(17, 0)));
+        h.Settings.SettingsUpdated += NSubstitute.Raise.Event<Func<Task>>();
+
+        List<BatteryDecisionDto> decisions = await h.WaitForDecisionsAsync(2);
+        decisions.Select(d => d.Reason).ShouldBe(["Holding now: your override until 16:00", "Holding now: your override until 17:00"]);
+        h.Sent.ShouldBe([BatteryState.Stopped]);
+    }
+
+    [TestMethod]
+    public async Task AChargeOverride_WithNoChargeReading_NeverStartsBlind_ButKeepsOneThatIsRunning()
+    {
+        Harness h = new(Noon);
+        h.SetOverrides(Dto("c", "charge", At(12, 0), At(16, 0)));
+        h.Battery.CurrentChargePercent.Returns(_ => (double?)null);
+
+        (await h.PassAtAsync(Noon)).ShouldBe(BatteryState.NormalTOU);
+
+        h.Current = BatteryState.ForceCharging;
+        (await h.PassAtAsync(Noon.AddMinutes(5))).ShouldBe(BatteryState.ForceCharging);
     }
 
     // ----- Wake-ups: the controller asks to be woken at each start and end -----

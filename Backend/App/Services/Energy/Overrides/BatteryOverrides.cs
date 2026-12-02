@@ -46,8 +46,12 @@ public sealed record BatteryOverrideEffect(BatteryOverride? Mode, BatteryOverrid
 
     public bool IsNone => Mode == null && NoExport == null;
 
-    /// <summary>A stable text for what is in force, to tell when it changes (a change is a decision to record).</summary>
-    public string Key => $"{Mode?.Id}/{NoExport?.Id}";
+    /// <summary>
+    /// A stable text for what is in force, to tell when it changes (a change is a decision to record). It holds the end and the
+    /// level as well as the id, because editing a running override keeps its id but changes what the reason says ("until 16:00").
+    /// </summary>
+    public string Key => string.Create(CultureInfo.InvariantCulture,
+        $"{Mode?.Id}|{Mode?.Kind}|{Mode?.End:O}|{Mode?.TargetPercent}/{NoExport?.Id}|{NoExport?.End:O}");
 }
 
 /// <summary>Reading the overrides from the device settings, and working out what they ask for at a moment.</summary>

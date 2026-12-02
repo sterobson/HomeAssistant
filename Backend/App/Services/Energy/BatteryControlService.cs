@@ -661,7 +661,7 @@ internal class BatteryControlService
             OverrideApplication applied = BatteryOverrideRules.Apply(overrideEffect, desiredHomeBatteryState, currentHomeBatteryState,
                 homeBatteryChargePct, isCarCharging, overrideFloorPercent, ref _overrideReachedId);
             string overrideKey = overrideEffect.Key;
-            bool overrideChanged = overrideKey != (_overrideDecisionKey ?? "/");
+            bool overrideChanged = overrideKey != (_overrideDecisionKey ?? BatteryOverrideEffect.None.Key);
             string? overrideReason = DescribeOverride(overrideEffect, applied, overrideChanged, vppPlan, overrideNow);
             desiredHomeBatteryState = applied.State;
             ScheduleOverrideWake(overrides, overrideNow);

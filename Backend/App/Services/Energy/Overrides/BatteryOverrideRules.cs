@@ -43,7 +43,8 @@ internal static class BatteryOverrideRules
                 double target = mode.TargetPercent ?? 100;
                 if (!soc.HasValue)
                 {
-                    return new OverrideApplication(BatteryState.ForceCharging, true);
+                    // No reading: as a charge zone does, never start blind, but keep a charge that is already running.
+                    return new OverrideApplication(current == BatteryState.ForceCharging ? BatteryState.ForceCharging : idle, true);
                 }
 
                 if (soc.Value >= target)

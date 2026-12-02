@@ -703,7 +703,7 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   [Overrides/BatteryOverrides.cs](Backend/App/Services/Energy/Overrides/BatteryOverrides.cs) (pure: reading, which is in force, reasons) and
   [BatteryOverrideRules.cs](Backend/App/Services/Energy/Overrides/BatteryOverrideRules.cs) (what each kind asks of the battery).
   - **What each does.** *Charge now*: force charge up to `targetPercent` (default 100); at the level it falls back to self-use (or the car stop),
-    and is not started again until 2% below it, as a zone is not. *Hold*: `Stopped`. *Discharge now*: force discharge down to `targetPercent` (default
+    and is not started again until 2% below it, as a zone is not. With no charge reading it never starts a charge (as a zone does not) but keeps one already running. *Hold*: `Stopped`. *Discharge now*: force discharge down to `targetPercent` (default
     the inverter's `minDischargePercent`, else 20); never blind (no charge reading, no discharge) and never into the car. *Don't export*: whatever
     else decided stands, minus `ForceDischarging` and `FeedInPriority` (both become self-use, or `Stopped` while the car charges): no battery
     energy to the grid and no feed-in first. Solar surplus the battery cannot take still exports; that is the inverter's own self-use.
@@ -736,6 +736,11 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
     Unreadable settings mean no overrides, never an exception out of the pass.
   - **Page.** The quick actions, banner and VPP confirm are [BatteryOverrideBar.vue](Frontend/src/components/BatteryOverrideBar.vue); the list and
     editor [BatteryOverrideModal.vue](Frontend/src/components/BatteryOverrideModal.vue); see [Frontend/README.md](Frontend/README.md) ("Battery overrides").
+  - **Known limit: a stale tab can undo an override.** `changeBatteryOverrides` fetches the settings afresh before it merges, so cancelling or adding an
+    override is safe; but every *other* save in `useDeviceSettings` (boiler path, usage boosts, car windows, device rules...) merges into the copy that tab
+    holds and does not refetch, so a tab left open since before an override was set or cancelled can bring a cancelled one back, or drop a new one, the
+    next time it saves something else. Usage boosts share this; overrides move the inverter, so a follow-up should make every `save*` refetch first (or the
+    Functions app merge `battery.overrides` itself). The page now reloads the settings on `device-settings-changed`, which narrows the window a lot.
   - **Not built / not done:** no "Discharge now" quick action (it is in the editor: exporting is a deliberate choice); not seen on a real
     inverter; an override ending at a boundary is acted on up to ~1 s late (the wake-up delay).
 - **"What if?" scenarios** (owner, 2026-12-02; built, not yet deployed; **run end to end on 2026-12-02 in LocalEnv**: a
