@@ -58,6 +58,18 @@ public class BatterySettingsDto
     public string? ElectricityRateSensorId { get; set; }
     public string? ExportRateSensorId { get; set; }
     public double? BatteryCapacityKwh { get; set; }
+
+    /// <summary>
+    /// Battery health: usable capacity the maker quotes (kWh), warranty throughput limit (kWh) and the optional lifetime-energy
+    /// and state-of-health entities. Stored and served as-is. Mirrors Backend/App/Shared/DeviceSettingsDto.cs — a field
+    /// missing here is dropped on save, so keep the two in step.
+    /// </summary>
+    public double? BatteryUsableCapacityKwh { get; set; }
+    public double? BatteryWarrantyThroughputKwh { get; set; }
+    public string? BatteryLifetimeChargeEnergySensorId { get; set; }
+    public string? BatteryLifetimeDischargeEnergySensorId { get; set; }
+    public string? BatteryStateOfHealthSensorId { get; set; }
+
     public int? MaxChargeCurrentAmps { get; set; }
     public int? BatteryFullPercent { get; set; }
     public int? MinDischargePercent { get; set; }

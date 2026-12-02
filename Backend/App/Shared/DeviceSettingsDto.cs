@@ -71,6 +71,26 @@ public class BatterySettingsDto
     public string? ElectricityRateSensorId { get; set; }
     public string? ExportRateSensorId { get; set; }
     public double? BatteryCapacityKwh { get; set; }
+
+    /// <summary>
+    /// Battery health (2026-12-02), all optional and read per house. The usable capacity the maker quotes, kWh (a battery's
+    /// usable energy is a little under its nominal): full-cycle equivalents are counted against it and the capacity
+    /// estimate is compared with it. Unset means <see cref="BatteryCapacityKwh"/> is used. Keep in step with the Functions copy.
+    /// </summary>
+    public double? BatteryUsableCapacityKwh { get; set; }
+
+    /// <summary>The warranty's limit on energy through the battery, kWh (counted as energy discharged). Unset: the page shows no warranty bar.</summary>
+    public double? BatteryWarrantyThroughputKwh { get; set; }
+
+    /// <summary>
+    /// Optional entities the inverter or BMS may expose: lifetime energy into and out of the battery (kWh), and its state of
+    /// health (%). Unset means the SolaX integration's usual IDs are tried. An entity that does not exist, is disabled in
+    /// Home Assistant or has no number reads as "not there"; the health figures then come from the stored history.
+    /// </summary>
+    public string? BatteryLifetimeChargeEnergySensorId { get; set; }
+    public string? BatteryLifetimeDischargeEnergySensorId { get; set; }
+    public string? BatteryStateOfHealthSensorId { get; set; }
+
     public int? MaxChargeCurrentAmps { get; set; }
     public int? BatteryFullPercent { get; set; }
     public int? MinDischargePercent { get; set; }
