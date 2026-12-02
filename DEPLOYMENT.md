@@ -78,6 +78,14 @@ Push notifications (built 2026-12-02, not yet deployed) need four Function app s
 `VapidPrivateKey`, `VapidSubject` and `PushSendKey` (the master secret each house's send key is derived from). The owner makes
 and sets them, on the Function app only; nothing in the repo holds a real value, and no Home Assistant host needs a file.
 
+**Done through the Deployment tool (2026-12-02).** All four were generated on the owner's PC straight into the Deployment
+tool's DPAPI secrets store (`~\.deploy-secrets\<projectId>`, keys `production:VapidPublicKey` etc.), never printed, and
+added to the production backend task's `requiredEnvVars` in `.deployment/deploy-config.json`. The tool's next deploy
+of the Functions app sees them missing on Azure and sets them from the store (its table shows only the first characters).
+`VapidSubject` is the site's `https://` address, so no email address goes to the push services. The steps below are the
+manual way, for another machine or a re-key; **never re-key `VapidPublicKey` casually** (step 3). The values are only in
+that store (encrypted to the owner's Windows account): put them in a password manager too if they must survive this PC.
+
 1. Make a key pair once, anywhere with Node (nothing is installed by this):
    ```powershell
    npx web-push generate-vapid-keys --json
