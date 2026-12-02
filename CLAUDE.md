@@ -678,8 +678,16 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   the zones repeat daily because their minutes wrap), so with no Auto zone it shows what the manual rules do, and its
   floor is the Auto zone's target (the default's minimum counts too, where some time is uncovered) or else the inverter's `MinDischargePercent`. Inputs: `SolarForecaster` on Open-Meteo's
   now 8 forecast days (an hour without a sunlight forecast falls back to last week's average), `LoadForecaster`,
-  `PriceAt` (now repeats the last known day's local pattern however far past; it used to stop after 3 days and would
-  have held the last price flat), Octopus planned dispatches, and VPP export events. **The car is not forecast on its own**: only
+  `PriceAt` (repeats the last known day's local pattern however far past; it used to stop after 3 days and would
+  have held the last price flat; the owner asked on 2026-12-02 whether the plan "takes into account the regular tariff
+  changes" on future days, and `ProjectionTariffPatternTests` shows it does, with or without tomorrow's rates published,
+  through the slots and through the plan itself, so **the gap was the page**: the app pushes rates for today and tomorrow
+  only, so the day chart and the overview showed none beyond. They now repeat the latest stored day, marked as assumed:
+  [Frontend/README.md](Frontend/README.md), "Prices on days past the ones the app stores". No backend or DTO change.
+  Not checked: if the cached slots for today carry a live-rate override (a dispatch at 7.6p) and tomorrow is not
+  published, `PriceAt` would repeat that override at its half hour on every later day, since today is then the last day
+  known (read from the code; with tomorrow published it does not, `ARateOverrideOnToday_IsNotRepeated…`)), Octopus
+  planned dispatches, and VPP export events. **The car is not forecast on its own**: only
   a charge already running (first slot) and Octopus's planned dispatches are known, **plus the owner's expected car
   charging** (2026-12-02, built, not yet deployed): the device setting `carCharger.expectedCharging`, recurring windows (days
   they start on, local `start`/`end` "HH:mm" on the Europe/London wall clock, the end the next day when not later than the

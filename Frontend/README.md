@@ -542,8 +542,21 @@ line runs from the real charge now (from now, not from the start of the hour) to
 "Predicted: Charging" with the reason; the day navigation **goes up to today + 7 while the prediction reaches the next
 day** (`canGoToNextDay`); on a future day the Energy view shows the forecast solar and use bars and the Cost view
 "Predicted net cost" bars (`forecastCostByHour`, the projection's `costPence`, which is net of what a VPP event pays,
-as the history's is) in hours with no real figure. Prices past the day Octopus has published are empty on the Battery
-chart, though the projection assumed the last known day's pattern. `GET vpp-events` is now always asked for 31 days back
+as the history's is) in hours with no real figure. **Prices on days past the ones the app stores** (it stores today and
+tomorrow only; `GET battery-pricing` answers an empty list for any other date) **repeat the latest stored day's daily
+pattern, as the planner does, and are marked as assumed** (owner, 2026-12-02: "the graphs don't show" the regular tariff
+changes on future days; the planner always priced them, the page drew nothing). [utils/assumedPricing.js](src/utils/assumedPricing.js)
+(tested): `pricingForDay` fetches the day and, for a future day with none, tomorrow's and then today's, saying which it
+repeated (`assumedFrom`); `BatteryView.loadPricing` uses it, never caches an assumed day (a cached day would hide the real
+rates once published) and follows `battery-pricing-changed` for the source day too. The day chart then draws the import and
+export lines **dashed and lighter, labelled "Import (p/kWh, assumed)"** (`BatteryChart`'s `pricingAssumed` prop), with a note
+under it ("Rates for Sun 6 Dec are not published yet. The prices shown are the daily pattern of Thu 3 Dec, repeated"), and
+price-relative zones resolve on those days from the same prices. The **"Next 7 days" overview shades the cheap-rate window
+of every day** (`priceBandsForDays`: the import price in the lower half of the day's range, only when the day has a real
+difference): solid for the days the app has rates for, fainter with a dashed top edge for the repeats, with legend entries
+"Cheap rate" and "Cheap rate, assumed (repeats the last published day)". `BatteryView` fetches today's and tomorrow's rates
+for it (`loadPricePattern`). Seen only against a stub API (rates for today and tomorrow, empty beyond) at 375x812 and
+desktop width. `GET vpp-events` is now always asked for 31 days back
 to 9 ahead (`vppEventsPageRange`; the API's default stops 2 days ahead), so a future day's bands show.
 **Battery boosts: one control for every kind** (owner, 2026-12-02: "these should be merged with the boosts"; the action kinds are built, not yet deployed or tried on a
 real inverter, checked in the browser against a stub API at 375x812 and desktop size). The usage boost described below and four **action boosts**, *charge now*

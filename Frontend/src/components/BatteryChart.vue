@@ -163,6 +163,12 @@ const props = defineProps({
     type: Array,
     required: true
   },
+  // True when pricingData is another day's daily pattern, repeated because the rates for this day are not published yet
+  // (utils/assumedPricing.js): the price lines are then dashed and lighter and say so in the legend.
+  pricingAssumed: {
+    type: Boolean,
+    default: false
+  },
   zones: {
     type: Array,
     default: () => []
@@ -2099,6 +2105,8 @@ function costPoint(x, p) {
   return { x, y: netCostPence(p) / 100, vpp: vppEarningsPence(p) / 100 }
 }
 
+const ASSUMED_PRICE_DASH = [3, 3]
+
 const chartData = computed(() => {
   const todayOnly = props.pricingData.filter(d => d.timeMinutes <= 1440)
   const importData = todayOnly.map(d => ({ x: d.timeMinutes, y: d.importPrice }))
@@ -2437,11 +2445,12 @@ const chartData = computed(() => {
     }
     datasets.push(
       {
-        label: 'Import (p/kWh)',
+        label: props.pricingAssumed ? 'Import (p/kWh, assumed)' : 'Import (p/kWh)',
         data: importData,
-        borderColor: '#e74c3c',
+        borderColor: props.pricingAssumed ? 'rgba(231, 76, 60, 0.55)' : '#e74c3c',
         backgroundColor: 'rgba(231, 76, 60, 0.05)',
         borderWidth: 2,
+        borderDash: props.pricingAssumed ? ASSUMED_PRICE_DASH : [],
         pointRadius: 0,
         pointHoverRadius: 0,
         fill: false,
@@ -2451,11 +2460,12 @@ const chartData = computed(() => {
         order: 10
       },
       {
-        label: 'Export (p/kWh)',
+        label: props.pricingAssumed ? 'Export (p/kWh, assumed)' : 'Export (p/kWh)',
         data: exportData,
-        borderColor: '#27ae60',
+        borderColor: props.pricingAssumed ? 'rgba(39, 174, 96, 0.55)' : '#27ae60',
         backgroundColor: 'rgba(39, 174, 96, 0.05)',
         borderWidth: 2,
+        borderDash: props.pricingAssumed ? ASSUMED_PRICE_DASH : [],
         pointRadius: 0,
         pointHoverRadius: 0,
         fill: false,

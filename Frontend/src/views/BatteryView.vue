@@ -57,6 +57,7 @@
     <div class="chart-wrapper">
       <BatteryChart
         :pricing-data="pricingData"
+        :pricing-assumed="pricingAssumedFrom !== ''"
         :zones="resolvedZones"
         :outside-zones="outsideZones"
         :date="selectedDate"
@@ -91,6 +92,7 @@
       />
     </div>
 
+    <p v-if="pricingAssumedNote && chartMode === 'battery'" class="plan-note assumed-pricing-note">{{ pricingAssumedNote }}</p>
     <p v-if="vppPlanNote && chartMode === 'battery'" class="plan-note">{{ vppPlanNote }}</p>
 
     <ForecastRecap :active="forecastRecap.active.value" :loading="forecastRecap.loading.value" :failed="forecastRecap.failed.value" :comparison="forecastRecap.comparison.value" />
@@ -119,7 +121,7 @@
       @retry="whatIf.retry()"
       @close="whatIf.panelOpen = false"
     />
-    <BatteryOutlook v-if="showOutlook && outlook && !isYearlyMode && !isMonthlyMode" :model="outlook" :mode="outlookMode" :days="outlookDays" :date-key="dateString" @select-day="showDay" />
+    <BatteryOutlook v-if="showOutlook && outlook && !isYearlyMode && !isMonthlyMode" :model="outlook" :mode="outlookMode" :days="outlookDays" :date-key="dateString" :price-bands="outlookPriceBands" @select-day="showDay" />
     <BatteryHealth v-if="showHealth && !isYearlyMode && !isMonthlyMode" @close="showHealth = false" />
 
     <div v-if="overlapError" class="overlap-toast">
@@ -173,6 +175,7 @@
 <script setup>
 import { ref, computed, reactive, watch, onMounted, onUnmounted } from 'vue'
 import { pricingEventIsForDay, reconnectDetector } from '../utils/liveRefresh.js'
+import { assumedPricingNote, priceBandsForDays, pricingForDay } from '../utils/assumedPricing.js'
 import ScenarioPanel from '../components/ScenarioPanel.vue'
 import ScenarioBanner from '../components/ScenarioBanner.vue'
 import { useBatteryScenario } from '../composables/useBatteryScenario.js'
@@ -405,37 +408,65 @@ function mergePricingPoints(response) {
   return points
 }
 
+// The day whose daily rate pattern the shown day repeats, when the app has no rates for it yet (it stores only today and
+// tomorrow, and the planner repeats the last day for the days after): '' for a day with its own rates. utils/assumedPricing.js
+const pricingAssumedFrom = ref('')
+const pricingAssumedNote = computed(() => assumedPricingNote(dateString.value, pricingAssumedFrom.value))
+
 async function loadPricing() {
   if (!houseId) return
 
   const date = dateString.value
 
-  // Show cached data immediately
+  // Show cached data immediately (only a day's own rates are ever cached, never a repeat of another day's)
   if (houseId) {
     const cachedResponse = getCache(houseId, 'pricing', date)
     const cachedPoints = mergePricingPoints(cachedResponse)
     if (cachedPoints) {
       pricingData.value = cachedPoints
+      pricingAssumedFrom.value = ''
     }
   }
 
   // Fetch fresh data in background
   try {
-    const response = await batteryApi.getPricing(date)
+    const found = await pricingForDay(date, dateKeyOf(new Date()), key => batteryApi.getPricing(key))
+    if (date !== dateString.value) return // another day was picked while this loaded
 
-    const points = mergePricingPoints(response)
-    if (points) {
-      pricingData.value = points
-      if (houseId) {
+    if (found) {
+      const response = { points: found.points }
+      pricingData.value = mergePricingPoints(response)
+      pricingAssumedFrom.value = found.assumedFrom || ''
+      if (houseId && !found.assumedFrom) {
         setCache(houseId, 'pricing', date, response)
         pruneDateCache('pricing')
       }
     } else {
       pricingData.value = []
+      pricingAssumedFrom.value = ''
       requestBackfillIfNeeded()
     }
   } catch {
     // Keep showing cached data if available
+  }
+}
+
+// The days the app stores rates for (today and tomorrow), for the cheap-rate bands of the "Next 7 days" overview, which
+// repeats the latest of them on the days after, as the planner does.
+const pricePattern = ref({})
+
+async function loadPricePattern() {
+  if (!houseId) return
+  const today = dateKeyOf(new Date())
+  const tomorrow = getNextDateString(today)
+  try {
+    const [first, second] = await Promise.all([batteryApi.getPricing(today), batteryApi.getPricing(tomorrow)])
+    const next = {}
+    if (first?.points?.length > 0) next[today] = first.points
+    if (second?.points?.length > 0) next[tomorrow] = second.points
+    pricePattern.value = next
+  } catch {
+    // Keep the bands from before
   }
 }
 
@@ -1014,6 +1045,10 @@ const outlook = computed(() =>
   outlookModel(shownProjection.value, vppEvents.value, Number.isFinite(liveBatteryPercent.value) ? liveBatteryPercent.value : null, now.value,
     undefined, liveBoosts.value)
 )
+// The cheap-rate window of every day of the overview: the published days' own, the later days a repeat of the latest of them
+const outlookPriceBands = computed(() =>
+  outlook.value ? priceBandsForDays(outlook.value.days, pricePattern.value, { startMs: outlook.value.startMs, endMs: outlook.value.endMs }) : []
+)
 
 // The days after the one shown can be opened while the prediction reaches them, up to today + 7. Days before today
 // always can (the next of them is today).
@@ -1026,6 +1061,7 @@ const canGoToNextDay = computed(() => {
 })
 
 loadBatteryPlan()
+loadPricePattern()
 
 watch(dateString, () => {
   backfillRequestedForDate.value = null
@@ -1112,7 +1148,9 @@ async function initializeSignalR() {
 
     // The app pushed a day's prices (a rate override began or ended): redraw them if it is the day shown
     signalR.on('battery-pricing-changed', (data) => {
-      if (pricingEventIsForDay(data, dateString.value)) loadPricing()
+      // (a day showing a repeat of another day's rates follows that day's too)
+      if (pricingEventIsForDay(data, dateString.value) || pricingEventIsForDay(data, pricingAssumedFrom.value)) loadPricing()
+      loadPricePattern()
     })
 
     // The app's answer to a "What if?" request (matched to it by requestId in useBatteryScenario)
@@ -1169,6 +1207,7 @@ async function handleVisibilityChange() {
 function reloadEverything() {
   now.value = new Date()
   loadPricing()
+  loadPricePattern()
   loadBatteryHistory()
   loadEnergyHistory()
   loadVppEvents()
