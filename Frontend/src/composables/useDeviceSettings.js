@@ -4,6 +4,7 @@ import { getHouseId } from '../utils/cookies.js'
 import { getCache, setCache } from '../utils/apiCache.js'
 import { firstSaveMap } from '../utils/deviceRules.js'
 import { occupancyFirstSaveMap } from '../utils/zoneOccupancy.js'
+import { carWindowsForSave, normaliseCarWindows } from '../utils/expectedCarCharging.js'
 
 // Who runs the boiler: by hand with the boiler thermostat, or the app through the boiler relay (which replaced the
 // fingerbot on 2026-10-31, keeping its value). Values match the BoilerControlPath enum in the API.
@@ -203,6 +204,25 @@ async function saveAreaPlacement(placement) {
   })
 }
 
+// When the car is normally charged, for the battery page's 7-day prediction: a clean, time-ordered list of windows
+// (utils/expectedCarCharging.js), empty until someone sets some.
+const expectedCarCharging = computed(() => normaliseCarWindows(settings.value?.carCharger?.expectedCharging))
+
+// Saves the whole list of windows (the editor changes it as one), keeping everything else in the device settings blob.
+async function saveExpectedCarCharging(windows) {
+  await loadSettings()
+
+  requireServerSettings('expected car charging')
+
+  await saveSettings({
+    ...settings.value,
+    carCharger: {
+      ...(settings.value.carCharger || {}),
+      expectedCharging: carWindowsForSave(windows)
+    }
+  })
+}
+
 const isPowerMonitorConfigured = computed(() => {
   const rp = settings.value?.realtimePower
   if (!rp) return false
@@ -234,6 +254,8 @@ export function useDeviceSettings() {
     saveZoneOccupancy,
     areaPlacement,
     saveAreaPlacement,
+    expectedCarCharging,
+    saveExpectedCarCharging,
     BOILER_CONTROL_PATHS
   }
 }

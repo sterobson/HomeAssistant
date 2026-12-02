@@ -74,6 +74,7 @@
       <button class="outlook-toggle" :aria-expanded="showOutlook" @click="showOutlook = !showOutlook">
         {{ showOutlook ? 'Hide next 7 days' : 'Show next 7 days' }}
       </button>
+      <button class="outlook-toggle" @click="showCarModal = true">Expected car charging</button>
     </div>
     <BatteryOutlook v-if="showOutlook && outlook && !isYearlyMode && !isMonthlyMode" :model="outlook" :mode="outlookMode" :days="outlookDays" :date-key="dateString" />
 
@@ -111,6 +112,8 @@
       @cancel="closeModal"
     />
 
+    <ExpectedCarChargingModal v-if="showCarModal" @save="showCarModal = false" @cancel="showCarModal = false" />
+
     <BatterySetupModal
       v-if="showSetupModal"
       @save="closeSetupModal"
@@ -126,6 +129,7 @@ import ZoneEditorModal from '../components/ZoneEditorModal.vue'
 import ZonesListModal from '../components/ZonesListModal.vue'
 import BatterySetupModal from '../components/BatterySetupModal.vue'
 import BatteryOutlook from '../components/BatteryOutlook.vue'
+import ExpectedCarChargingModal from '../components/ExpectedCarChargingModal.vue'
 import Toast from '../components/Toast.vue'
 import { batteryApi } from '../services/batteryApi.js'
 import { batteryPlanApi } from '../services/batteryPlanApi.js'
@@ -1045,6 +1049,7 @@ function handleEditZoneFromList(ruleId) {
 
 // Setup modal state
 const showSetupModal = ref(false)
+const showCarModal = ref(false)
 
 // Modal state
 const showModal = ref(false)
@@ -1245,6 +1250,8 @@ function handleDelete(ruleId) {
   flex-shrink: 0;
   display: flex;
   justify-content: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
   padding: 0 1rem 0.5rem;
 }
 
