@@ -238,6 +238,29 @@ public sealed class ProjectionTests
             [new AutoSlot(Noon, 0.5, 1, 1, 0, 0, false, false, new SlotRule.Free())], null!, 5, null, TimeZoneInfo.Utc));
     }
 
+    [TestMethod]
+    public void AVppEvent_IsChargedForOnlyWhatItCanExportAndTheHouseUses()
+    {
+        // 8 hours at a flat 25p, no sun, the house using 0.3 kWh a half hour, and a one-hour event at hours 6 to 7.
+        // The battery starts at its floor (20% of 20.4 kWh); the export limit is 3.68 kW.
+        DateTimeOffset start = new(2026, 12, 2, 0, 0, 0, TimeSpan.Zero);
+        List<AutoSlot> slots = Enumerable.Range(0, 16)
+            .Select(i => new AutoSlot(start.AddMinutes(30 * i), 0.5, 25, 12, 0, 0.3, i is 12 or 13, false, new SlotRule.Free()))
+            .ToList();
+        AutoBattery battery = new(20.4, 20.4 * 0.2, 5, 8, 3.68);
+
+        AutoPlan plan = AutoPlanner.Plan(slots, battery, 20.4 * 0.2, AutoAction.SelfUse, TimeZoneInfo.Utc);
+
+        // What the event takes from the battery: the export limit for the hour plus the house, through the 95% discharge
+        // efficiency, with the planner's 1.1 margin on use.
+        double needKwh = ((3.68 * 1.0) + (0.3 * 1.1 * 2)) / 0.95;
+        double atEventStart = plan.Slots[12].SocStartKwh - (20.4 * 0.2);
+        Console.WriteLine($"Charge held above the floor at the event's start: {atEventStart:F2} kWh; the event takes {needKwh:F2} kWh");
+        atEventStart.ShouldBeGreaterThan(needKwh - 0.5);
+        atEventStart.ShouldBeLessThan(needKwh + 0.5);
+        plan.Slots[12].Action.ShouldBe(AutoAction.Export);
+    }
+
     // ----- Hours -----
 
     private static AutoSlot SlotOf(DateTimeOffset start, double hours, bool vpp = false) =>
