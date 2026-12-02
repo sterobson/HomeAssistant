@@ -45,9 +45,6 @@ public static class BatteryHealthCalculator
     /// <summary>An hour that moved less than this in either direction breaks a swing (the battery was idle).</summary>
     public const double MinimumHourKwh = 0.15;
 
-    /// <summary>With exact readings, an hour that also went the other way by more than this share of its main direction breaks a swing.</summary>
-    public const double MaximumOppositeShare = 0.05;
-
     /// <summary>The state of charge may creep against the direction of an hour's energy by this much (it is read in whole percent).</summary>
     public const double SocNoisePercent = 0.6;
 
@@ -177,12 +174,9 @@ public static class BatteryHealthCalculator
             bool usable = s0 != null && s1 != null && hourDirection != 0;
             if (usable)
             {
-                double opposite = hourDirection > 0 ? hour.DischargedKwh : hour.ChargedKwh;
-                if (hour.Exact && opposite > MaximumOppositeShare * Math.Abs(hour.NetKwh))
-                {
-                    usable = false;
-                }
-
+                // Judged on the hour's net, whichever way the hour's energy was read: an hour whose charge and discharge were
+                // told apart exactly (the recorder) must be picked or refused as the same hour is when only its net is known (the
+                // stored history), or the trend would compare two different selections
                 double change = s1!.Value - s0!.Value;
                 if (hourDirection > 0 ? change < -SocNoisePercent : change > SocNoisePercent)
                 {

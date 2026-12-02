@@ -1,6 +1,7 @@
 using HomeAssistant.Shared.Energy;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 
 namespace HomeAssistant.Services.Energy.Health;
 
@@ -13,7 +14,12 @@ public class StoredHistoryDay
     /// <summary>State-of-charge readings, including the neighbouring days' boundary points the API sends with a day.</summary>
     public List<SocReading> Soc { get; } = [];
 
-    public bool HasEnergy => Array.Exists(NetKwhByHour, v => v != null);
+    /// <summary>
+    /// Whether the battery moved any energy that day. The Functions app stores 24 hours of zeros for days when the battery
+    /// energy was not being recorded at all (the owner's, before 2026-02-28, while the battery's percentage swung 20 to 100%
+    /// every day): those are not days of data, and must neither become rows nor stop a backfill walking back.
+    /// </summary>
+    public bool HasEnergy => NetKwhByHour.Sum(v => Math.Abs(v ?? 0)) >= BatteryHealthBackfill.MinimumDayActivityKwh;
 }
 
 /// <summary>
@@ -25,6 +31,9 @@ public static class BatteryHealthBackfill
 {
     /// <summary>The source written on a row made here.</summary>
     public const string Source = "history";
+
+    /// <summary>A stored day that moved less than this in total (kWh, hourly nets added up without their signs) counts as empty.</summary>
+    public const double MinimumDayActivityKwh = 0.05;
 
     /// <summary>
     /// The day's figures, using its neighbours (a swing can cross midnight, and the state of charge at midnight is

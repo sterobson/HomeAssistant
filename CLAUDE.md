@@ -781,14 +781,19 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
     registry as "disabled by integration" with no state. Enabling them is a write to HA (not done). The app reads them when
     they have a number (IDs overridable in battery settings; they fall back to the SolaX names) and stores the day's reading;
     throughput then **seeds from the lifetime counter** and the page shows the inverter's own state of health beside the
-    estimate. Until someone enables them, throughput is the sum of stored days **since the first day with data (2026-02-15
-    for the owner, which is about when the battery's energy starts, since the first fortnight moved 4 kWh)**, and the page
-    says it is a floor.
+    estimate. Until someone enables them, throughput is the sum of stored days **since the first day with battery energy
+    (2026-02-28 for the owner)**, and the page says it is a floor. **That date is not when the battery started.** The stored
+    `batteryKwh` is exactly 0 for every hour before 2026-02-28 (and the stored hours go back, as zeros, to December 2025)
+    although the state of charge swung 20 to 100% every day from at least 2026-02-14: the battery energy sensor was not being
+    recorded. `StoredHistoryDay.HasEnergy` (a day must move ≥ 0.05 kWh) keeps those days from becoming rows or from stopping
+    the walk-back, which would otherwise have run through December and dated "since" there. The battery is older than the
+    figures: the lifetime counter is the only way to see its true throughput.
   - **Efficiency** is measured over a window, never a day: (energy out + the change in stored energy) ÷ energy in, where the
     change in state of charge is valued at what a kWh of charge delivers (the discharge-side median, else the usable
     capacity). Windows: the last 30 days, all time, and each calendar month with ≥ 10 days; a window needs ≥ 7 days and
-    ≥ 50 kWh charged (the owner's first fortnight read 276% on 4 kWh). **First numbers for the owner: 91.6% over 290 days,
-    91.2% over the last 30, 90–91% in most months.** The planner's `AutoPlanner` assumes 0.95 each way, 90.25% round trip, so it is
+    ≥ 50 kWh charged (the zero-energy days before 2026-02-28 read 276% when they were counted). **First numbers for the owner:
+    91.7% over 277 days, 91.2% over the last 30, 90–91% in most months (May 94.6%, a month with a 30-point fall in charge that
+    the correction values at the discharge side's 17.7 kWh per 100%).** The planner's `AutoPlanner` assumes 0.95 each way, 90.25% round trip, so it is
     in the right place; that is at the battery, not the meter (the inverter's own conversion comes on top). The planner is unchanged.
   - **The capacity estimate, and why it is two numbers.** A sample is a run of whole hours in which the battery only charged
     or only discharged, the state of charge moved the same way, trimmed to **12%–93%** (the BMS tapers above that: the last
@@ -796,7 +801,7 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
     absolute deviation ≤ 30% of their median). A run touching the first or last hour handed in is dropped, since the data may
     have cut it short. The state of charge is interpolated at hour boundaries between its change events (a gap over 3 h is
     unknown). **Charging and discharging disagree on the same battery: about 20.9 and 17.7 kWh per 100% on the owner's
-    (297 and 282 swings, 2026-02-15 to 2026-12-01), and the page never mixes them as samples.** Not a measurement
+    (297 and 282 swings, 2026-02-28 to 2026-12-01), and the page never mixes them as samples.** Not a measurement
     error: battery power matches V × I at the battery, the implied house load is plausible, and daily totals match the
     inverter's counters. The BMS percentage is not the same function of stored energy in both directions, and it is
     non-conservative on discharge: on 2026-11-29 16:45–18:02 it fell 81→47% on 3.4 kWh (about 10 kWh/100%), at 17:00–17:12
@@ -808,16 +813,31 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
     (twice the combined standard error of the two medians); monthly stored estimate 18.7–20.0 with no direction. "Known" needs
     ≥ 120 days between the first and last samples and ≥ 15 samples in each stretch. If the inverter's state of health is ever
     enabled, compare it with this.
+  - **Both sources pick the same swings** (checked 2026-12-02): selection is made on each hour's **net** energy whichever way
+    the hour was read, so the recorder's rows (exact charge and discharge) and the history's (net only) choose identically, and
+    one trend is one series. Run over the last 8 complete recorder days both ways (`RecorderPathAgainstStoredHistory`): 13
+    swings picked from each, the same charge ranges, kWh per 100% within about 0.6 of each other, and the netting hiding 13.3%
+    of charge and 14.3% of discharge. The recorder path has otherwise never run in the app itself.
   - **Backfill**: on the first start-up the service walks back from the oldest stored day until 14 days in a row hold nothing.
     The replay (`BatteryHealthReplay`, opt-in, input from `node tools/ha/battery-health-export.cjs`) ran the same code over
-    the owner's stored history: **291 days, 2026-02-15 to 2026-12-02, 579 usable capacity samples (297 charging, 282
-    discharging)**, 240.3 full cycles, 4,732 kWh discharged (history-source, so a floor: roughly 5,400 if the 14% bias is
-    undone) = 7.4% of the 63.6 MWh warranty if throughput is counted as energy discharged (the warranty text is not in the
-    repo: confirm whether it counts discharge only).
+    the owner's stored history: **278 days, 2026-02-28 to 2026-12-02, 579 usable capacity samples (297 charging, 282
+    discharging)**, 240.4 full cycles, 4,732 kWh discharged (history-source, so a floor; the 14% bias was measured on 8 winter
+    days, so scaling the whole year by it, about 5,400 kWh, is only a guess) = 7.4% of the 63.6 MWh warranty if throughput is
+    counted as energy discharged (the warranty text is not in the repo: confirm whether it counts discharge only).
+  - **The summary follows the settings, not the rows.** Cycles are the throughput divided by the usable capacity *in the house's
+    settings now* (a row keeps the figure it was written with, so a backfill made before the maker's usable figure was entered is
+    not stuck with the nominal one). **What the owner will see before entering anything:** "About 94% of the capacity in battery
+    setup (20.4 kWh)" (19.25 ÷ 20.4 = 94%), 232 cycles, and **no warranty bar**. After entering usable capacity 19.69 and the warranty
+    limit 63,600 kWh: "About 98% of the usable capacity you entered (19.7 kWh)", 240 cycles and a 7.4% bar.
+  - **The equal-loss assumption is not exact.** The stored estimate (geometric mean) assumes charging and discharging lose the
+    same share, but the measured per-percent ratio (17.7 ÷ 20.9 = 0.85) is below the measured energy round trip (0.92), so the
+    two are not the same loss. Treat the level as indicative and the trend as the finding.
   - **Settings added to the battery device settings** (both copies of `BatterySettingsDto`, so deploy Functions first):
     `batteryUsableCapacityKwh` (the maker's usable figure, e.g. 19.69), `batteryWarrantyThroughputKwh` (e.g. 63600; the page
     shows no bar until it is set), and optional `batteryLifetimeChargeEnergySensorId`, `batteryLifetimeDischargeEnergySensorId`,
-    `batteryStateOfHealthSensorId`. None is set on the owner's house yet.
+    `batteryStateOfHealthSensorId`. None is set on the owner's house yet. **To do for the owner:** enter those two numbers in
+    battery setup, and (their decision, a write to HA) enable `battery_output_energy_total`, `battery_input_energy_total` and
+    `battery_state_of_health` in Settings → Devices → SolaX Inverter → entities → show disabled, then read them back.
   - **How this settles the parked wear cost.** `AutoPlanner.WearPencePerKwh` stays 0 (owner, 2026-12-02: "until further
     investigation"). The 5p estimate above came from a *replacement cost spread over rated throughput*. Real fade gives a
     better number: wear per kWh = (the battery's replacement cost × the share of life one kWh uses) where the share comes from

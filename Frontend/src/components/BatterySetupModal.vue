@@ -125,13 +125,15 @@
 
             <details class="form-group health-sensors">
               <summary>Battery health sensors (optional)</summary>
-              <small class="hint">Entity IDs for the inverter’s lifetime energy counters and state of health, if it has them. Left empty, the SolaX integration’s usual names are tried. Home Assistant disables these entities by default, so a house that has not enabled them uses its stored history instead.</small>
-              <label>Lifetime energy into the battery</label>
-              <input type="text" v-model.trim="form.batteryLifetimeChargeEnergySensorId" class="text-input" placeholder="sensor.…battery_input_energy_total" />
-              <label>Lifetime energy out of the battery</label>
-              <input type="text" v-model.trim="form.batteryLifetimeDischargeEnergySensorId" class="text-input" placeholder="sensor.…battery_output_energy_total" />
-              <label>State of health</label>
-              <input type="text" v-model.trim="form.batteryStateOfHealthSensorId" class="text-input" placeholder="sensor.…battery_state_of_health" />
+              <div class="health-sensors-body">
+                <small class="hint">Entity IDs for the inverter’s lifetime energy counters and state of health, if it has them. Left empty, the SolaX integration’s usual names are tried. Home Assistant disables these entities by default, so a house that has not enabled them uses its stored history instead.</small>
+                <label>Lifetime energy into the battery</label>
+                <input type="text" v-model.trim="form.batteryLifetimeChargeEnergySensorId" class="text-input" placeholder="sensor.…battery_input_energy_total" />
+                <label>Lifetime energy out of the battery</label>
+                <input type="text" v-model.trim="form.batteryLifetimeDischargeEnergySensorId" class="text-input" placeholder="sensor.…battery_output_energy_total" />
+                <label>State of health</label>
+                <input type="text" v-model.trim="form.batteryStateOfHealthSensorId" class="text-input" placeholder="sensor.…battery_state_of_health" />
+              </div>
             </details>
 
             <div class="form-group">
@@ -748,9 +750,28 @@ async function handleSave() {
   min-height: 44px;
   display: flex;
   align-items: center;
+  gap: 0.4rem;
   font-size: 0.8rem;
   font-weight: 500;
   color: var(--text-secondary);
+}
+
+/* A flex summary loses the browser's own marker, so draw one */
+.health-sensors summary::before {
+  content: '▸';
+  display: inline-block;
+  transition: transform 0.15s;
+}
+
+.health-sensors[open] summary::before {
+  transform: rotate(90deg);
+}
+
+.health-sensors-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding-bottom: 0.5rem;
 }
 
 .text-input {

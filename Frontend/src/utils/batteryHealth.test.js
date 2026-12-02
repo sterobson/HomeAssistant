@@ -8,17 +8,17 @@ const spread = (median, low, high) => ({ median, low, high })
 
 function summary(overrides = {}) {
   return {
-    firstDay: '2026-02-15',
+    firstDay: '2026-02-28',
     lastDay: '2026-12-02',
-    dayCount: 291,
+    dayCount: 278,
     recorderDays: 8,
-    historyDays: 283,
+    historyDays: 270,
     usableCapacityKwh: 19.69,
     usableCapacityEntered: true,
     cyclesTotal: 240.3,
     throughputKwh: 4732.5,
     throughputSource: 'stored-history',
-    throughputSince: '2026-02-15',
+    throughputSince: '2026-02-28',
     warrantyThroughputKwh: 63600,
     warrantyPercent: 7.4,
     capacity: {
@@ -86,7 +86,7 @@ describe('warrantyBar', () => {
     const bar = warrantyBar(summary())
     expect(bar.label).toBe('4.7 MWh of 63.6 MWh')
     expect(bar.percent).toBe(7.4)
-    expect(bar.note).toContain('Counted from 15 Feb 2026')
+    expect(bar.note).toContain('Counted from 28 Feb 2026')
     expect(bar.note).toContain('a floor')
   })
 
@@ -132,7 +132,7 @@ describe('numbers', () => {
   })
 
   it('says where the days come from', () => {
-    expect(dataNote(summary())).toBe('291 days, 15 Feb 2026 to 2 Dec 2026: 8 from Home Assistant’s own readings and 283 from stored hourly history.')
+    expect(dataNote(summary())).toBe('278 days, 28 Feb 2026 to 2 Dec 2026: 8 from Home Assistant’s own readings and 270 from stored hourly history.')
   })
 })
 

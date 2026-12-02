@@ -268,14 +268,51 @@ public sealed class BatteryHealthTests
     }
 
     [TestMethod]
-    public void WithExactReadings_AnHourThatAlsoWentTheOtherWay_BreaksTheSwing()
+    public void TheSameSwing_IsPickedWhetherItsHoursAreReadExactlyOrOnlyByTheirNet()
     {
-        // Each hour netted +2 but 0.5 kWh of it came back out: more than 5% of the net, so the hours are refused
-        List<HourlyBatteryEnergy> hours = [.. Enumerable.Range(0, 5).Select(i => new HourlyBatteryEnergy(Midnight.AddHours(i), 2.5, 0.5, Exact: true))];
-        hours.Add(new HourlyBatteryEnergy(Midnight.AddHours(5), 0, 0, Exact: true));
-        List<SocReading> soc = Soc(Midnight, 20, 30, 40, 50, 60, 70, 70);
+        // Every hour netted +2 kWh, but read exactly 0.5 kWh of it went back out. The recorder's rows (exact) and the stored
+        // history's (net only) must select the same swings, or the trend would compare two selections
+        List<HourlyBatteryEnergy> exact =
+        [
+            new(Midnight, 0, 0, Exact: true),
+            .. Enumerable.Range(1, 5).Select(i => new HourlyBatteryEnergy(Midnight.AddHours(i), 2.5, 0.5, Exact: true)),
+            new(Midnight.AddHours(6), 0, 0, Exact: true),
+        ];
+        List<HourlyBatteryEnergy> netted = [.. exact.Select(h => HourlyBatteryEnergy.FromNet(h.HourStartUtc, h.NetKwh))];
+        List<SocReading> soc = Soc(Midnight, 20, 20, 30, 40, 50, 60, 70, 70);
 
-        BatteryHealthCalculator.FindSamples(hours, soc).ShouldBeEmpty();
+        List<CapacitySampleDto> fromExact = BatteryHealthCalculator.FindSamples(exact, soc);
+        List<CapacitySampleDto> fromNet = BatteryHealthCalculator.FindSamples(netted, soc);
+
+        fromExact.Count.ShouldBe(1);
+        fromNet.Count.ShouldBe(1);
+        fromExact[0].Kwh.ShouldBe(fromNet[0].Kwh);
+        fromExact[0].KwhPer100.ShouldBe(fromNet[0].KwhPer100);
+    }
+
+    [TestMethod]
+    public void ADayOfZeroBatteryEnergy_IsNotADay_EvenWhileTheChargeLevelSwings()
+    {
+        // The owner's stored history before 2026-02-28: 24 hours of exactly 0 kWh while the percentage went 20 to 100 every day
+        StoredHistoryDay zeros = new();
+        for (int hour = 0; hour < 24; hour++)
+        {
+            zeros.NetKwhByHour[hour] = 0;
+        }
+
+        zeros.Soc.AddRange(Soc(new DateTime(2026, 2, 20, 0, 0, 0, DateTimeKind.Utc), 20, 40, 60, 80, 100, 100));
+        Dictionary<DateOnly, StoredHistoryDay> stored = new() { [new DateOnly(2026, 2, 20)] = zeros };
+
+        zeros.HasEnergy.ShouldBeFalse();
+        BatteryHealthBackfill.ComputeDay(new DateOnly(2026, 2, 20), stored, London, 20, DateTime.UtcNow).ShouldBeNull();
+
+        // A day that moved energy is one
+        StoredHistoryDay active = new();
+        active.NetKwhByHour[3] = 2.4;
+        active.Soc.AddRange(Soc(new DateTime(2026, 2, 28, 0, 0, 0, DateTimeKind.Utc), 20, 20, 20, 20, 30));
+        stored[new DateOnly(2026, 2, 28)] = active;
+        active.HasEnergy.ShouldBeTrue();
+        BatteryHealthBackfill.ComputeDay(new DateOnly(2026, 2, 28), stored, London, 20, DateTime.UtcNow)!.ChargedKwh.ShouldBe(2.4);
     }
 
     [TestMethod]
@@ -413,7 +450,22 @@ public sealed class BatteryHealthTests
         summary.ThroughputSince.ShouldBe("2026-11-01");
         summary.ThroughputKwh.ShouldBe(90);
         summary.WarrantyPercent!.Value.ShouldBe(0.1, 1e-9);
-        summary.CyclesTotal.ShouldBe(4.5, 1e-9);
+        summary.CyclesTotal.ShouldBe(4.6, 1e-9);
+    }
+
+    [TestMethod]
+    public void Cycles_FollowTheCapacityInTheSettingsNow_NotTheOneTheRowsWereWrittenWith()
+    {
+        // The first backfill ran with the nominal 20.4 (each row says so); the owner then entered 19.69
+        List<BatteryHealthDayDto> days = Days(10, 10, 9, 50, 50);
+        days.ForEach(d => { d.CapacityKwh = 20.4; d.FullCycles = d.DischargedKwh / 20.4; });
+
+        BatteryHealthSummaryDto before = BatteryHealthSummarizer.Summarize(days, 20.4, null, null)!;
+        BatteryHealthSummaryDto after = BatteryHealthSummarizer.Summarize(days, 20.4, 19.69, null)!;
+
+        before.CyclesTotal.ShouldBe(Math.Round(90 / 20.4, 1), 1e-9);
+        after.CyclesTotal.ShouldBe(Math.Round(90 / 19.69, 1), 1e-9);
+        after.CyclesTotal.ShouldBeGreaterThan(before.CyclesTotal);
     }
 
     [TestMethod]

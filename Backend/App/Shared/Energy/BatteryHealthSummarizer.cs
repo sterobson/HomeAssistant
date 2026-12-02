@@ -81,15 +81,18 @@ public static class BatteryHealthSummarizer
             summary.ThroughputKwh = Round(withCounter.LifetimeDischargedKwh!.Value, 1);
             summary.ThroughputSource = "inverter-counter";
             summary.ThroughputSince = null;
-            summary.CyclesTotal = usable is > 0 ? Round(summary.ThroughputKwh / usable.Value, 1) : Round(ordered.Sum(d => d.FullCycles), 1);
         }
         else
         {
             summary.ThroughputKwh = summary.DischargedTotalKwh;
             summary.ThroughputSource = "stored-history";
             summary.ThroughputSince = ordered[0].Date;
-            summary.CyclesTotal = Round(ordered.Sum(d => d.FullCycles), 1);
         }
+
+        // Cycles follow the capacity in the house's settings *now* (the page names it beside the figure), not the one each row was
+        // written with: the first backfill may run before anyone enters the maker's usable figure. A row's own FullCycles is what
+        // it was at the time; only with no capacity at all are those added up.
+        summary.CyclesTotal = usable is > 0 ? Round(summary.ThroughputKwh / usable.Value, 1) : Round(ordered.Sum(d => d.FullCycles), 1);
 
         if (summary.WarrantyThroughputKwh is > 0)
         {

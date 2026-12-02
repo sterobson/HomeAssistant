@@ -2,6 +2,10 @@
 // day, to one JSON file, for experiments and for the battery-health replay test (Backend/Tests/BatteryHealthReplay.cs).
 //
 //   node tools/ha/battery-health-export.cjs --out <file.json> [--house 1234567] [--from 2026-02-15] [--to <today>]
+//                                           [--recorder-out <file.json>]
+//
+// --recorder-out also reads Home Assistant's recorder (the last 9.5 days of the house's battery power and charge sensors, named in
+// its device settings) into a second file, for the replay test that checks the recorder path against the stored history.
 //
 // Output: { house: "<redacted>", from, to, days: { "2026-11-02": { soc: [[isoUtc, percent], ...], energy: [kWh x 24] } } }.
 // `energy[h]` is the net battery kWh of local hour h (positive = charging), as stored by EnergyHistoryPushService; null
@@ -10,7 +14,7 @@
 // points removed, at least one a clock hour), so their `soc` is a subset of the real changes.
 const fs = require('fs');
 const path = require('path');
-const { parseArgs, run } = require('./lib/ha.cjs');
+const { rest, parseArgs, run } = require('./lib/ha.cjs');
 
 const API = 'https://homeassistant-prod-functions.azurewebsites.net/api';
 
@@ -68,6 +72,25 @@ run(async () => {
   const sorted = Object.fromEntries(Object.entries(days).sort(([a], [b]) => a.localeCompare(b)));
   fs.writeFileSync(path.resolve(args.out), JSON.stringify({ house: 'redacted', from, to, days: sorted }));
   const withSoc = Object.values(sorted).filter((d) => d.soc.length > 0).length;
-  const withEnergy = Object.values(sorted).filter((d) => d.energy.some((v) => v !== null)).length;
-  console.log(`Saved ${dates.length} days to ${args.out}: ${withSoc} with SOC points, ${withEnergy} with battery energy.`);
+  const withEnergy = Object.values(sorted).filter((d) => d.energy.some((v) => v !== null && v !== 0)).length;
+  console.log(`Saved ${dates.length} days to ${args.out}: ${withSoc} with SOC points, ${withEnergy} with battery energy that is not zero.`);
+
+  // Optionally the recorder's own readings for the last days, to check the exact path against the stored hourly history
+  if (args['recorder-out']) {
+    const settings = await getJson(`${API}/device-settings?houseId=${house}`);
+    const powerId = (settings.realtimePower && settings.realtimePower.batteryPowerSensorId) || (settings.battery && settings.battery.totalBatteryPowerChargeSensorId);
+    const socId = settings.battery && settings.battery.batteryChargePercentSensorId;
+    if (!powerId || !socId) throw new Error('The house has no battery power or charge sensor in its device settings');
+    const end = new Date();
+    const start = new Date(end.getTime() - 9.5 * 86400e3);
+    const fetchSeries = async (entity) => {
+      const rows = await rest('GET', `/history/period/${start.toISOString()}?filter_entity_id=${entity}&end_time=${encodeURIComponent(end.toISOString())}&minimal_response&no_attributes`);
+      return (rows[0] || [])
+        .map((r) => [new Date(r.last_changed || r.last_updated).toISOString(), Number(r.state)])
+        .filter((r) => Number.isFinite(r[1]));
+    };
+    const recorder = { from: start.toISOString(), to: end.toISOString(), power: await fetchSeries(powerId), soc: await fetchSeries(socId) };
+    fs.writeFileSync(path.resolve(args['recorder-out']), JSON.stringify(recorder));
+    console.log(`Saved the recorder's ${recorder.power.length} power and ${recorder.soc.length} charge readings to ${args['recorder-out']}.`);
+  }
 });

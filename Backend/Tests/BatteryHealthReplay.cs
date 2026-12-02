@@ -1,3 +1,4 @@
+using HomeAssistant.Services;
 using HomeAssistant.Services.Energy.Health;
 using HomeAssistant.Shared.Energy;
 using Shouldly;
@@ -76,6 +77,76 @@ public sealed class BatteryHealthReplay
             JsonSerializerOptions options = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = false };
             File.WriteAllText(output, JsonSerializer.Serialize(response, options));
         }
+    }
+
+    /// <summary>
+    /// Opt-in (BATTERY_HEALTH_REPLAY_INPUT and BATTERY_HEALTH_RECORDER_INPUT, the second written by
+    /// <c>battery-health-export.cjs --recorder-out</c>): works each of the last complete days out twice, from the recorder's own readings
+    /// exactly as the app does for recent days, and from the stored hourly history as it does for older ones, and prints them side
+    /// by side. The two should agree on the swings picked (the rows from the recorder have the exact energy, so their totals run
+    /// higher by what the hourly netting hides).
+    /// </summary>
+    [TestMethod]
+    public void RecorderPathAgainstStoredHistory()
+    {
+        string? input = Environment.GetEnvironmentVariable("BATTERY_HEALTH_REPLAY_INPUT");
+        string? recorderInput = Environment.GetEnvironmentVariable("BATTERY_HEALTH_RECORDER_INPUT");
+        if (string.IsNullOrEmpty(input) || string.IsNullOrEmpty(recorderInput) || !File.Exists(input) || !File.Exists(recorderInput))
+        {
+            Assert.Inconclusive("Set BATTERY_HEALTH_REPLAY_INPUT and BATTERY_HEALTH_RECORDER_INPUT to compare the recorder path with the stored history");
+            return;
+        }
+
+        TimeZoneInfo london = TimeZoneInfo.FindSystemTimeZoneById("Europe/London");
+        Dictionary<DateOnly, StoredHistoryDay> stored = Load(input);
+        using JsonDocument document = JsonDocument.Parse(File.ReadAllText(recorderInput));
+        DateTime recorderFrom = DateTime.Parse(document.RootElement.GetProperty("from").GetString()!, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal);
+        DateTime recorderTo = DateTime.Parse(document.RootElement.GetProperty("to").GetString()!, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal);
+        List<NumericHistoryEntry> power = [.. document.RootElement.GetProperty("power").EnumerateArray().Select(p => new NumericHistoryEntry
+        {
+            LastChanged = DateTime.Parse(p[0].GetString()!, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal),
+            State = p[1].GetDouble()
+        })];
+        List<SocReading> soc = [.. document.RootElement.GetProperty("soc").EnumerateArray().Select(p =>
+            new SocReading(DateTime.Parse(p[0].GetString()!, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal), p[1].GetDouble()))];
+
+        int compared = 0;
+        double exactCharged = 0, netCharged = 0, exactDischarged = 0, netDischarged = 0;
+        List<double> exactPer100 = [], netPer100 = [];
+        foreach (DateOnly day in stored.Keys.OrderBy(d => d))
+        {
+            (DateTime dayStart, DateTime dayEnd) = BatteryHealthCalculator.LocalDayBoundsUtc(day, london);
+            DateTime to = dayEnd + BatteryHealthCalculator.LookAhead;
+            if (dayStart - BatteryHealthCalculator.LookBack < recorderFrom || to > recorderTo)
+            {
+                continue;
+            }
+
+            List<HourlyBatteryEnergy> hours = BatteryHealthCalculator.HourlyFromPower(power, dayStart - BatteryHealthCalculator.LookBack, to);
+            BatteryHealthDayDto exact = BatteryHealthCalculator.ComputeDay(day, london, hours, soc, 19.69, "recorder", DateTime.UtcNow);
+            BatteryHealthDayDto? netted = BatteryHealthBackfill.ComputeDay(day, stored, london, 19.69, DateTime.UtcNow);
+            if (netted == null)
+            {
+                continue;
+            }
+
+            compared++;
+            exactCharged += exact.ChargedKwh;
+            netCharged += netted.ChargedKwh;
+            exactDischarged += exact.DischargedKwh;
+            netDischarged += netted.DischargedKwh;
+            exactPer100.AddRange(exact.Samples.Select(s => s.KwhPer100));
+            netPer100.AddRange(netted.Samples.Select(s => s.KwhPer100));
+            Console.WriteLine($"{exact.Date}: charged {exact.ChargedKwh:F1} exact / {netted.ChargedKwh:F1} netted, discharged {exact.DischargedKwh:F1} / {netted.DischargedKwh:F1}, "
+                + $"SOC {exact.SocStartPercent}-{exact.SocEndPercent} / {netted.SocStartPercent}-{netted.SocEndPercent}, "
+                + $"samples exact [{string.Join(", ", exact.Samples.Select(s => $"{s.Direction[0]} {s.SocFrom:F0}-{s.SocTo:F0} {s.KwhPer100:F1}"))}] "
+                + $"netted [{string.Join(", ", netted.Samples.Select(s => $"{s.Direction[0]} {s.SocFrom:F0}-{s.SocTo:F0} {s.KwhPer100:F1}"))}]");
+        }
+
+        Console.WriteLine($"{compared} days: charged exact {exactCharged:F1} vs netted {netCharged:F1} ({(1 - netCharged / exactCharged) * 100:F1}% hidden), "
+            + $"discharged {exactDischarged:F1} vs {netDischarged:F1} ({(1 - netDischarged / exactDischarged) * 100:F1}% hidden); "
+            + $"swings picked {exactPer100.Count} exact vs {netPer100.Count} netted");
+        compared.ShouldBeGreaterThan(0);
     }
 
     private static Dictionary<DateOnly, StoredHistoryDay> Load(string path)
