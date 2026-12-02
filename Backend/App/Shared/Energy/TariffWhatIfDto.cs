@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.RegularExpressions;
 
 namespace HomeAssistant.Shared.Energy;
@@ -33,13 +34,30 @@ public class TariffWhatIfRequestDto
     /// <summary><see cref="ExportOutgoing"/> or <see cref="ExportFixed"/>.</summary>
     public string Export { get; set; } = ExportOutgoing;
 
+    /// <summary>
+    /// The import tariffs the page may ask for, in the order of the table: the ids of <c>TariffCatalog</c>'s families. They live here because the
+    /// Functions app, which checks the request, links this file and cannot see the catalog; a test pins the two lists together.
+    /// </summary>
+    public static readonly IReadOnlyList<string> KnownTariffIds = ["iog", "go", "flux", "agile", "cosy", "tracker", "flexible"];
+
+    /// <summary>
+    /// Which import tariffs to price, by id (owner, 2026-12-02: the page offered no way to choose them). Null or empty means all of
+    /// <see cref="KnownTariffIds"/>, which is what an older page sends. The house's own tariff is always priced as well, even when it is
+    /// not listed, because every saving is measured against it.
+    /// </summary>
+    public List<string>? Tariffs { get; set; }
+
     public static bool IsValidMonth(string? month) => month != null && MonthPattern.IsMatch(month);
+
+    /// <summary>Only known ids, each once. A null or empty list is valid (it means all).</summary>
+    public static bool IsValidTariffs(List<string>? tariffs) =>
+        tariffs == null || (tariffs.Count <= KnownTariffIds.Count && tariffs.All(KnownTariffIds.Contains) && tariffs.Distinct().Count() == tariffs.Count);
 
     public static bool IsValidRegion(string? region) => string.IsNullOrEmpty(region) || (region.Length == 1 && region[0] is >= 'A' and <= 'P' and not 'I' and not 'O');
 
     public static bool IsValidExport(string? export) => export is ExportOutgoing or ExportFixed;
 
-    public bool IsValid() => IsValidMonth(Month) && IsValidRegion(Region) && IsValidExport(Export);
+    public bool IsValid() => IsValidMonth(Month) && IsValidRegion(Region) && IsValidExport(Export) && IsValidTariffs(Tariffs);
 }
 
 /// <summary>What a month costs on one tariff, in pence, split the way the page shows it.</summary>

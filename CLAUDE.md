@@ -845,7 +845,19 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
     priority, which Linux, where the add-on runs, may ignore, and its effect on the controller on the house's host has not been measured.
   - **Region** is the last letter of the house's tariff code (`TariffRegion`), read from the `tariff_code`/`tariff` attribute of the Octopus
     integration's entities (`DetectTariffCodes`); the page can override it. The code also marks which row is "Your tariff" (`TariffCatalog.FamilyOf`).
-  - **Tariffs** are seven rows (`TariffCatalog`): Intelligent Go, Go, Flux (paired with Flux export), Agile (with Agile Outgoing), Cosy, Tracker, Flexible, the
+  - **Which tariffs are compared is the request's choice (owner, 2026-12-02: "doesn't seem to allow changing import tariffs for me"; built, not deployed).**
+    Until then the page offered only month, export and region: the seven rows below were fixed, and `TariffCatalog.Choose` picked each one's Octopus product
+    itself, so there was nowhere to choose an import tariff. The request now carries an optional `tariffs` (family ids, `TariffWhatIfRequestDto.KnownTariffIds`:
+    `iog go flux agile cosy tracker flexible`; null or empty means all seven, which is what an older page sends). The Functions app rejects an unknown or repeated id
+    with 400 and relays the list (written out by hand, so a field left off the relay is dropped silently). The service filters **after** `Choose`, so a chosen
+    tariff Octopus cannot supply (Tracker) still comes back as an unavailable row with its reason, and **always adds the house's own tariff** when it is one of the
+    rows, chosen or not, because every saving, the standing charge added to what was paid and the repricing check are measured on it (a note says when it did).
+    The ids are a copy in the DTO because Functions cannot see the catalog; `TheIdsTheFunctionsAppChecksAgainst_AreTheCatalogsOwn_InTheOrderOfTheTable` pins them.
+    **Not offered:** choosing a product *within* a family (variable versus 12-month fixed: Go and Cosy have 12M Fixed versions, Intelligent Go's is fixed, and
+    the Go Max variant is deliberately excluded) and tariffs outside the seven (Snug, Intelligent Flux, Octopus 12M Fixed, read from the product list on
+    2026-12-02: each is a plain rate series the pricing could take, but each adds two rate lookups and a planning pass against the 90 s first-answer limit, Intelligent
+    Flux has no export product of its own in that list, and none is verified). Adding one is a `Family` in `TariffCatalog` plus its id in the DTO and the page.
+  - **Tariffs** are seven rows (`TariffCatalog`, all of them unless the request chooses): Intelligent Go, Go, Flux (paired with Flux export), Agile (with Agile Outgoing), Cosy, Tracker, Flexible, the
     rest with Outgoing Octopus (the flat variable export the house is on, 12p; the owner asked for "Outgoing Fixed", the current 12-month SEG product, which pays 4.1p, so it is a toggle) or, if asked, Outgoing Fixed. The products are those **available at the
     start of the month** (`/v1/products/?available_at=`), by code prefix and direction, variable before fixed, newest first; asking for today's versions
     priced November on tariffs that did not exist yet. A tariff with no product, no region, or rates that do not cover the whole month (or no standing
@@ -879,7 +891,10 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   - **How it was checked:** unit tests (`TariffRegionAndCatalogTests`, `TariffMonthPricingTests`, `TariffWhatIfServiceTests`: region lookup, clock changes, standing
     charges, a hand-checked replay day, client retries and paging, the service end to end with fakes); the opt-in `TariffReplayRun` (set `TARIFF_REPLAY_INPUT` from
     `tools/ha/energy-month.cjs`) runs the real service on a saved month against Octopus's live rates. The page was driven through the **local Functions app, the SignalR
-    emulator and the Vite page** with `LocalEnv/tariff-whatif-standin.mjs` standing in for the house app (replaying messages recorded from the real service). That found
+    emulator and the Vite page** with `LocalEnv/tariff-whatif-standin.mjs` standing in for the house app (replaying messages recorded from the real service; since the
+    tariff choice it keeps only the rows the request named plus the house's own, and prints the `tariffs` it received, which proved the field survives the page, the
+    Functions validation and the relay: 3 of 7 ticked arrived as `iog,agile,tracker`; that run replayed messages recorded by `TariffReplayRun.RecordTheServicesMessages`
+    on a made-up month and Octopus's live rates, so its figures are not the house's). That found
     that a `JsonElement` payload never reaches the page (SignalR does not write it as JSON): the Functions relay writes every field out by hand, like the others. The NetDaemon host
     itself was not run, because the Home Assistant token could not be copied into the worktree; run it on `LocalEnv/` before relying on this. What is proven instead of the host:
     `HandleAsync` against the SignalR message shape (answers, refusals when busy or too soon, a malformed message ignored) and `TariffWhatIfRegistration.AddTariffWhatIf` resolving the

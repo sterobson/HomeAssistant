@@ -264,10 +264,44 @@ export function hasDailyFigures(row) {
   return (row?.days ?? []).some(d => d.repricedPence != null || d.plannedPence != null)
 }
 
-/** What POST tariff-whatif takes. */
-export function requestBody({ month, region, exportChoice }) {
+/**
+ * The import tariffs that can be compared, in the table's order. The ids are TariffCatalog's (C#, `TariffWhatIfRequestDto.KnownTariffIds`,
+ * which the Functions app checks a request against and a backend test pins to the catalog): change them together. Octopus's product for
+ * each is chosen by the app (variable before 12-month fixed, newest first), not here.
+ */
+export const TARIFF_CHOICES = [
+  { id: 'iog', name: 'Intelligent Go' },
+  { id: 'go', name: 'Go' },
+  { id: 'flux', name: 'Flux' },
+  { id: 'agile', name: 'Agile' },
+  { id: 'cosy', name: 'Cosy' },
+  { id: 'tracker', name: 'Tracker' },
+  { id: 'flexible', name: 'Flexible' }
+]
+
+/** Every tariff, which is what is compared until the owner chooses otherwise. */
+export const ALL_TARIFF_IDS = TARIFF_CHOICES.map(t => t.id)
+
+/** "All 7 tariffs", "3 of 7 tariffs" or "No tariffs", for the picker's summary. */
+export function tariffChoiceSummary(chosen) {
+  const count = ALL_TARIFF_IDS.filter(id => (chosen ?? []).includes(id)).length
+  if (count === 0) return 'No tariffs chosen'
+  if (count === ALL_TARIFF_IDS.length) return `All ${count} tariffs`
+  return `${count} of ${ALL_TARIFF_IDS.length} tariffs`
+}
+
+/**
+ * What POST tariff-whatif takes. `tariffs` is left off when every tariff is chosen (that is what the app does without it, and what an
+ * older app does whatever it is sent), and in the table's order otherwise; ids that are not tariffs are dropped. An empty choice also
+ * leaves it off, because the app reads none as all: the page does not let that be asked (`useTariffWhatIf`'s `canRun`).
+ */
+export function requestBody({ month, region, exportChoice, tariffs }) {
   const body = { month, export: exportChoice === 'fixed' ? 'fixed' : 'outgoing' }
   if (region) body.region = region
+  if (Array.isArray(tariffs)) {
+    const chosen = ALL_TARIFF_IDS.filter(id => tariffs.includes(id))
+    if (chosen.length > 0 && chosen.length < ALL_TARIFF_IDS.length) body.tariffs = chosen
+  }
   return body
 }
 
