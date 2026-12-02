@@ -41,9 +41,11 @@ import {
 import EnergyTable from './EnergyTable.vue'
 import { chartSizeDiagnostics } from '../utils/chartDiagnostics.js'
 import { chartPixelRatioGuard } from '../utils/chartPixelRatioGuard.js'
+import { registerChartTooltip, sharedTooltip } from '../utils/chartTooltip.js'
 
 // Idempotent: safe to call again if BatteryChart already registered these.
 ChartJS.register(LinearScale, PointElement, LineElement, BarElement, BarController, Title, Tooltip, Legend, chartSizeDiagnostics, chartPixelRatioGuard)
+registerChartTooltip()
 
 const props = defineProps({
   points: {
@@ -160,6 +162,7 @@ const chartOptions = computed(() => ({
       }
     },
     tooltip: {
+      ...sharedTooltip,
       callbacks: {
         title: items => {
           if (items.length === 0) return ''

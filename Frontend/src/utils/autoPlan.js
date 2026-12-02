@@ -277,22 +277,6 @@ export function priceAtMinute(prices, minute) {
   return found || null
 }
 
-/** Breaks text into lines of at most `width` characters at spaces (a tooltip does not wrap on its own). */
-export function wrapLines(text, width = 34) {
-  const lines = []
-  let line = ''
-  for (const word of String(text).split(/\s+/).filter(Boolean)) {
-    if (line && line.length + 1 + word.length > width) {
-      lines.push(line)
-      line = word
-    } else {
-      line = line ? `${line} ${word}` : word
-    }
-  }
-  if (line) lines.push(line)
-  return lines
-}
-
 /**
  * "Why?" for a point on the predicted battery % line, as lines for the tooltip: what the battery does there, the
  * planner's reason (or a plain sentence for the action when it gave none), what the energy costs then compared with the
@@ -312,7 +296,8 @@ export function predictionWhyLines(segments, minute, context = {}) {
     return formatTime(`${String(Math.floor(wrapped / 60)).padStart(2, '0')}:${String(wrapped % 60).padStart(2, '0')}`)
   }
   const lines = [`${plannedActionLabel(segment.action)}, ${clock(segment.startMinutes)}–${clock(segment.endMinutes)}`]
-  lines.push(...wrapLines(`Why: ${segment.reason || FALLBACK_WHY[segment.action] || 'No reason given'}`))
+  // One line: the tooltip wraps it to its own width
+  lines.push(`Why: ${segment.reason || FALLBACK_WHY[segment.action] || 'No reason given'}`)
 
   const price = priceAtMinute(prices, minute)
   if (price && Number.isFinite(price.importPrice)) {

@@ -90,18 +90,6 @@
          same parent it ran as far below it as the toggles are tall, and over whatever sits under this component) -->
     <div v-else class="chart-canvas-area">
       <Line ref="chartRef" :data="chartData" :options="chartOptions" :plugins="[vppEventPlugin, batteryDecisionsPlugin, zoneRenderingPlugin, zoneInteractionPlugin]" />
-      <div
-        v-if="stripTooltip"
-        class="decision-tooltip"
-        role="tooltip"
-        :style="{ left: `${stripTooltip.left}px`, top: `${stripTooltip.top}px` }"
-      >
-        <div
-          v-for="(line, index) in stripTooltip.lines"
-          :key="index"
-          :class="index === 0 ? 'decision-tooltip-title' : 'decision-tooltip-line'"
-        >{{ line }}</div>
-      </div>
     </div>
   </div>
 </template>
@@ -149,6 +137,7 @@ import {
 } from 'chart.js'
 import { chartSizeDiagnostics } from '../utils/chartDiagnostics.js'
 import { chartPixelRatioGuard } from '../utils/chartPixelRatioGuard.js'
+import { bridgeStripTooltip, registerChartTooltip, sharedTooltip } from '../utils/chartTooltip.js'
 
 ChartJS.register(
   LinearScale,
@@ -163,6 +152,7 @@ ChartJS.register(
   chartSizeDiagnostics,
   chartPixelRatioGuard
 )
+registerChartTooltip()
 
 const props = defineProps({
   pricingData: {
@@ -566,9 +556,11 @@ const hasPlanLines = computed(() =>
   props.chartMode === 'battery' && !!props.vppPlan && Array.isArray(props.vppPlan.points) && props.vppPlan.points.length >= 2
 )
 
-// The strip's tooltip: { left, top, lines } in the container's pixels, or null. Only the template reads it.
+// The strip's tooltip: { left, top, lines } in the container's pixels, or null. It is shown by the app's shared tooltip
+// (utils/chartTooltip.js), which keeps it from overlapping the chart's own and gives it a close button.
 const stripTooltip = ref(null)
 const STRIP_TOOLTIP_HALF_WIDTH = 120
+watch(stripTooltip, value => bridgeStripTooltip(chartRef.value?.chart, value), { flush: 'sync' })
 const STRIP_EVENTS = ['mousemove', 'click', 'touchstart', 'touchmove']
 
 function decisionColours() {
@@ -2543,13 +2535,7 @@ const chartOptions = computed(() => {
       }
     },
     tooltip: {
-      enabled: true,
-      backgroundColor: themeColors.value.bgTertiary,
-      titleColor: themeColors.value.textPrimary,
-      bodyColor: themeColors.value.textSecondary,
-      borderColor: themeColors.value.borderColor,
-      borderWidth: 1,
-      padding: 12,
+      ...sharedTooltip,
       displayColors: true,
       callbacks: {
         title: function (items) {
@@ -2700,28 +2686,6 @@ const chartOptions = computed(() => {
   align-items: center;
   justify-content: center;
   transition: background 0.15s, color 0.15s, border-color 0.15s;
-}
-
-.decision-tooltip {
-  position: absolute;
-  z-index: 10;
-  transform: translate(-50%, -100%);
-  max-width: 240px;
-  width: max-content;
-  padding: 0.45rem 0.6rem;
-  background: var(--bg-tertiary);
-  color: var(--text-secondary);
-  border: 1px solid var(--border-color);
-  border-radius: 6px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
-  font-size: 0.75rem;
-  line-height: 1.35;
-  pointer-events: none;
-}
-
-.decision-tooltip-title {
-  color: var(--text-primary);
-  font-weight: 600;
 }
 
 .view-mode-btn:hover {

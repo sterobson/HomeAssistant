@@ -3,7 +3,7 @@
     <div v-if="useSelector && columns.length > 1" class="column-selector-row">
       <label class="column-selector-label">Show:</label>
       <select v-model="selectedColumnKey" class="column-selector">
-        <option v-for="col in columns" :key="col.key" :value="col.key" :title="col.title">{{ col.label }}{{ col.key === 'vppEarnings' ? ' (estimated)' : '' }}</option>
+        <option v-for="col in columns" :key="col.key" :value="col.key">{{ col.label }}{{ col.key === 'vppEarnings' ? ' (estimated)' : '' }}</option>
       </select>
     </div>
     <div ref="containerRef" class="table-scroll" :class="{ 'with-selector': useSelector }">
@@ -22,10 +22,11 @@
               <th
                 class="value-col sortable"
                 :class="{ 'sort-active': sortKey === activeColumn.key }"
-                :title="activeColumn.title"
                 @click="toggleSort(activeColumn.key)"
               >
                 {{ activeColumn.label }} <span class="unit">({{ activeColumn.unit }})</span>
+                <!-- A column's explanation is a tap away, not a hover: this stops the tap sorting the table -->
+                <button v-if="activeColumn.title" type="button" class="column-info" v-tip.stop="activeColumn.title" aria-label="About this column">i</button>
                 <span class="sort-indicator">{{ sortIndicator(activeColumn.key) }}</span>
               </th>
             </template>
@@ -35,10 +36,10 @@
                 :key="col.key"
                 class="value-col sortable"
                 :class="{ 'sort-active': sortKey === col.key }"
-                :title="col.title"
                 @click="toggleSort(col.key)"
               >
                 {{ col.label }} <span class="unit">({{ col.unit }})</span>
+                <button v-if="col.title" type="button" class="column-info" v-tip.stop="col.title" aria-label="About this column">i</button>
                 <span class="sort-indicator">{{ sortIndicator(col.key) }}</span>
               </th>
             </template>
@@ -388,6 +389,26 @@ watch(columns, (cols) => {
 
 .energy-table thead th.sort-active {
   color: var(--color-primary, var(--text-primary));
+}
+
+.column-info {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.1rem;
+  height: 1.1rem;
+  margin-left: 0.25rem;
+  padding: 0;
+  vertical-align: middle;
+  border: 1px solid var(--text-tertiary);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.65rem;
+  font-style: italic;
+  font-weight: 600;
+  line-height: 1;
+  cursor: help;
 }
 
 .sort-indicator {

@@ -24,6 +24,7 @@ import { useFormatting } from '../composables/useFormatting.js'
 import { useSettings } from '../composables/useSettings.js'
 import { chartSizeDiagnostics } from '../utils/chartDiagnostics.js'
 import { chartPixelRatioGuard } from '../utils/chartPixelRatioGuard.js'
+import { registerChartTooltip, sharedTooltip } from '../utils/chartTooltip.js'
 
 // Register Chart.js components
 ChartJS.register(
@@ -39,6 +40,7 @@ ChartJS.register(
   chartSizeDiagnostics,
   chartPixelRatioGuard
 )
+registerChartTooltip()
 
 const { convertToDisplay, currentTempUnit } = useFormatting()
 
@@ -284,13 +286,7 @@ const chartOptions = computed(() => {
         }
       },
       tooltip: {
-        enabled: true,
-        backgroundColor: themeColors.value.bgTertiary,
-        titleColor: themeColors.value.textPrimary,
-        bodyColor: themeColors.value.textSecondary,
-        borderColor: themeColors.value.borderColor,
-        borderWidth: 1,
-        padding: 12,
+        ...sharedTooltip,
         displayColors: true,
         callbacks: {
           label: function(context) {

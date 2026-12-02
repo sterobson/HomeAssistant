@@ -37,7 +37,7 @@
         v-for="notice in vppNotices"
         :key="notice.key"
         :class="['vpp-notice', `vpp-notice-${notice.direction}`, { 'vpp-notice-opted-out': notice.optedOut }]"
-        :title="notice.direction === 'export' ? VPP_ESTIMATE_NOTE : 'Axle grid event'"
+        v-tip="notice.direction === 'export' ? VPP_ESTIMATE_NOTE : 'Axle grid event'"
       >
         <span class="vpp-notice-dot" aria-hidden="true"></span>
         {{ notice.text }}

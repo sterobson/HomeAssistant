@@ -3,7 +3,6 @@ import {
   forecastEnergyByHour,
   predictionWhyLines,
   priceAtMinute,
-  wrapLines,
   mergePlannedSlots,
   normaliseAutoPlan,
   normaliseAutoPlanSlots,
@@ -281,8 +280,7 @@ describe('predictionWhyLines', () => {
     const lines = predictionWhyLines([seg(120, 300, 'charge', 'Cheap rate: charging for the evening')], 150, { prices })
     expect(lines).toEqual([
       'Charging, 02:00–05:00',
-      'Why: Cheap rate: charging for the',
-      'evening',
+      'Why: Cheap rate: charging for the evening',
       'Buying at 7.5p/kWh; later it hits 35.6p'
     ])
   })
@@ -290,9 +288,7 @@ describe('predictionWhyLines', () => {
   it('falls back to a plain sentence when the planner gave no reason', () => {
     const lines = predictionWhyLines([seg(600, 660, 'hold')], 610, { prices })
     expect(lines.slice(1)).toEqual([
-      'Why: Keeping the charge for later:',
-      'the battery is neither charging',
-      'nor discharging',
+      'Why: Keeping the charge for later: the battery is neither charging nor discharging',
       'Importing would cost 27.5p/kWh'
     ])
   })
@@ -317,19 +313,9 @@ describe('predictionWhyLines', () => {
   it('works without prices, and is empty where nothing is planned', () => {
     expect(predictionWhyLines([seg(0, 60, 'selfUse')], 10)).toEqual([
       'Self-use, 00:00–01:00',
-      'Why: The battery covers the house,',
-      'and solar fills it back up'
+      'Why: The battery covers the house, and solar fills it back up'
     ])
     expect(predictionWhyLines([seg(0, 60, 'selfUse')], 120)).toEqual([])
     expect(predictionWhyLines([], 10)).toEqual([])
-  })
-})
-
-describe('wrapLines', () => {
-  it('breaks at spaces, never inside a word, and keeps short text whole', () => {
-    expect(wrapLines('one two three', 8)).toEqual(['one two', 'three'])
-    expect(wrapLines('short')).toEqual(['short'])
-    expect(wrapLines('extraordinarily long', 5)).toEqual(['extraordinarily', 'long'])
-    expect(wrapLines('')).toEqual([])
   })
 })

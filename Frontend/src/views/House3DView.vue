@@ -30,7 +30,7 @@
           {{ option.label }}
         </button>
       </div>
-      <button type="button" class="tool-btn" :class="{ active: showSignal }" :aria-pressed="showSignal" :disabled="!zigbee" :title="zigbee ? '' : 'The house app has not sent the Zigbee mesh yet'" @click="showSignal = !showSignal">Signal</button>
+      <button type="button" class="tool-btn" :class="{ active: showSignal, 'is-unavailable': !zigbee }" :aria-pressed="showSignal" :aria-disabled="!zigbee || undefined" v-tip="zigbee ? null : 'The house app has not sent the Zigbee mesh yet'" @click="zigbee && (showSignal = !showSignal)">Signal</button>
       <button type="button" class="tool-btn" @click="sceneRef?.resetView()">Reset view</button>
       <button type="button" class="tool-btn" :class="{ active: arranging }" :aria-pressed="arranging" @click="toggleArranging">Arrange</button>
     </div>
@@ -462,7 +462,8 @@ onUnmounted(async () => {
   cursor: pointer;
 }
 
-.tool-btn:disabled {
+.tool-btn:disabled,
+.tool-btn.is-unavailable {
   opacity: 0.5;
   cursor: default;
 }
