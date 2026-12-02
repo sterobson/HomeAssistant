@@ -27,6 +27,11 @@
       @close="recalcToast = null"
     />
 
+    <div v-if="inverterProblem" class="inverter-warning" role="alert">
+      <strong>{{ inverterProblem.text }}</strong>
+      <span v-if="inverterProblem.detail"> {{ inverterProblem.detail }}</span>
+    </div>
+
     <div v-if="vppNotices.length > 0" class="vpp-notices">
       <div
         v-for="notice in vppNotices"
@@ -166,6 +171,7 @@ import {
   outlookModel,
   projectionToShow
 } from '../utils/projection.js'
+import { inverterWarning } from '../utils/inverterStatus.js'
 
 const props = defineProps({
   showEntitySettings: { type: Boolean, default: false }
@@ -847,6 +853,9 @@ const autoPlan = ref(null)
 // battery %, strip, forecast solar, use and cost; the Auto plan above only stands in where an older app sends none.
 const projection = ref(null)
 
+// Whether the inverter is locked or ignoring the battery's commands (the same response's `inverter`), as a warning, or null.
+const inverterProblem = ref(null)
+
 async function loadBatteryPlan() {
   if (!houseId) return
   const sequence = ++planLoadSequence
@@ -856,6 +865,7 @@ async function loadBatteryPlan() {
     batteryPlan.value = normaliseBatteryPlan(response)
     autoPlan.value = normaliseAutoPlan(response)
     projection.value = normaliseProjection(response)
+    inverterProblem.value = inverterWarning(response)
   } catch {
     // Keep the plan already shown
   }
@@ -1256,6 +1266,18 @@ function handleDelete(ruleId) {
 .outlook-toggle:hover {
   color: var(--text-primary);
   background: var(--bg-tertiary);
+}
+
+.inverter-warning {
+  flex-shrink: 0;
+  margin: 0 1rem 0.5rem;
+  padding: 0.5rem 0.9rem;
+  border-radius: 8px;
+  border: 1px solid var(--color-danger, #e74c3c);
+  background: color-mix(in srgb, var(--color-danger, #e74c3c) 12%, transparent);
+  color: var(--text-primary);
+  font-size: 0.9rem;
+  text-align: center;
 }
 
 .vpp-notices {

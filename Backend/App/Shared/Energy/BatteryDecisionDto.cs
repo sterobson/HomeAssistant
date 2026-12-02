@@ -60,6 +60,38 @@ public class BatteryPlanDto
     /// made. Linked into the Functions app, which stores it as it is: deploy it first.
     /// </summary>
     public List<BatteryProjectionPointDto> Projection { get; set; } = [];
+
+    /// <summary>
+    /// Set while the inverter is locked or is ignoring the battery's commands (2026-12-02), null when there is no known
+    /// problem; the battery page shows a warning for it. Linked into the Functions app, which stores it as it is, so
+    /// deploy it first or an older build drops the field.
+    /// </summary>
+    public InverterStatusDto? Inverter { get; set; }
+}
+
+/// <summary>
+/// A problem with the inverter obeying the battery controller. Seen 2026-12-01 to 02: after a firmware update the
+/// inverter read "Locked", accepted every mode write, and reverted it about 13 s later, so the battery never charged.
+/// </summary>
+public class InverterStatusDto
+{
+    /// <summary>The lock select's state as the inverter reports it ("Locked", "Unlocked", ...), when known.</summary>
+    public string? LockState { get; set; }
+
+    /// <summary>The lock state is "Locked".</summary>
+    public bool Locked { get; set; }
+
+    /// <summary>The inverter took a command and then reverted it, and no command has held since.</summary>
+    public bool IgnoringCommands { get; set; }
+
+    /// <summary>For <see cref="IgnoringCommands"/>: the state the controller wanted, e.g. "ForceCharging".</summary>
+    public string? Wanted { get; set; }
+
+    /// <summary>For <see cref="IgnoringCommands"/>: the state the inverter read back, e.g. "NormalTOU".</summary>
+    public string? Reads { get; set; }
+
+    /// <summary>For <see cref="IgnoringCommands"/>: when the first revert was confirmed, ISO 8601 UTC.</summary>
+    public string? Since { get; set; }
 }
 
 /// <summary>One hour of the projection. Energy is for the hour (the first, partly past, hour counts only what is left of it).</summary>
