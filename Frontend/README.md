@@ -247,8 +247,13 @@ full size but the drawing filled only its top-left ~38% × ~40%, with tiny label
 `ctx.setTransform(ratio, 0, 0, ratio, 0, 0)` only when the canvas size or the ratio changes, so a context back at an
 identity transform stays that way, and `chart.resize()` at an unchanged size repairs nothing. Only a reload did, which is
 why it looked like a layout fault: the earlier belief that the *element* was too small was wrong (the box was fine).
-What takes the transform away is **still not known** (a lost and restored context while the PWA was backgrounded is the
-guess). Every Chart.js chart therefore registers `chartPixelRatioGuard` (`utils/chartPixelRatioGuard.js`): before each
+The owner's diagnostic export from that phone (read 2026-12-02) shows **when**: every entry across four page loads has the
+canvas at full size (395.4×620.4 in a 395×624 container, window 411×784, ratio 2.6, visible, standalone). In the bad load
+(opened 08:17Z) the chart was created at full size at 0.7 s, there were normal resizes until about 08:23 (the outlook
+opened and closed three times), and then **no entries at all** until the 08:55 screenshot showed the quarter-size drawing;
+a reload at 08:57 was normal. Nothing resized and nothing was re-created, so the drawing lost its scale while the
+installed app sat in the background. That fits Android resetting the 2D context, but the mechanism itself (a lost and
+restored context, or some other reset) has not been seen: the export predates the guard's logging. Every Chart.js chart therefore registers `chartPixelRatioGuard` (`utils/chartPixelRatioGuard.js`): before each
 draw it puts the scale back if it is missing, it redraws on `contextrestored`, `visibilitychange` (to visible) and
 `pageshow`, and it cancels `contextlost` so the browser restores the context. Reproduced and fixed by hand:
 `ctx.resetTransform()` then `chart.render()` at 375×812, ratio 2, drew a quarter-size chart before and a full-size one
