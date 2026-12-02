@@ -98,7 +98,7 @@ in the schedules blob are synthesized into the response with the default name
 | POST | `battery-state` | Push a battery state sample |
 | POST | `battery-history-backfill` | Request a backfill |
 | POST | `battery-history-replace` | Replace a range |
-| GET/POST | `battery-pricing` | Octopus price history |
+| GET/POST | `battery-pricing` | Octopus price history. POST broadcasts `battery-pricing-changed` `{ date }` (since 2026-12-02; deploy this app first) |
 | GET/POST | `battery-rules` | Battery zone rules |
 | GET | `vpp-events` | Axle VPP grid events overlapping `from`–`to` (ISO 8601; default 31 days ago to 2 days ahead, at most 400 days): `{ events: [{ start, end, direction, optedOut, cancelled, firstSeen, updatedAt }] }` (since 2026-12-01) |
 | POST | `vpp-events` | The NetDaemon app uploads each event it sees from Axle, `{ events: [...] }`; stored by start time, so a re-upload replaces |
@@ -249,6 +249,7 @@ Events emitted by this project, in full:
 | `axle-token-set` | `SetAxleToken` (the app then fetches `axle-token`) |
 | `battery-decisions-changed` | `PostBatteryDecisions` |
 | `battery-plan-changed` | `SetBatteryPlan` |
+| `battery-pricing-changed` | `SetBatteryPricing` (`{ date }`, since 2026-12-02: the app pushed that day's prices, e.g. a rate override began or ended; the battery page reloads them) |
 | `start-power-monitor` | `StartPowerMonitor` |
 | `power-snapshot` | `PostPowerSnapshot` |
 | `update-available` | `SetDesiredAppVersion` |

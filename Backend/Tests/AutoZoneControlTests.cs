@@ -102,6 +102,31 @@ public sealed class AutoZoneControlTests
     }
 
     [TestMethod]
+    public async Task ARateChange_RemakesThePlanAndTheProjectionAtOnce_ButOtherPassesDoNot()
+    {
+        // 2026-12-02: the rate went back to 35.6p at 11:00:02 and the plan and projection, made from the cheap price, were
+        // reused for up to a minute and 15 minutes.
+        (BatteryControlService sut, _, IAutoPlanService plans, _) = Create(BatteryState.NormalTOU, false, PlanOf(AutoAction.Charge),
+            Zone("auto", BatteryZoneAction.Auto, 20));
+
+        await sut.SetBatteryState("unit test");
+        await plans.Received().GetPlanAsync(Arg.Any<AutoPlanRequest>(), false);
+        await plans.DidNotReceive().GetPlanAsync(Arg.Any<AutoPlanRequest>(), true);
+        await plans.DidNotReceive().GetProjectionAsync(Arg.Any<AutoPlanRequest>(), true);
+
+        await sut.OnImportRateChangedAsync(0.356164);
+
+        await plans.Received().GetPlanAsync(Arg.Any<AutoPlanRequest>(), true);
+        await plans.Received().GetProjectionAsync(Arg.Any<AutoPlanRequest>(), true);
+
+        // And only that once.
+        plans.ClearReceivedCalls();
+        await sut.SetBatteryState("unit test");
+        await plans.DidNotReceive().GetPlanAsync(Arg.Any<AutoPlanRequest>(), true);
+        await plans.DidNotReceive().GetProjectionAsync(Arg.Any<AutoPlanRequest>(), true);
+    }
+
+    [TestMethod]
     public async Task AManualZoneOverlappingAnAutoZone_Wins()
     {
         (BatteryControlService sut, IHomeBattery battery, IAutoPlanService plans, _) = Create(BatteryState.NormalTOU, false, PlanOf(AutoAction.Charge),

@@ -361,6 +361,12 @@ battery's commands (HOME-ASSISTANT.md gotcha 40); [utils/inverterStatus.js](src/
 "The inverter is locked, so it is ignoring the battery's commands", or "may ignore" before a revert has been seen, or "is not following"
 when unlocked but reverting, with what it was told and what it reads.
 
+**What makes the battery page fetch again** (2026-12-02): `battery-plan-changed` reloads the plan, `battery-pricing-changed`
+`{ date }` reloads the prices when it is the day shown, and `battery-history-replaced` the history and prices; when the
+SignalR connection drops and returns, or the tab becomes visible again, everything is reloaded (`reloadEverything`,
+[utils/liveRefresh.js](src/utils/liveRefresh.js)). Before the pricing event the prices were fetched only on a change of
+day, a history replacement or a return to the tab, so a rate override that changed stayed wrong on an open page.
+
 **The projection's line keeps half-hour detail** (2026-12-02): each hourly point may carry `socMidPercent`, the predicted
 charge at :30 (null when no slot ends there, e.g. the part-gone first hour; an older app or Functions build sends none, and
 the line is then the hourly one as before). `plannedBatteryLineForDay` ([utils/autoPlan.js](src/utils/autoPlan.js)) adds a

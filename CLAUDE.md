@@ -569,6 +569,14 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   value and it reports no change at each half hour. Tests: `DetermineOverrideEndMinutes_ADispatch*`,
   `ReactToRateChangeAsync_ADispatchOverride_*`. Still not done: `BuildSlots` prices a whole half hour cheap if a dispatch
   touches any of it (`import = Math.Min(import, cheapest)`), which is harmless for the half-hour-aligned dispatches seen so far but would overprice a part-covered slot.
+- **A rate change refreshes everything that was made from the old price** (2026-12-02, same incident; committed, not
+  deployed). `BatteryControlService.OnImportRateChangedAsync` forces the Auto plan and the projection to be re-made in the
+  pass that follows (`_forceRePlan`, `_forceProjection`), which publishes at once; before, they were reused for up to a minute
+  and 15 minutes. `ElectricityRatePushService` keeps a list of the day's overrides (`_overrides`), applies every one on
+  each push (the hourly push used to drop them: the stored prices came from the published rates alone), ends an override at
+  the moment the sensor leaves its rate and pushes the day again. The Functions app tells the page with
+  `battery-pricing-changed { date }`, and the battery page also reloads everything when its SignalR connection comes back
+  after dropping (`utils/liveRefresh.js`), as it already did when the tab becomes visible again.
 - **Why the battery did what it did** (owner, 2026-12-01): every change of commanded state is recorded with a cause
   (`zone`, `vpp`, `car`, `default`) and a reason (`RecordDecision`, Functions `battery-decisions`), and the plan's
   reserve and hold levels up to the next event are published every 15 minutes (`battery-plan`). The battery chart

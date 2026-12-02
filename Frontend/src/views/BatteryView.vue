@@ -133,6 +133,7 @@
 
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { pricingEventIsForDay, reconnectDetector } from '../utils/liveRefresh.js'
 import BatteryChart from '../components/BatteryChart.vue'
 import ZoneEditorModal from '../components/ZoneEditorModal.vue'
 import ZonesListModal from '../components/ZonesListModal.vue'
@@ -1015,6 +1016,11 @@ async function initializeSignalR() {
     signalR.on('battery-plan-changed', () => {
       loadBatteryPlan()
     })
+
+    // The app pushed a day's prices (a rate override began or ended): redraw them if it is the day shown
+    signalR.on('battery-pricing-changed', (data) => {
+      if (pricingEventIsForDay(data, dateString.value)) loadPricing()
+    })
   } catch (err) {
     console.error('Failed to connect to SignalR for battery updates:', err)
   }
@@ -1036,6 +1042,7 @@ onUnmounted(async () => {
     signalR.off('vpp-events-changed')
     signalR.off('battery-decisions-changed')
     signalR.off('battery-plan-changed')
+    signalR.off('battery-pricing-changed')
     await signalR.disconnect()
   }
 })
@@ -1049,6 +1056,12 @@ async function handleVisibilityChange() {
   }
 
   // Reload data to catch up on anything missed
+  reloadEverything()
+}
+
+// Fetch everything on the page again, for when events may have been missed (the app came back to the foreground, or the
+// live connection dropped and returned).
+function reloadEverything() {
   now.value = new Date()
   loadPricing()
   loadBatteryHistory()
@@ -1056,6 +1069,14 @@ async function handleVisibilityChange() {
   loadVppEvents()
   loadBatteryDecisions()
   loadBatteryPlan()
+}
+
+// A connection that dropped and came back may have missed any of the events above
+const reconnected = reconnectDetector()
+if (signalR) {
+  watch(signalR.isConnected, (connected) => {
+    if (reconnected(connected)) reloadEverything()
+  })
 }
 
 // Zone rules

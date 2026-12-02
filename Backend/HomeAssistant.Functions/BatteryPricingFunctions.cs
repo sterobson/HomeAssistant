@@ -14,10 +14,12 @@ public class BatteryPricingFunctions
 {
     private readonly ILogger<BatteryPricingFunctions> _logger;
     private readonly BatteryPricingStorageService _pricingService;
+    private readonly SignalRService _signalRService;
 
-    public BatteryPricingFunctions(ILogger<BatteryPricingFunctions> logger)
+    public BatteryPricingFunctions(ILogger<BatteryPricingFunctions> logger, SignalRService signalRService)
     {
         _logger = logger;
+        _signalRService = signalRService;
 
         string connectionString = Environment.GetEnvironmentVariable("ScheduleStorageConnectionString")
             ?? throw new InvalidOperationException("ScheduleStorageConnectionString not configured");
@@ -113,6 +115,17 @@ public class BatteryPricingFunctions
             await _pricingService.SavePricingDataAsync(houseId, date, points);
             _logger.LogInformation("Successfully saved {Count} pricing points for house {HouseId} on {Date}",
                 points.Count, houseId, date);
+
+            // So an open battery page redraws that day's prices (2026-12-02: a rate override's end moved and the page
+            // kept the old prices until someone reloaded it).
+            try
+            {
+                await _signalRService.SendMessageToGroupAsync($"house-{houseId}", "battery-pricing-changed", new { date });
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to send battery-pricing-changed to house {HouseId}", houseId);
+            }
 
             return new OkObjectResult(new { success = true });
         }
