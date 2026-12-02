@@ -521,6 +521,28 @@ solar), and house use then stands in for the sentence. The prediction **leaves o
 real use, import and cost run higher on a car-charging day: the panel says so and does not adjust. Seen rendered only
 against a made-up mock API at 375×812 and desktop size.
 
+**Battery health** (owner request, 2026-12-02; backend not yet live, rendered only against a made-up mock API at 375×812 and
+desktop size). A **Battery health** button in the row under the chart (with "Show next 7 days") opens the
+[BatteryHealth](src/components/BatteryHealth.vue) section (remembered in `localStorage` `battery-show-health`; hidden in the
+yearly and monthly views). It loads `GET battery-health` once when it opens ([batteryHealthApi](src/services/batteryHealthApi.js);
+404 = "no figures yet", no toast) and **does none of the sums**: the Functions app works the summary out
+(`BatteryHealthSummarizer`), and [utils/batteryHealth.js](src/utils/batteryHealth.js) words and lays it out (tested: the
+sentence, the warranty bar, the chart model, months and ticks). Contents: one plain sentence ("About 98% of the usable
+capacity you entered (19.7 kWh), from 579 large charge swings; no clear change since March", or "too early to see a trend",
+or that there are too few swings, never a number it cannot back); **cycles to date**; **round-trip efficiency** for the last
+30 days and all time, saying how many of those days come from hourly history (which reads low); **throughput against the
+warranty** as a bar, which only appears once the house has set the limit (battery setup → Warranty throughput limit; until
+then it says how) and says whether the figure is the inverter's lifetime counter or a sum of stored days (a floor); and the
+**capacity estimate by month**: an SVG (not Chart.js, so the error bars are plain lines) of the stored-energy estimate with
+its middle-half range, and the charging and discharging medians behind it as thin lines, plus the usable capacity as a dashed
+reference line. Charging and discharging are shown as two series and never pooled: see CLAUDE.md → Battery health for why
+(on the owner's battery they read 20.9 and 17.7 kWh per 100%). The SVG is drawn at the width of its box (a `ResizeObserver`),
+not scaled from a fixed viewBox, because scaling made its text 6px on a phone. Months at either end with too few swings
+are left off; one in the middle is a gap. The year is on the first month only when the chart crosses a year. The battery
+setup modal's Battery tab gained **Usable capacity**, **Warranty throughput limit** and a collapsed "Battery health
+sensors" group (optional entity IDs; typed, not picked, because Home Assistant disables the entities and so they are not
+in the pushed entity list). The modal keeps every other field of the battery settings on save, as before.
+
 **VPP earnings in costs.** Energy history points (hours, and the days from `energy-history-range`) carry
 `vppExportKwh` (net export during VPP export events) and `vppEarningsPence` (an estimate: Axle pays on smart meter
 readings). `loadDailyEnergy` and `loadMonthlyEnergy` in `BatteryView.vue` carry and sum them, the cost table

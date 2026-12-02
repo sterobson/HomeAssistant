@@ -754,10 +754,86 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   size. **Deploy Functions first** (new endpoint and table; the shared DTO is in `BatteryDecisionDto.cs`), then the
   NetDaemon app (an older Functions app answers its POST with 404, so it retries every 5 minutes without harm), then
   the frontend (a 404 reads as "no prediction kept").
-- **Deploy order:** Functions first (it links `VppEventDto`, `AxleStatusDto`, `BatteryDecisionDto`, `InverterStatusDto` and, for the
+- **Battery health** (owner, 2026-12-02; built, committed, **not deployed**; run end to end only as a replay of the stored
+  history plus the page against a mock API; the NetDaemon service has never run against a real inverter, and the Functions
+  table has never been written). The battery page's "Battery health" section tracks wear. **Daily rows**, one per local day,
+  made by [BatteryHealthService](Backend/App/Services/Energy/Health/BatteryHealthService.cs) at 03:00 local (so a swing across
+  midnight is seen to end) and at start-up: energy charged and discharged (kWh, at the battery terminals, from
+  `RealtimePower.BatteryPowerSensorId`), full-cycle equivalents (discharged ÷ the house's usable capacity), the state of
+  charge at the start and end of the day, and the day's capacity samples. Stored indefinitely in the Functions table
+  `batteryhealthdays`; **the summary is worked out when the page asks**, by
+  [BatteryHealthSummarizer](Backend/App/Shared/Energy/BatteryHealthSummarizer.cs) (pure, linked into Functions, so a change to
+  the house's settings shows at once). Nothing is read from this repo's owner: capacity comes from the house's battery
+  settings per call (`BatteryHealthCalculator.CapacityForCycles`: `batteryUsableCapacityKwh`, else `batteryCapacityKwh`), and
+  Kevin's 15 kWh gets its own cycles and its own samples.
+  - **Where a day's energy comes from, and the bias** (`source` on every row). The last ~9 days come from **Home Assistant's
+    recorder** (15 s readings, charge and discharge separated exactly: `"recorder"`). Older days come from the **Functions
+    app's stored hourly history** (`"history"`), which is **net per hour**: energy that went in and out inside one hour
+    cancels. Checked 2026-12-02 against exact integration over 8 recorder days (204 hours): the netting hides **13.1% of
+    charge and 14.0% of discharge**, so history-source charged, discharged, cycles and throughput read about **14% low**, and
+    efficiency about **1 point low** (92.6% netted against 93.6% exact). The recorder's integrated power agrees with the
+    inverter's own `battery_input/output_energy_today` counters to about 1% (9 days, 2026-11-23 to 12-02). Rows from the
+    recorder replace history rows when the app next works the day out; each row carries its source and the page says how many
+    days of a window are approximate.
+  - **The inverter has lifetime counters and a state of health, but HA disables them** (HOME-ASSISTANT.md gotcha 43):
+    `sensor.solax_inverter_battery_input_energy_total`, `..._output_energy_total`, `..._battery_state_of_health`,
+    `..._bms_battery_capacity`, `..._remaining_battery_capacity`, `..._battery_voltage_cell_difference` all exist in the
+    registry as "disabled by integration" with no state. Enabling them is a write to HA (not done). The app reads them when
+    they have a number (IDs overridable in battery settings; they fall back to the SolaX names) and stores the day's reading;
+    throughput then **seeds from the lifetime counter** and the page shows the inverter's own state of health beside the
+    estimate. Until someone enables them, throughput is the sum of stored days **since the first day with data (2026-02-15
+    for the owner, which is about when the battery's energy starts, since the first fortnight moved 4 kWh)**, and the page
+    says it is a floor.
+  - **Efficiency** is measured over a window, never a day: (energy out + the change in stored energy) ÷ energy in, where the
+    change in state of charge is valued at what a kWh of charge delivers (the discharge-side median, else the usable
+    capacity). Windows: the last 30 days, all time, and each calendar month with ≥ 10 days; a window needs ≥ 7 days and
+    ≥ 50 kWh charged (the owner's first fortnight read 276% on 4 kWh). **First numbers for the owner: 91.6% over 290 days,
+    91.2% over the last 30, 90–91% in most months.** The planner's `AutoPlanner` assumes 0.95 each way, 90.25% round trip, so it is
+    in the right place; that is at the battery, not the meter (the inverter's own conversion comes on top). The planner is unchanged.
+  - **The capacity estimate, and why it is two numbers.** A sample is a run of whole hours in which the battery only charged
+    or only discharged, the state of charge moved the same way, trimmed to **12%–93%** (the BMS tapers above that: the last
+    few percent cost 33 kWh per 100% against 21), spanning ≥ **30 points**, and **steady** (the hours' kWh per 1% have a median
+    absolute deviation ≤ 30% of their median). A run touching the first or last hour handed in is dropped, since the data may
+    have cut it short. The state of charge is interpolated at hour boundaries between its change events (a gap over 3 h is
+    unknown). **Charging and discharging disagree on the same battery: about 20.9 and 17.7 kWh per 100% on the owner's
+    (297 and 282 swings, 2026-02-15 to 2026-12-01), and the page never mixes them as samples.** Not a measurement
+    error: battery power matches V × I at the battery, the implied house load is plausible, and daily totals match the
+    inverter's counters. The BMS percentage is not the same function of stored energy in both directions, and it is
+    non-conservative on discharge: on 2026-11-29 16:45–18:02 it fell 81→47% on 3.4 kWh (about 10 kWh/100%), at 17:00–17:12
+    3% on 0.1 kWh, then charging later that evening put 22% back on for 4.5 kWh (20 kWh/100%). Charge-side figures are tight
+    (middle half 20.0–21.8); discharge-side wide (16.1–19.6). The **stored energy** shown (19.25 kWh, middle half 17.95–20.64,
+    = 97.8% of the 19.69 usable the owner quotes) is the **geometric mean of the two medians, which assumes charging and
+    discharging lose the same share**: an assumption, not a measurement, and the page says so. Trust the **trend** more than the level.
+    **Trend so far: none.** Charge side −0.8% and discharge side +4.5% between the first and last 60 days, neither beyond noise
+    (twice the combined standard error of the two medians); monthly stored estimate 18.7–20.0 with no direction. "Known" needs
+    ≥ 120 days between the first and last samples and ≥ 15 samples in each stretch. If the inverter's state of health is ever
+    enabled, compare it with this.
+  - **Backfill**: on the first start-up the service walks back from the oldest stored day until 14 days in a row hold nothing.
+    The replay (`BatteryHealthReplay`, opt-in, input from `node tools/ha/battery-health-export.cjs`) ran the same code over
+    the owner's stored history: **291 days, 2026-02-15 to 2026-12-02, 579 usable capacity samples (297 charging, 282
+    discharging)**, 240.3 full cycles, 4,732 kWh discharged (history-source, so a floor: roughly 5,400 if the 14% bias is
+    undone) = 7.4% of the 63.6 MWh warranty if throughput is counted as energy discharged (the warranty text is not in the
+    repo: confirm whether it counts discharge only).
+  - **Settings added to the battery device settings** (both copies of `BatterySettingsDto`, so deploy Functions first):
+    `batteryUsableCapacityKwh` (the maker's usable figure, e.g. 19.69), `batteryWarrantyThroughputKwh` (e.g. 63600; the page
+    shows no bar until it is set), and optional `batteryLifetimeChargeEnergySensorId`, `batteryLifetimeDischargeEnergySensorId`,
+    `batteryStateOfHealthSensorId`. None is set on the owner's house yet.
+  - **How this settles the parked wear cost.** `AutoPlanner.WearPencePerKwh` stays 0 (owner, 2026-12-02: "until further
+    investigation"). The 5p estimate above came from a *replacement cost spread over rated throughput*. Real fade gives a
+    better number: wear per kWh = (the battery's replacement cost × the share of life one kWh uses) where the share comes from
+    **measured fade per kWh of throughput**: take the trend of the stored-energy estimate (or the inverter's state of health,
+    if enabled) against cumulative discharged energy, extrapolate to the 70% the warranty promises or to the owner's own
+    replacement point, and divide the replacement cost by the throughput that takes. The bounds already in use are ~£6,000 over the
+    warranty's 63.6 MWh (9.4p per kWh discharged, if the battery were replaced exactly at its limit) and over the rated 6,000
+    cycles (about 5p). With no measurable fade after ~4.7 MWh (what the data says today) the real cost is below those, but
+    the data cannot yet say by how much: that needs a significant trend. Nothing is changed until then. Cycle counts are in the
+    same unit as the 6,000-cycle rating (240 so far, 4%).
+- **Deploy order:** Functions first (it links `VppEventDto`, `AxleStatusDto`, `BatteryDecisionDto`, `InverterStatusDto`, the battery
+  health DTOs and, for the
   projection, `BatteryProjectionPointDto` (with `carKwh`, `boostKwh`, and `socMidPercent` for the half-hour line) and `DeviceSettingsDto`'s `carCharger.expectedCharging` and
-  `battery.usageBoosts` (the Functions copy of the DTO must know both or a save drops them), and drops
-  unknown energy fields), then the NetDaemon app on each house (it then reports its public key), then the frontend,
+  `battery.usageBoosts` (the Functions copy of the DTO must know both, and the five battery-health fields, or a save drops them), and drops
+  unknown energy fields; it also creates the `batteryhealthdays` table on first use), then the NetDaemon app on each house (it then reports its public key, and starts
+  filling battery health at 03:00 and after 90 s at start-up), then the frontend,
   then enter each house's token on the website.
 
 ## In-flight work

@@ -98,6 +98,43 @@
             </div>
 
             <div class="form-group">
+              <label>Usable capacity (kWh)</label>
+              <input
+                type="number"
+                v-model.number="form.batteryUsableCapacityKwh"
+                class="text-input"
+                step="0.01"
+                min="0"
+                placeholder="Optional, e.g. 19.69"
+              />
+              <small class="hint">What the maker quotes as usable, a little under the nominal capacity. Battery health counts cycles against it. Left empty, the capacity above is used.</small>
+            </div>
+
+            <div class="form-group">
+              <label>Warranty throughput limit (kWh)</label>
+              <input
+                type="number"
+                v-model.number="form.batteryWarrantyThroughputKwh"
+                class="text-input"
+                step="100"
+                min="0"
+                placeholder="Optional, e.g. 63600"
+              />
+              <small class="hint">The energy the warranty allows through the battery. Battery health shows how far through it you are. Left empty, no bar is shown.</small>
+            </div>
+
+            <details class="form-group health-sensors">
+              <summary>Battery health sensors (optional)</summary>
+              <small class="hint">Entity IDs for the inverter’s lifetime energy counters and state of health, if it has them. Left empty, the SolaX integration’s usual names are tried. Home Assistant disables these entities by default, so a house that has not enabled them uses its stored history instead.</small>
+              <label>Lifetime energy into the battery</label>
+              <input type="text" v-model.trim="form.batteryLifetimeChargeEnergySensorId" class="text-input" placeholder="sensor.…battery_input_energy_total" />
+              <label>Lifetime energy out of the battery</label>
+              <input type="text" v-model.trim="form.batteryLifetimeDischargeEnergySensorId" class="text-input" placeholder="sensor.…battery_output_energy_total" />
+              <label>State of health</label>
+              <input type="text" v-model.trim="form.batteryStateOfHealthSensorId" class="text-input" placeholder="sensor.…battery_state_of_health" />
+            </details>
+
+            <div class="form-group">
               <label>Export control limit (W)</label>
               <SearchableSelect
                 v-model="form.exportLimitNumberId"
@@ -428,6 +465,11 @@ const form = reactive({
   exportRateSensorId: '',
   chargerCurrentSensorId: '',
   batteryCapacityKwh: null,
+  batteryUsableCapacityKwh: null,
+  batteryWarrantyThroughputKwh: null,
+  batteryLifetimeChargeEnergySensorId: '',
+  batteryLifetimeDischargeEnergySensorId: '',
+  batteryStateOfHealthSensorId: '',
   maxChargeCurrentAmps: null,
   gridImportPowerSensorId: '',
   gridExportPowerSensorId: '',
@@ -491,6 +533,11 @@ onMounted(async () => {
       form.electricityRateSensorId = b.electricityRateSensorId || ''
       form.exportRateSensorId = b.exportRateSensorId || ''
       form.batteryCapacityKwh = b.batteryCapacityKwh ?? null
+      form.batteryUsableCapacityKwh = b.batteryUsableCapacityKwh ?? null
+      form.batteryWarrantyThroughputKwh = b.batteryWarrantyThroughputKwh ?? null
+      form.batteryLifetimeChargeEnergySensorId = b.batteryLifetimeChargeEnergySensorId || ''
+      form.batteryLifetimeDischargeEnergySensorId = b.batteryLifetimeDischargeEnergySensorId || ''
+      form.batteryStateOfHealthSensorId = b.batteryStateOfHealthSensorId || ''
       form.maxChargeCurrentAmps = b.maxChargeCurrentAmps ?? null
     }
 
@@ -543,6 +590,11 @@ async function handleSave() {
         electricityRateSensorId: form.electricityRateSensorId || null,
         exportRateSensorId: form.exportRateSensorId || null,
         batteryCapacityKwh: form.batteryCapacityKwh || null,
+        batteryUsableCapacityKwh: form.batteryUsableCapacityKwh || null,
+        batteryWarrantyThroughputKwh: form.batteryWarrantyThroughputKwh || null,
+        batteryLifetimeChargeEnergySensorId: form.batteryLifetimeChargeEnergySensorId || null,
+        batteryLifetimeDischargeEnergySensorId: form.batteryLifetimeDischargeEnergySensorId || null,
+        batteryStateOfHealthSensorId: form.batteryStateOfHealthSensorId || null,
         maxChargeCurrentAmps: form.maxChargeCurrentAmps || null
       },
       carCharger: {
@@ -680,6 +732,22 @@ async function handleSave() {
 }
 
 .form-group label {
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.form-group .hint {
+  font-size: 0.72rem;
+  line-height: 1.4;
+  color: var(--text-tertiary);
+}
+
+.health-sensors summary {
+  cursor: pointer;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
   font-size: 0.8rem;
   font-weight: 500;
   color: var(--text-secondary);
