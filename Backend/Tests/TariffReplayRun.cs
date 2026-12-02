@@ -1,7 +1,14 @@
 using HomeAssistant.Services.Energy.Auto;
 using HomeAssistant.Services.Energy.Tariffs;
 using HomeAssistant.Shared.Energy;
+using HomeAssistant.Services;
+using HomeAssistant.Services.Energy;
+using HomeAssistant.Shared;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using NetDaemon.HassModel;
+using NetDaemon.HassModel.Entities;
+using NSubstitute;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -28,6 +35,75 @@ public sealed class TariffReplayRun
 
     /// <summary>The owner's battery as the Auto replay uses it: 20.4 kWh, 20% floor, 5 kW in, 8 kW out, 3.68 kW export limit.</summary>
     private static readonly AutoBattery Battery = new(20.4, 4.08, 5, 8, 3.68);
+
+    private sealed class LondonClock : TimeProvider
+    {
+        public override TimeZoneInfo LocalTimeZone => London;
+    }
+
+    /// <summary>
+    /// Opt-in: runs the real <c>TariffWhatIfService</c> (the code the NetDaemon app runs on a request) on a saved month against Octopus's live
+    /// public rates, with the house's Octopus entities, history and battery stood in, and writes every message it would post (camelCase, as
+    /// the Functions app relays them) to TARIFF_REPLAY_MESSAGES. A stand-in house app replays them to the page for the screenshots.
+    /// </summary>
+    [TestMethod]
+    public async Task RecordTheServicesMessages()
+    {
+        string? input = Environment.GetEnvironmentVariable("TARIFF_REPLAY_INPUT");
+        string? output = Environment.GetEnvironmentVariable("TARIFF_REPLAY_MESSAGES");
+        if (string.IsNullOrEmpty(input) || string.IsNullOrEmpty(output) || !File.Exists(input))
+        {
+            Assert.Inconclusive("Set TARIFF_REPLAY_INPUT and TARIFF_REPLAY_MESSAGES to record the service's messages");
+            return;
+        }
+
+        using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(input));
+        string month = doc.RootElement.GetProperty("month").GetString()!;
+        IEnergyHistoryApiClient history = Substitute.For<IEnergyHistoryApiClient>();
+        history.GetDayAsync(Arg.Any<string>(), Arg.Any<string>()).Returns(call =>
+        {
+            JsonElement day = doc.RootElement.GetProperty("days").GetProperty((string)call[1]);
+            List<EnergyBackfillPoint> points = [.. day.EnumerateArray().Select(p => new EnergyBackfillPoint
+            {
+                Hour = p.GetProperty("hour").GetInt32(), GridKwh = p.GetProperty("gridKwh").GetDouble(), BatteryKwh = p.GetProperty("batteryKwh").GetDouble(),
+                SolarKwh = p.GetProperty("solarKwh").GetDouble(), HouseKwh = p.GetProperty("houseKwh").GetDouble(),
+                ImportCostPence = p.GetProperty("importCostPence").GetDouble(), ExportCostPence = p.GetProperty("exportCostPence").GetDouble(),
+            })];
+            return Task.FromResult<List<EnergyBackfillPoint>?>(points);
+        });
+
+        IHaContext ha = Substitute.For<IHaContext>();
+        ha.GetState(Arg.Any<string>()).Returns((EntityState?)null);
+        string entityId = "sensor.octopus_energy_electricity_stub_stub_current_rate";
+        ha.GetState(entityId).Returns(new EntityState { EntityId = entityId, AttributesJson = JsonDocument.Parse("{ \"tariff\": \"E-1R-IOG-SMB-FIX-12M-26-10-01-F\" }").RootElement });
+        ha.GetAllEntities().Returns(new List<Entity> { new(ha, entityId) });
+
+        IAutoPlanService plans = Substitute.For<IAutoPlanService>();
+        plans.CurrentBattery.Returns(Battery);
+        using HttpClient http = new();
+        OctopusTariffClient octopus = new(http, NullLogger<OctopusTariffClient>.Instance, Path.Combine(Path.GetTempPath(), "tariff-replay-cache"), TimeProvider.System, London, TimeSpan.FromMilliseconds(700));
+        TariffWhatIfService service = new(Substitute.For<ISignalRConnectionService>(), plans, octopus, history, ha, Substitute.For<ITariffWhatIfApiClient>(),
+            new WebSynchronisationConfiguration { HouseId = "STAND-IN" }, new LondonClock(), Substitute.For<ILogger<TariffWhatIfService>>());
+
+        List<JsonElement> messages = [];
+        System.Diagnostics.Stopwatch watch = System.Diagnostics.Stopwatch.StartNew();
+        await service.AnswerAsync(new TariffWhatIfRequestDto { RequestId = "RECORDED", Month = month, Region = null, Export = Environment.GetEnvironmentVariable("TARIFF_REPLAY_EXPORT") ?? TariffWhatIfRequestDto.ExportOutgoing }, result =>
+        {
+            messages.Add(JsonSerializer.SerializeToElement(result, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
+            Console.WriteLine($"message {messages.Count}: final {result.Final}, {result.Tariffs.Count(t => t.Planned != null)} planned, {watch.Elapsed.TotalSeconds:F1} s");
+            return Task.CompletedTask;
+        }, "STAND-IN");
+
+        File.WriteAllText(output, JsonSerializer.Serialize(messages));
+        TariffWhatIfResultDto last = JsonSerializer.Deserialize<TariffWhatIfResultDto>(messages[^1].GetRawText(), new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+        Console.WriteLine($"{month} region {last.Region} ({last.RegionSource}), own tariff {last.CurrentId}; actual £{last.Actual!.Cost.TotalPence / 100:F2}");
+        foreach (TariffResultDto t in last.Tariffs)
+        {
+            Console.WriteLine(t.Available
+                ? $"{t.Name,-12}{(t.Current ? "*" : " ")} repriced £{t.Repriced!.TotalPence / 100,7:F2}   planned £{t.Planned?.TotalPence / 100,7:F2}   car £{t.Planned?.CarPence / 100:F2}"
+                : $"{t.Name,-12}  unavailable: {t.Reason}");
+        }
+    }
 
     [TestMethod]
     public async Task PriceASavedMonth()

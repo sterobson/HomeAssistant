@@ -484,6 +484,23 @@ the reconnect (found while adding this; it affected the battery page's other eve
 **Testing it locally:** the browser's cookie jar is shared across `localhost` ports, so another page's house ID can
 replace yours; use a host like `scenario.localhost:3000` and `VITE_API_URL` in a git-ignored `.env.local`.
 
+**"Tariff what-if"** (owner, 2026-12-02; seen against the local Functions app and SignalR emulator with a stand-in house app that replays messages recorded from the real
+service, at 375x812 and desktop width; not against the NetDaemon app itself). A **Tariff what-if** button in the same row opens
+[TariffWhatIf.vue](src/components/TariffWhatIf.vue), an inline panel (a table needs the width, so it is not a sheet): choose a month (the last twelve that are over),
+what export is paid at (Outgoing Octopus or Outgoing Fixed) and the region (default: read from the house's tariff), then "Work it out". The table has
+what was paid, then a row per tariff with the repriced and planned cost and the saving against the house's own tariff in the same column; tap a row for the rates,
+the figures behind the total, the car's cost, a daily chart (Chart.js `Line`; a day with no data is a gap, never a zero) and the rules that are listed, not
+modelled. It says how many hours were missing (and which days), has "How these figures are made" for the caveats, and shows how far repricing is from the bill
+on the house's own tariff, as the error bar. A tariff that cannot be priced says why and has no figures. On a phone each row becomes a card with its figures
+under their own labels.
+State is in memory only (`useTariffWhatIf`, one per page). The pricing is C# in the app, so the page only asks: `tariffWhatIfApi.request` POSTs `tariff-whatif`
+(404 reads as "The server does not have the tariff what-if yet") and the answers arrive over SignalR as **several** `tariff-whatif-result` messages with the same
+`requestId`: the first has the repriced figures, then one per tariff as its planned figure is worked out, the last with `final: true`; each replaces the last.
+The pure part, with tests, is [utils/tariffWhatIf.js](src/utils/tariffWhatIf.js): `monthOptions`, `normaliseResult` (a missing figure stays `null` and shows as "-"),
+`tariffTable` (savings against the own-tariff row, or against what was paid when it has none), `repricingCheck`, `dailyChartData`, and `createTariffRunner`: one request at a
+time, an answer that beats the POST's reply kept until the id is known, a busy app asked again 3 times 6 s apart, 90 s to the first message and 60 s between the rest
+before "The house app did not answer". Back-end: see "Tariff what-if" in the root `CLAUDE.md`. The page's SignalR handler is the one extra `signalR.on` in `BatteryView.vue`.
+
 **"Why?", tap-to-select and "This week"** (owner, 2026-12-02). *Why:* the tooltip on the dashed predicted battery % line
 (tap on a phone) says what the battery does there, the planner's reason (a plain sentence for the action when it gave
 none), the price context (buying vs the peak later, the export rate, or what importing would cost) and that hour's solar

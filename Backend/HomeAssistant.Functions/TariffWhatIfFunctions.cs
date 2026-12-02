@@ -83,11 +83,10 @@ public class TariffWhatIfFunctions
 
         try
         {
-            // The result goes out as the app wrote it, in camelCase: the page reads those exact names, and the DTO's own
-            // property names would depend on the SignalR serialiser's settings.
-            JsonSerializerOptions options = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.Never };
-            JsonElement payload = JsonSerializer.SerializeToElement(result, options);
-            await _signalRService.SendMessageToGroupAsync($"house-{houseId}", "tariff-whatif-result", payload);
+            // Written out by hand, as every other relay here does: the page reads these exact camelCase names, and a DTO (or a JsonElement,
+            // which the SignalR serialiser may not write as JSON at all) would go out as whatever that serialiser makes of it. Found by
+            // running the page against the local SignalR emulator on 2026-12-02: with a JsonElement nothing reached the page.
+            await _signalRService.SendMessageToGroupAsync($"house-{houseId}", "tariff-whatif-result", Project(result));
         }
         catch (Exception ex)
         {
@@ -97,6 +96,75 @@ public class TariffWhatIfFunctions
 
         return new OkObjectResult(new { success = true });
     }
+
+    private static object? Cost(TariffCostDto? c) => c == null ? null : new
+    {
+        importPence = c.ImportPence,
+        exportPence = c.ExportPence,
+        standingPence = c.StandingPence,
+        carPence = c.CarPence,
+        chargeAdjustmentPence = c.ChargeAdjustmentPence,
+        totalPence = c.TotalPence,
+        importKwh = c.ImportKwh,
+        exportKwh = c.ExportKwh,
+        clippedKwh = c.ClippedKwh,
+        startChargePercent = c.StartChargePercent,
+        endChargePercent = c.EndChargePercent
+    };
+
+    private static object Days(List<TariffDayDto> days) => days.Select(d => new { date = d.Date, repricedPence = d.RepricedPence, plannedPence = d.PlannedPence }).ToList();
+
+    /// <summary>The result as the page reads it, every name written out.</summary>
+    internal static object Project(TariffWhatIfResultDto r) => new
+    {
+        requestId = r.RequestId,
+        ok = r.Ok,
+        error = r.Error,
+        retry = r.Retry,
+        final = r.Final,
+        generatedAt = r.GeneratedAt,
+        month = r.Month,
+        region = r.Region,
+        regionName = r.RegionName,
+        regionSource = r.RegionSource,
+        currentTariffCode = r.CurrentTariffCode,
+        currentId = r.CurrentId,
+        planningSeconds = r.PlanningSeconds,
+        notes = r.Notes,
+        data = r.Data == null ? null : new
+        {
+            daysInMonth = r.Data.DaysInMonth,
+            daysComplete = r.Data.DaysComplete,
+            daysPartial = r.Data.DaysPartial,
+            daysEmpty = r.Data.DaysEmpty,
+            expectedHours = r.Data.ExpectedHours,
+            coveredHours = r.Data.CoveredHours,
+            missingHours = r.Data.MissingHours,
+            missingDays = r.Data.MissingDays.Select(d => new { date = d.Date, missingHours = d.MissingHours }).ToList(),
+            carHours = r.Data.CarHours,
+            carKwh = r.Data.CarKwh
+        },
+        actual = r.Actual == null ? null : new { cost = Cost(r.Actual.Cost), standingFrom = r.Actual.StandingFrom, days = Days(r.Actual.Days) },
+        tariffs = r.Tariffs.Select(t => new
+        {
+            id = t.Id,
+            name = t.Name,
+            importProduct = t.ImportProduct,
+            exportProduct = t.ExportProduct,
+            exportName = t.ExportName,
+            current = t.Current,
+            available = t.Available,
+            reason = t.Reason,
+            rules = t.Rules,
+            cheapestImportPence = t.CheapestImportPence,
+            dearestImportPence = t.DearestImportPence,
+            standingPencePerDay = t.StandingPencePerDay,
+            repriced = Cost(t.Repriced),
+            planned = Cost(t.Planned),
+            plannedReason = t.PlannedReason,
+            days = Days(t.Days)
+        }).ToList()
+    };
 
     private static bool TryGetHouseId(HttpRequest req, out string houseId)
     {

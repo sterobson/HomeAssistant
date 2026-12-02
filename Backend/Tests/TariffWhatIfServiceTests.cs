@@ -7,6 +7,7 @@ using HomeAssistant.Shared;
 using HomeAssistant.Shared.Energy;
 using Microsoft.Extensions.Logging;
 using NetDaemon.HassModel;
+using NetDaemon.HassModel.Entities;
 using NSubstitute;
 using Shouldly;
 using System.Net;
@@ -205,7 +206,7 @@ public sealed class TariffWhatIfServiceTests
         }
     }
 
-    private static (TariffWhatIfService Sut, List<TariffWhatIfResultDto> Published) CreateService(bool withBattery = true)
+    private static (TariffWhatIfService Sut, List<TariffWhatIfResultDto> Published) CreateService(bool withBattery = true, IHaContext? ha = null)
     {
         IAutoPlanService plans = Substitute.For<IAutoPlanService>();
         plans.CurrentBattery.Returns(withBattery ? new AutoBattery(20.4, 4.08, 5, 8, 3.68) : null);
@@ -232,7 +233,7 @@ public sealed class TariffWhatIfServiceTests
         });
 
         List<TariffWhatIfResultDto> published = [];
-        TariffWhatIfService sut = new(Substitute.For<ISignalRConnectionService>(), plans, new FakeOctopus(), history, Substitute.For<IHaContext>(),
+        TariffWhatIfService sut = new(Substitute.For<ISignalRConnectionService>(), plans, new FakeOctopus(), history, ha ?? Substitute.For<IHaContext>(),
             Substitute.For<ITariffWhatIfApiClient>(), new WebSynchronisationConfiguration { HouseId = "TEST-HOUSE" }, new LondonClock(), Substitute.For<ILogger<TariffWhatIfService>>());
         return (sut, published);
     }
@@ -318,6 +319,53 @@ public sealed class TariffWhatIfServiceTests
         last.Actual!.Cost.StandingPence.ShouldBe(0); // the house's own tariff is unknown here, so no standing charge is invented
         last.Actual.StandingFrom.ShouldBeNull();
         last.Notes.ShouldContain(n => n.Contains("no standing charge"));
+    }
+
+    private static IHaContext HaWithOctopusEntities()
+    {
+        IHaContext ha = Substitute.For<IHaContext>();
+        ha.GetState(Arg.Any<string>()).Returns((EntityState?)null);
+        // As the live house's entities read on 2026-12-02: the tariff code is in an attribute, import and export entities apart.
+        (string Id, string Json)[] entities =
+        [
+            ("sensor.octopus_energy_electricity_abc_123_current_rate", "{ \"tariff\": \"E-1R-IOG-SMB-FIX-12M-26-10-01-F\", \"unit\": \"GBP/kWh\" }"),
+            ("sensor.octopus_energy_electricity_abc_123_export_current_rate", "{ \"tariff\": \"E-1R-OUTGOING-VAR-24-10-26-F\" }"),
+            ("sensor.solax_inverter_battery_capacity", "{ \"tariff\": \"E-1R-GO-VAR-22-10-14-C\" }"),
+        ];
+        List<Entity> all = [];
+        foreach ((string id, string json) in entities)
+        {
+            ha.GetState(id).Returns(new EntityState { EntityId = id, AttributesJson = JsonDocument.Parse(json).RootElement });
+            all.Add(new Entity(ha, id));
+        }
+
+        ha.GetAllEntities().Returns(all);
+        return ha;
+    }
+
+    [TestMethod]
+    public async Task TheHousesRegionAndOwnTariff_AreReadFromItsOctopusEntities_AndItsStandingChargeIsAddedToWhatWasPaid()
+    {
+        (TariffWhatIfService sut, _) = CreateService(ha: HaWithOctopusEntities());
+        TariffWhatIfResultDto? last = null;
+        TariffWhatIfRequestDto request = Request();
+        request.Region = null;
+
+        await sut.AnswerAsync(request, result =>
+        {
+            last = JsonSerializer.Deserialize<TariffWhatIfResultDto>(JsonSerializer.Serialize(result));
+            return Task.CompletedTask;
+        }, "TEST-HOUSE");
+
+        last!.Region.ShouldBe("F"); // not the C of the inverter entity: only the Octopus integration's entities are read
+        last.RegionName.ShouldBe("North East England");
+        last.RegionSource.ShouldBe("tariff code");
+        last.CurrentTariffCode.ShouldBe("E-1R-IOG-SMB-FIX-12M-26-10-01-F");
+        last.CurrentId.ShouldBe("iog");
+        last.Tariffs.Single(t => t.Current).Id.ShouldBe("iog");
+        last.Actual!.StandingFrom.ShouldBe("Intelligent Go");
+        last.Actual.Cost.StandingPence.ShouldBe(30 * 50);
+        last.Actual.Cost.TotalPence.ShouldBe(last.Actual.Cost.ImportPence - last.Actual.Cost.ExportPence + last.Actual.Cost.StandingPence, 0.05);
     }
 
     [TestMethod]
