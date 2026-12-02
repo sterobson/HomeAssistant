@@ -627,6 +627,25 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   event with only manual rules the controller's reserve/hold/charge preparation (the projection self-uses until the
   event); the 1.1× use margin is in its energy and cost figures. Tests: `ProjectionTests`. Frontend: see
   [Frontend/README.md](Frontend/README.md) ("The 7-day projection").
+- **Forecast vs actual** (owner request, 2026-12-02; built, not deployed): the live projection is overwritten every
+  15 minutes, so [ForecastSnapshots](Backend/App/Services/Energy/Auto/ForecastSnapshots.cs) (pure) keeps the prediction
+  for each local day. `BatteryControlService.StoreForecastSnapshotsIfDue` runs after each projection refresh and uploads,
+  never awaited by the control pass, **tomorrow's prediction from 22:00 local** (so all 24 hours of it are still to
+  come: the **day-ahead** prediction) and **today's if none is stored yet** (an app restart, which stores only the hours
+  after the projection's `MadeAt`: the hour already part gone is left out, since its energy is only what was left of
+  it). The Functions app stores it in table `batteryforecastsnapshots` (**first write per house and day wins**, 60 days
+  kept, `battery-forecast-snapshots`), so repeating after a restart is harmless and the app never has to GET. A day
+  is marked stored only when the POST returned success; a failure waits 5 minutes. Chosen over the "each morning"
+  the task suggested because a morning snapshot (or one at 00:05) loses the night, the cheap-rate hours that matter
+  most for cost. The page (`useForecastRecap`, `utils/forecastVsActual.js`; see [Frontend/README.md](Frontend/README.md))
+  draws it over the real bars on a **past** day and adds a summary. **The prediction differs from the real figures by
+  design, and the page says so rather than adjusting:** it leaves out the car, it plans use at ×1.1, and its import and
+  export are gross per slot while the history's `gridKwh` is net per hour (the comparison nets both per hour).
+  Tests: `ForecastSnapshotTests` (London zone: BST, 23/25-hour days, partial hour), the three at the end of
+  `ProjectionTests`, `forecastVsActual.test.js`. Seen rendered only against a made-up mock API at 375×812 and desktop
+  size. **Deploy Functions first** (new endpoint and table; the shared DTO is in `BatteryDecisionDto.cs`), then the
+  NetDaemon app (an older Functions app answers its POST with 404, so it retries every 5 minutes without harm), then
+  the frontend (a 404 reads as "no prediction kept").
 - **Deploy order:** Functions first (it links `VppEventDto`, `AxleStatusDto`, `BatteryDecisionDto` and, for the
   projection, `BatteryProjectionPointDto`, and drops
   unknown energy fields), then the NetDaemon app on each house (it then reports its public key), then the frontend,

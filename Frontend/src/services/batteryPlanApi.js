@@ -35,6 +35,33 @@ function getApiHeaders() {
 }
 
 export const batteryPlanApi = {
+  // The prediction the NetDaemon app kept for one local day ('YYYY-MM-DD'), for the forecast-vs-actual recap on a past
+  // day: { date, madeAt, points: [<the projection's hourly points>] }, or null when none was kept (204), or the
+  // Functions app does not have the endpoint yet (404). Neither shows an error toast: "no prediction" is a normal answer.
+  async getForecastSnapshot(dateKey) {
+    try {
+      const houseId = getCurrentHouseId()
+      const response = await fetch(
+        `${API_BASE_URL}/battery-forecast-snapshots?houseId=${houseId}&date=${encodeURIComponent(dateKey)}`,
+        { headers: getApiHeaders() }
+      )
+
+      if (response.status === 204 || response.status === 404) {
+        return null
+      }
+
+      if (!response.ok) {
+        throw new Error(`Failed to fetch the forecast snapshot: ${response.statusText}`)
+      }
+
+      const text = await response.text()
+      return text ? JSON.parse(text) : null
+    } catch (error) {
+      console.error('Error fetching the forecast snapshot:', error)
+      throw error
+    }
+  },
+
   // The battery controller's decisions in [from, to] (ISO 8601 UTC instants; the window may be at most 40 days),
   // oldest first: { decisions: [{ at, state, cause, reason, zoneRuleId, vppEventStart, batteryPercent }] }. The first
   // may be from before `from`: it is what was in force when the window opened. A 404 means the Functions app does not

@@ -368,6 +368,27 @@ Chart.js sizes a canvas to its parent, so with the toggles in the same parent th
 as the toggles are tall (two rows on a phone), which put the legend under whatever sat beneath it ("Show next 7 days").
 Seen rendered only against a made-up mock API at 375×812 and 1280×800, not against real data.
 
+**Forecast vs actual on a past day** (owner request, 2026-12-02; backend not yet live). On the hourly **Energy** and
+**Cost** charts, a day before today shows the prediction the app kept for it (`GET battery-forecast-snapshots?date=`,
+[batteryPlanApi.getForecastSnapshot](src/services/batteryPlanApi.js); 204 and 404 are "none kept", no toast) as the
+usual dashed forecast bars **over the real bars, at the same width** (the recap datasets are in their own stack with
+`grouped: false`, and so are the real ones while a recap is shown; otherwise Chart.js would put them side by side at
+half width, unreadable at 375px), with the [ForecastRecap](src/components/ForecastRecap.vue) panel beneath:
+"Predicted £0.75, actual £1.25; solar was 30% under forecast", a table of net cost, solar, house use, import and
+export (predicted, actual, difference), when it was made, and the caveats. Where nothing was kept it says so plainly.
+It is off on today, future days and the Battery % chart. The wiring in `BatteryView` is one composable call
+([useForecastRecap](src/composables/useForecastRecap.js): fetches once per day for the visit, ignores an answer for a day
+already left) and two chart props `recap-energy` and `recap-cost`; the sums are in
+[utils/forecastVsActual.js](src/utils/forecastVsActual.js) (tested: BST, the 23- and 25-hour days, a snapshot made late
+in the day, hours not recorded, netting the grid per hour, cost turning into income, tiny predictions). It reuses
+`forecastEnergyByHour` and `forecastCostByHour` by reading the snapshot "as of" the moment it was made. **Like for like:**
+only wall hours present on both sides are summed (the note says "Compared over N hours" when that is not the whole day);
+import and export are netted per hour on both sides, because the prediction's are gross and the history's `gridKwh` is
+net; the cost difference is money, never a percentage; a prediction under 0.5 kWh gets no percentage (December
+solar), and house use then stands in for the sentence. The prediction **leaves out the car and plans use at ×1.1**, so
+real use, import and cost run higher on a car-charging day: the panel says so and does not adjust. Seen rendered only
+against a made-up mock API at 375×812 and desktop size.
+
 **VPP earnings in costs.** Energy history points (hours, and the days from `energy-history-range`) carry
 `vppExportKwh` (net export during VPP export events) and `vppEarningsPence` (an estimate: Axle pays on smart meter
 readings). `loadDailyEnergy` and `loadMonthlyEnergy` in `BatteryView.vue` carry and sum them, the cost table

@@ -371,6 +371,10 @@ public sealed class ProjectionTests
         first.Slots[^1].Start.AddHours(first.Slots[^1].Hours).ShouldBe(new DateTimeOffset(2026, 12, 10, 0, 0, 0, TimeSpan.Zero));
     }
 
+    /// <summary>The clock of the controller <see cref="CreateController"/> last built, for a test that moves time on.</summary>
+    [ThreadStatic]
+    private static FakeTimeProvider? LastClock;
+
     private static (BatteryControlService Sut, IBatteryDecisionApiClient Decisions, IAutoPlanService Plans, IHomeBattery Battery) CreateController(
         AutoProjection? projection, bool carCharging, double? minDischarge, params BatteryZoneRule[] rules)
     {
@@ -398,7 +402,8 @@ public sealed class ProjectionTests
         services.AddSingleton<BatteryControlService>();
         ServiceProvider provider = services.BuildServiceProvider();
 
-        provider.GetRequiredService<FakeTimeProvider>().SetSpecificDateTime(Noon);
+        LastClock = provider.GetRequiredService<FakeTimeProvider>();
+        LastClock.SetSpecificDateTime(Noon);
         IHomeBattery battery = provider.GetRequiredService<IHomeBattery>();
         battery.CurrentChargePercent.Returns(50.0);
         battery.GetHomeBatteryState().Returns(BatteryState.NormalTOU);
@@ -492,6 +497,54 @@ public sealed class ProjectionTests
         await sut.SetBatteryState("unit test");
 
         await decisions.DidNotReceive().PostPlanAsync(Arg.Any<string>(), Arg.Is<BatteryPlanDto>(p => p.Projection.Count > 0));
+    }
+
+    [TestMethod]
+    public async Task TodaysPrediction_IsKeptOnce_WhateverHowManyPassesFollow()
+    {
+        (BatteryControlService sut, IBatteryDecisionApiClient decisions, _, _) = CreateController(TwoHourProjection(), false, null);
+        decisions.PostForecastSnapshotAsync(Arg.Any<string>(), Arg.Any<ForecastSnapshotDto>()).Returns(true);
+
+        await sut.SetBatteryState("unit test");
+        await Task.Delay(200);
+        await sut.SetBatteryState("unit test again");
+        await Task.Delay(200);
+
+        // The projection's hours are 13:00 and 14:00 UTC on the 2nd; the clock reads 12:10.
+        await decisions.Received(1).PostForecastSnapshotAsync("TEST", Arg.Is<ForecastSnapshotDto>(s =>
+            s.Date == "2026-12-02" && s.Points.Count == 2 && s.Points[0].At == "2026-12-02T13:00:00.0000000Z"
+            && s.MadeAt == "2026-12-02T13:00:00.0000000Z"));
+    }
+
+    [TestMethod]
+    public async Task AFailedUpload_IsTriedAgainAfterFiveMinutes_NotOnTheNextPass()
+    {
+        (BatteryControlService sut, IBatteryDecisionApiClient decisions, _, _) = CreateController(TwoHourProjection(), false, null);
+        FakeTimeProvider clock = LastClock!;
+        decisions.PostForecastSnapshotAsync(Arg.Any<string>(), Arg.Any<ForecastSnapshotDto>()).Returns(false);
+
+        await sut.SetBatteryState("unit test");
+        await Task.Delay(200);
+        await sut.SetBatteryState("unit test again");
+        await Task.Delay(200);
+        await decisions.Received(1).PostForecastSnapshotAsync(Arg.Any<string>(), Arg.Any<ForecastSnapshotDto>());
+
+        clock.SetSpecificDateTime(Noon.AddMinutes(6));
+        await sut.SetBatteryState("unit test later");
+        await Task.Delay(200);
+
+        await decisions.Received(2).PostForecastSnapshotAsync(Arg.Any<string>(), Arg.Any<ForecastSnapshotDto>());
+    }
+
+    [TestMethod]
+    public async Task WithoutAProjection_NothingIsKept()
+    {
+        (BatteryControlService sut, IBatteryDecisionApiClient decisions, _, _) = CreateController(null, false, null);
+
+        await sut.SetBatteryState("unit test");
+        await Task.Delay(100);
+
+        await decisions.DidNotReceive().PostForecastSnapshotAsync(Arg.Any<string>(), Arg.Any<ForecastSnapshotDto>());
     }
 
     [TestMethod]

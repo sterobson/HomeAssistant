@@ -107,6 +107,7 @@ in the schedules blob are synthesized into the response with the default name
 | POST | `axle-token` | From the website: `{ encryptedToken }`, the Axle token encrypted in the browser to the app's `publicKey` (RSA-OAEP SHA-256); `""` removes it. Stored only encrypted; broadcasts `axle-token-set` (no payload) |
 | GET | `axle-token` | For the app: the stored `{ encryptedToken, setAt }`, or 204 |
 | GET/POST | `battery-decisions` | What the battery controller told the inverter and why: `{ decisions: [{ at, state, cause, reason, zoneRuleId, vppEventStart, batteryPercent }] }`; GET takes `from`/`to` (≤ 40 days) and adds the decision in force at `from`. POST from the app broadcasts `battery-decisions-changed` |
+| GET/POST | `battery-forecast-snapshots` | The prediction made for each local day, for the battery page's forecast-vs-actual recap (2026-12-02): `{ date: 'yyyy-MM-dd', madeAt, points: [<the 7-day projection's hourly points on that day>] }`. GET `?date=` gives one (204 if none), or `?from=&to=` (≤ 62 days) gives `{ snapshots: [...] }`. POST from the app stores a snapshot **only if none exists for that house and day** (200 `{ success, stored }`, `stored: false` when one was already there), validates the date, `madeAt` and 1–25 points, and prunes rows older than 60 days. No SignalR event. Table `batteryforecastsnapshots`; the DTO is in the shared `BatteryDecisionDto.cs`. **Deploy this app first** |
 | GET/POST | `battery-plan` | The controller's plan: for the next VPP event, `{ generatedAt, event, points: [{ at, reservePercent, holdPercent }] }` every 15 minutes to its start; and, with an Auto zone, `slots: [{ at, hours, action, socPercent, solarKwh, loadKwh, importKwh, exportKwh, clippedKwh, reason }]` every half hour to the end of tomorrow; and, with or without an Auto zone, the 7-day `projection: [{ at, socPercent, solarKwh, loadKwh, importKwh, exportKwh, clippedKwh, costPence, action, reason, vpp }]`, one point per UTC hour from now to the end of the seventh day after today (`BatteryProjectionPointDto`, linked from `Backend/App/Shared`; stored as sent, so **deploy this app first**, or an older build drops `projection` on the next POST) (204 if none). POST from the app broadcasts `battery-plan-changed` |
 | GET | `energy-history` | One day of hourly energy data. Each hour also carries `vppExportKwh` (net kWh exported during Axle export events) and `vppEarningsPence` (that × 100p, an estimate), since 2026-12-01; older hours lack them |
 | GET | `energy-history-range` | A date range |
@@ -208,6 +209,10 @@ The DTO is the shared `Backend/App/Shared/Energy/VppEventDto.cs`.
 
 `batterydecisions` (since 2026-12-01) is partitioned by house ID with the decision's UTC time as
 `yyyyMMddHHmmssfff` row key: one row per change of the battery's commanded state, with its `Cause` and `Reason`.
+`batteryforecastsnapshots` (since 2026-12-02) is partitioned by house ID with the local date `yyyy-MM-dd` as row key
+(so rows sort by day), one row per day: `MadeAt` and `PointsJson` (the hourly points as one JSON string, at most 25 of
+them). The first row written for a day is kept (conditional add; a 409 is not an error). Built but never run against
+real storage: only the app's side is tested.
 Blob containers `axle` (`{houseId}.json`: the app's Axle status and public key, and the website's token, encrypted to
 that key; never in the clear) and `battery-plan` (`{houseId}.json`, the current VPP plan) are from the same day.
 
