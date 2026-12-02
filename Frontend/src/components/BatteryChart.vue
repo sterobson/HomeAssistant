@@ -86,18 +86,22 @@
       :month="props.month"
       :year="props.year"
     />
-    <Line v-else ref="chartRef" :data="chartData" :options="chartOptions" :plugins="[vppEventPlugin, batteryDecisionsPlugin, zoneRenderingPlugin, zoneInteractionPlugin]" />
-    <div
-      v-if="stripTooltip && !showTable"
-      class="decision-tooltip"
-      role="tooltip"
-      :style="{ left: `${stripTooltip.left}px`, top: `${stripTooltip.top}px` }"
-    >
+    <!-- The canvas gets its own box below the toggles (the chart sizes itself to its parent, so with the toggles in the
+         same parent it ran as far below it as the toggles are tall, and over whatever sits under this component) -->
+    <div v-else class="chart-canvas-area">
+      <Line ref="chartRef" :data="chartData" :options="chartOptions" :plugins="[vppEventPlugin, batteryDecisionsPlugin, zoneRenderingPlugin, zoneInteractionPlugin]" />
       <div
-        v-for="(line, index) in stripTooltip.lines"
-        :key="index"
-        :class="index === 0 ? 'decision-tooltip-title' : 'decision-tooltip-line'"
-      >{{ line }}</div>
+        v-if="stripTooltip"
+        class="decision-tooltip"
+        role="tooltip"
+        :style="{ left: `${stripTooltip.left}px`, top: `${stripTooltip.top}px` }"
+      >
+        <div
+          v-for="(line, index) in stripTooltip.lines"
+          :key="index"
+          :class="index === 0 ? 'decision-tooltip-title' : 'decision-tooltip-line'"
+        >{{ line }}</div>
+      </div>
     </div>
   </div>
 </template>
@@ -2579,11 +2583,20 @@ const chartOptions = computed(() => {
 <style scoped>
 .battery-chart-container {
   position: relative;
+  display: flex;
+  flex-direction: column;
   width: 100%;
   height: 100%;
   max-height: calc(100dvh - 160px);
   min-height: 300px;
   padding: 8px;
+}
+
+/* Everything under the mode toggles: the chart fills what is left of the container, no more */
+.chart-canvas-area {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
 }
 
 .chart-mode-toggles {

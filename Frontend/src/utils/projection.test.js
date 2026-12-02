@@ -5,6 +5,8 @@ import {
   lastProjectionDay,
   normaliseProjection,
   outlookModel,
+  dailyProjectionTotals,
+  dailyTotalsTooltipLines,
   outlookTooltipLines,
   projectionToShow
 } from './projection.js'
@@ -270,5 +272,105 @@ describe('outlookTooltipLines', () => {
   it('says only what is known for the point at now', () => {
     expect(outlookTooltipLines({ x: 1, y: 48.4, slot: null })).toEqual(['Now', 'Battery: 48%'])
     expect(outlookTooltipLines(null)).toEqual([])
+  })
+})
+
+describe('dailyProjectionTotals', () => {
+  it('adds the hours of each local day, today being only what is left of it', () => {
+    // 12:00 to 23:59 today is 12 hours, then a full day tomorrow
+    const p = projectionOf(run(START, 12 + 24, i => ({ solarKwh: 1, loadKwh: 0.5, importKwh: 0.25, exportKwh: 0.125, costPence: 10 })))
+    const days = dailyProjectionTotals(p, NOW)
+    expect(days.map(d => [d.key, d.label, d.partial, d.hours])).toEqual([
+      ['2026-12-02', 'Today', true, 12],
+      ['2026-12-03', 'Thu 3', false, 24]
+    ])
+    expect(days[0]).toMatchObject({ solarKwh: 12, houseKwh: 6, importKwh: 3, exportKwh: 1.5, costPence: 120 })
+    expect(days[1]).toMatchObject({ solarKwh: 24, houseKwh: 12, importKwh: 6, exportKwh: 3, costPence: 240 })
+  })
+
+  it('gives the 7 days after today and nothing past them', () => {
+    const p = projectionOf(run(START, 10 * 24))
+    const days = dailyProjectionTotals(p, NOW)
+    expect(days.length).toBe(8)
+    expect(days[0].key).toBe('2026-12-02')
+    expect(days[7].key).toBe('2026-12-09')
+  })
+
+  it('splits days at local midnight in summer, not at UTC midnight', () => {
+    const now = new Date('2026-06-02T20:30:00Z')
+    // 22:00Z and 23:00Z are 23:00 and 00:00 BST: the second hour is already the next local day
+    const p = projectionOf(run(Date.parse('2026-06-02T22:00:00Z'), 2, i => ({ costPence: i === 0 ? 10 : 99 })), '2026-06-02T20:00:00Z')
+    const days = dailyProjectionTotals(p, now)
+    expect(days.map(d => [d.key, d.costPence])).toEqual([['2026-06-02', 10], ['2026-06-03', 99]])
+  })
+
+  it('has a 25-hour day when the clocks go back and a 23-hour one when they go forward', () => {
+    const back = dailyProjectionTotals(projectionOf(run(Date.parse('2026-10-24T23:00:00Z'), 30), '2026-10-24T12:00:00Z'), new Date('2026-10-24T12:00:00Z'))
+    expect(back.find(d => d.key === '2026-10-25').hours).toBe(25)
+    const forward = dailyProjectionTotals(projectionOf(run(Date.parse('2026-03-28T00:00:00Z'), 60), '2026-03-28T00:00:00Z'), new Date('2026-03-28T00:10:00Z'))
+    expect(forward.find(d => d.key === '2026-03-29').hours).toBe(23)
+  })
+
+  it('works out charge and discharge hour by hour, so a battery filled and emptied in a day shows both', () => {
+    const p = projectionOf([
+      point('2026-12-03T10:00:00Z', { solarKwh: 3, loadKwh: 0.5 }),
+      point('2026-12-03T11:00:00Z', { solarKwh: 2, loadKwh: 0.5, importKwh: 0, exportKwh: 0.5 }),
+      point('2026-12-03T18:00:00Z', { solarKwh: 0, loadKwh: 1.5 }),
+      point('2026-12-03T19:00:00Z', { solarKwh: 0, loadKwh: 1, importKwh: 0.25, clippedKwh: 0 })
+    ])
+    const day = dailyProjectionTotals(p, new Date('2026-12-03T09:30:00Z'))[0]
+    expect(day.chargeKwh).toBe(3.5)
+    expect(day.dischargeKwh).toBe(2.25)
+  })
+
+  it('does not count solar that was lost as charge', () => {
+    const p = projectionOf([point('2026-12-03T12:00:00Z', { solarKwh: 5, loadKwh: 1, exportKwh: 3.68, clippedKwh: 0.32 })])
+    const day = dailyProjectionTotals(p, new Date('2026-12-03T11:30:00Z'))[0]
+    expect(day.chargeKwh).toBe(0)
+    expect(day.dischargeKwh).toBe(0)
+    expect(day.lostKwh).toBe(0.32)
+  })
+
+  it('keeps the net cost, income being negative, and the part earned in VPP events', () => {
+    const p = projectionOf([
+      point('2026-12-03T12:00:00Z', { costPence: 30 }),
+      point('2026-12-03T17:00:00Z', { costPence: -350, exportKwh: 3.68, vpp: true }),
+      point('2026-12-03T18:00:00Z', { costPence: 20 })
+    ])
+    const day = dailyProjectionTotals(p, new Date('2026-12-03T11:30:00Z'))[0]
+    expect(day.costPence).toBe(-300)
+    expect(day.vppCostPence).toBe(-350)
+    expect(day.vppExportKwh).toBe(3.68)
+  })
+
+  it('is empty without a projection or when it has all passed', () => {
+    expect(dailyProjectionTotals(null, NOW)).toEqual([])
+    expect(dailyProjectionTotals(projectionOf(run(START, 3)), new Date('2026-12-05T12:00:00Z'))).toEqual([])
+  })
+})
+
+describe('dailyTotalsTooltipLines', () => {
+  const day = {
+    key: '2026-12-03', partial: false, solarKwh: 3.04, houseKwh: 11.2, importKwh: 6.5, exportKwh: 0.4, chargeKwh: 7, dischargeKwh: 5.2,
+    lostKwh: 0, costPence: -125, vppCostPence: -380
+  }
+
+  it('lists each energy for an energy bar', () => {
+    expect(dailyTotalsTooltipLines(day, 'energy')).toEqual([
+      'Thu 3 Dec',
+      'Solar 3.0 kWh · house 11.2 kWh',
+      'Import 6.5 kWh · export 0.4 kWh',
+      'Charge 7.0 kWh · discharge 5.2 kWh'
+    ])
+  })
+
+  it('gives the net result, and what a VPP event earned, for a cost bar', () => {
+    expect(dailyTotalsTooltipLines(day, 'cost')).toEqual(['Thu 3 Dec', 'Predicted net income: £1.25', 'In VPP events: net income £3.80'])
+  })
+
+  it('says when it is only the rest of today, and mentions lost solar', () => {
+    const lines = dailyTotalsTooltipLines({ ...day, partial: true, lostKwh: 1.26, costPence: 40, vppCostPence: 0 }, 'cost')
+    expect(lines).toEqual(['Thu 3 Dec (the rest of today)', 'Predicted net cost: £0.40'])
+    expect(dailyTotalsTooltipLines({ ...day, lostKwh: 1.26 }, 'energy')).toContain('Solar lost: 1.3 kWh')
   })
 })

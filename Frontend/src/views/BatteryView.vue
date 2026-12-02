@@ -75,7 +75,7 @@
         {{ showOutlook ? 'Hide next 7 days' : 'Show next 7 days' }}
       </button>
     </div>
-    <BatteryOutlook v-if="showOutlook && outlook && !isYearlyMode && !isMonthlyMode" :model="outlook" :date-key="dateString" />
+    <BatteryOutlook v-if="showOutlook && outlook && !isYearlyMode && !isMonthlyMode" :model="outlook" :mode="outlookMode" :days="outlookDays" :date-key="dateString" />
 
     <div v-if="overlapError" class="overlap-toast">
       This zone overlaps an existing zone
@@ -164,6 +164,7 @@ import {
   lastProjectionDay,
   normaliseProjection,
   outlookModel,
+  dailyProjectionTotals,
   projectionToShow
 } from '../utils/projection.js'
 
@@ -886,6 +887,10 @@ const forecastCost = computed(() => forecastCostByHour(projection.value, dateStr
 // should show the way the history does, a day at a time, not all 7 days at once), and remembered.
 const showOutlook = ref(localStorage.getItem('battery-show-outlook') === '1')
 watch(showOutlook, (on) => localStorage.setItem('battery-show-outlook', on ? '1' : '0'))
+// It follows the chart above: the battery % line, or one bar per day of the energy (hourly energy chart) or of the
+// net cost (hourly cost chart).
+const outlookMode = computed(() => (chartMode.value === 'energy' ? 'energy' : chartMode.value === 'cost-hourly' ? 'cost' : 'battery'))
+const outlookDays = computed(() => dailyProjectionTotals(projection.value, now.value))
 const outlook = computed(() =>
   outlookModel(projection.value, vppEvents.value, Number.isFinite(liveBatteryPercent.value) ? liveBatteryPercent.value : null, now.value)
 )
