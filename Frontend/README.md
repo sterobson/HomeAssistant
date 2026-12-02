@@ -122,6 +122,26 @@ when two devices share a name.
 There is no `/settings` route. Settings is a menu component, `SettingsMenu.vue`, which is
 also where OTA updates are triggered.
 
+## Installing as a phone app
+
+`App.vue` swaps the manifest, favicon, apple-touch-icon and theme colour per page, so Home (`manifest.json`),
+Heating (`manifest-heating.json`) and Battery (`manifest-battery.json`) each install as their own app.
+
+- **Each manifest's `id` equals its `start_url`** (JSON can't carry comments, so it is noted here): without an `id`
+  Chrome derives the app's identity from `start_url`, so stating it keeps the apps already installed the same app. Don't
+  change an `id` or `start_url` casually, or the installed copies are treated as a different app.
+- Every icon is listed twice, `purpose: "any"` (the plain icon) and `purpose: "maskable"` (`*-maskable-192/512.png`:
+  artwork at 60% of the icon on a solid background, inside Android's central safe zone, since the launcher crops the
+  rest). `npm run generate-icons` makes both from the SVGs.
+- The page is drawn edge to edge (`viewport-fit=cover` in `index.html`), so it must keep clear of the notch, status bar
+  and gesture bar itself. `index.html` defines `--safe-top`, `--safe-right`, `--safe-bottom` and `--safe-left` (the
+  `env(safe-area-inset-*)` values, all 0 in an ordinary browser tab). The app header grows by `--safe-top`, `.app-main`
+  and the guest page pad by the others, modal overlays use `max(1rem, var(--safe-*))`, and the full-screen mobile modals
+  are shortened by the top and bottom insets. **A new fixed or bottom-anchored element, or a new modal overlay, should do
+  the same.** To try it without a phone, set the variables from the console
+  (`document.documentElement.style.setProperty('--safe-top', '44px')`), or emulate real insets over the DevTools protocol
+  (`Emulation.setSafeAreaInsetsOverride`).
+
 ## Layout
 
 ```
@@ -140,6 +160,11 @@ structured JSON such as battery zone rules.
 `useApiErrors`, `useAppUpdate`, `useBatteryRules`, `useDeviceSettings`, `useFormatting`,
 `useSettings`, `useSignalR`, `useTheme`, `useToday`. (`useHeatingConfig` went with the Heating 2 page,
 removed 2026-10-22.)
+
+`reportApiError` (`useApiErrors`) feeds the red error bar under the header, and **shows only one error at a time**
+(owner, 2026-12-02): with the server unreachable every request fails together, and a bar per request was noise. An error
+that arrives while one is showing is dropped from the bar (each call site has already logged it to the console); the
+next shows once the first is dismissed or times out after 8 s.
 
 `useDeviceSettings` also owns the boiler control path (`boilerControlPath`,
 `saveBoilerControlPath`, `BOILER_CONTROL_PATHS`), surfaced on the heating page as

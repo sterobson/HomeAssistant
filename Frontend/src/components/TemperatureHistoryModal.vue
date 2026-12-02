@@ -385,7 +385,7 @@ const handleTodayClick = () => {
   align-items: center;
   justify-content: center;
   z-index: 1000;
-  padding: 20px;
+  padding: max(20px, var(--safe-top)) max(20px, var(--safe-right)) max(20px, var(--safe-bottom)) max(20px, var(--safe-left));
 }
 
 .modal-content {
@@ -485,6 +485,7 @@ const handleTodayClick = () => {
   display: flex;
   align-items: center;
   justify-content: center;
+  padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
   z-index: 2000;
 }
 
@@ -792,12 +793,12 @@ const handleTodayClick = () => {
 
 @media (max-width: 768px) {
   .modal-overlay {
-    padding: 0;
+    padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
   }
 
   .modal-content {
     max-width: 100%;
-    max-height: 100vh;
+    max-height: calc(100vh - var(--safe-top) - var(--safe-bottom));
     border-radius: 0;
   }
 

@@ -1160,7 +1160,7 @@ function handleDelete(ruleId) {
 .battery-view {
   display: flex;
   flex-direction: column;
-  height: calc(100dvh - 60px);
+  height: calc(100dvh - 60px - var(--safe-top) - var(--safe-bottom));
   width: 100%;
   position: relative;
   overflow-y: auto;
