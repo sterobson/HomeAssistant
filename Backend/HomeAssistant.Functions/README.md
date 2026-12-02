@@ -137,6 +137,8 @@ anything else, so a command this app accepts is not necessarily run.
 | POST | `house-devices/watch` | From the page, on opening and every 4 minutes: sends `house-devices-watch`, and the app streams states for the next 10 minutes |
 | POST | `house-devices/states` | From the NetDaemon app: a batch of `{ entityId, state }` (at most 500), relayed as `house-device-states`, not stored |
 | POST | `house-devices/command` | From the page: `{ entityId, action }`, action one of `turn_on`, `turn_off`, `toggle`, `press`. Relayed as `house-device-command` with a new `commandId`, which it returns |
+| POST | `battery-scenario` | From the battery page's "What if?" panel: `{ loadFactor (0.5–2), solarFactor (0–1.5), exportAllowed }`, checked here (400 otherwise). Stores nothing: relays `battery-scenario-request` (with a new `requestId`, which it returns) to the NetDaemon app, which re-plans the 7 days with those inputs. `BatteryScenarioDto` is linked from `Backend/App/Shared`: deploy this app first |
+| POST | `battery-scenario/result` | From the NetDaemon app: `{ requestId, ok, error, retry, generatedAt, projection: [BatteryProjectionPointDto] }` (up to 400 points), relayed as `battery-scenario-result` and not stored. The app always answers, with `ok: false` and a reason when it cannot, so the page's timeout means the app did not answer |
 | POST | `house-devices/command-result` | From the NetDaemon app: `{ commandId, entityId, ok, message }`, relayed as `house-device-command-result` |
 
 `device-batteries` is not the SolaX home battery; that is `battery-history` above, pushed
@@ -237,6 +239,8 @@ Events emitted by this project, in full:
 | `axle-token-set` | `SetAxleToken` (the app then fetches `axle-token`) |
 | `battery-decisions-changed` | `PostBatteryDecisions` |
 | `battery-plan-changed` | `SetBatteryPlan` |
+| `battery-scenario-request` | `RequestBatteryScenario` (aimed at the **hardware app**) |
+| `battery-scenario-result` | `PostBatteryScenarioResult` (aimed at the browser, matched by `requestId`) |
 | `start-power-monitor` | `StartPowerMonitor` |
 | `power-snapshot` | `PostPowerSnapshot` |
 | `update-available` | `SetDesiredAppVersion` |
@@ -247,6 +251,6 @@ Events emitted by this project, in full:
 | `house-device-command` | `SendHouseDeviceCommand` |
 | `house-device-command-result` | `PostHouseDeviceCommandResult` |
 
-The `backfill-*`, `start-power-monitor`, `house-devices-watch` and `house-device-command` events are commands aimed
+The `backfill-*`, `start-power-monitor`, `house-devices-watch`, `house-device-command` and `battery-scenario-request` events are commands aimed
 at the **hardware app**, not the browser: the API has no Home Assistant access, so it asks the NetDaemon
 app to do the work and push results back.

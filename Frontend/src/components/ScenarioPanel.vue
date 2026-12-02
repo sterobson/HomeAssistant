@@ -127,10 +127,10 @@ function undoPreset(preset) {
   bottom: 0;
   transform: translateX(-50%);
   width: min(100%, 520px);
-  max-height: 60dvh;
+  max-height: 65dvh;
   overflow-y: auto;
   box-sizing: border-box;
-  padding: 0.75rem 1rem calc(0.75rem + var(--safe-bottom, 0px));
+  padding: 0.75rem 1rem 0;
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
   border-bottom: none;
@@ -227,7 +227,7 @@ function undoPreset(preset) {
 
 .slider {
   width: 100%;
-  height: 2rem;
+  height: 1.75rem;
   margin: 0.1rem 0 0;
   accent-color: var(--color-primary);
 }
@@ -264,13 +264,17 @@ function undoPreset(preset) {
   color: var(--text-secondary);
 }
 
+/* Stays in view whatever the screen's height: what the app is doing and the way back to the real forecast. */
 .panel-footer {
+  position: sticky;
+  bottom: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  margin-top: 0.6rem;
-  padding-top: 0.6rem;
+  margin: 0.6rem -1rem 0;
+  padding: 0.6rem 1rem calc(0.6rem + var(--safe-bottom, 0px));
+  background: var(--bg-secondary);
   border-top: 1px solid var(--border-color);
 }
 

@@ -627,6 +627,26 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   event with only manual rules the controller's reserve/hold/charge preparation (the projection self-uses until the
   event); the 1.1× use margin is in its energy and cost figures. Tests: `ProjectionTests`. Frontend: see
   [Frontend/README.md](Frontend/README.md) ("The 7-day projection").
+- **"What if?" scenarios** (owner, 2026-12-02; built, not yet deployed; seen only against a made-up stub API, never the
+  real app): the battery page's "What if?" panel re-plans the 7 days with use ×0.5–2, solar ×0–1.5 and/or export off, and
+  draws that in place of the live prediction. The planner is C# and cannot run in the browser, so the page asks the app:
+  `POST battery-scenario` (Functions; checks the ranges, returns `{ requestId }`) relays `battery-scenario-request` over
+  SignalR, [BatteryScenarioService](Backend/App/Services/Energy/Auto/BatteryScenarioService.cs) (started from `EnergyApp`,
+  so it shares the controller's `AutoPlanService`) answers through `POST battery-scenario/result`, which relays
+  `battery-scenario-result` with the same hourly `projection` points as `battery-plan`. Nothing is stored. The page matches
+  the answer by `requestId` and says "The house app did not answer" after 20 s. **It cannot disturb the battery:**
+  `AutoPlanService.GetScenarioProjectionAsync` plans from a copy of the controller's last projection request, scales the slots
+  after they are built ([ProjectionScenario](Backend/App/Services/Energy/Auto/ProjectionScenario.cs)), and never sets `Latest`,
+  `LatestProjection` or the intervals (`AScenario_NeverTouchesTheLiveProjectionOrPlan`); the shared lock is held only while
+  the slots are built, and planning runs outside it. One at a time (an overlapping request is refused with `retry`), at
+  least 3 s apart, and only from a request under 30 minutes old; every refusal is still answered, with a reason. **"No
+  export" is the inverter's export limit set to 0, not a price:** forced exports (a VPP event, an export zone) are rewritten
+  too (`IsVppExport` off, `ExportTo` → `SelfUseOnly`), because the planner's Export action against a closed grid would clip
+  the solar surplus instead of storing it and still call the hour a "VPP export event" (`NoExport_AMiddayVppEventWith…`).
+  Not changed by a scenario: prices, Octopus dispatches, the starting charge and the 1.1× use margin. The day charts'
+  VPP bands and the planned-VPP lines still come from the real events while a no-export what-if is shown. Tests:
+  `BatteryScenarioTests`, `scenario.test.js`. The DTO is [BatteryScenarioDto.cs](Backend/App/Shared/Energy/BatteryScenarioDto.cs),
+  linked into Functions (it re-checks the ranges). Frontend: see [Frontend/README.md](Frontend/README.md) ("What if?").
 - **Deploy order:** Functions first (it links `VppEventDto`, `AxleStatusDto`, `BatteryDecisionDto` and, for the
   projection, `BatteryProjectionPointDto`, and drops
   unknown energy fields), then the NetDaemon app on each house (it then reports its public key), then the frontend,
