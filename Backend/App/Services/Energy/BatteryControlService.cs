@@ -51,8 +51,14 @@ internal class BatteryControlService
     private AutoPlan? _publishedAutoPlan;
     private AutoProjection? _publishedProjection;
 
-    /// <summary>Set when rules or VPP events change, so the next pass re-makes the 7-day projection at once.</summary>
+    /// <summary>Set when rules, VPP events or usage boosts change, so the next pass re-makes the 7-day projection at once.</summary>
     private bool _forceProjection;
+
+    /// <summary>Set when the owner's usage boosts change, so the next pass re-makes the Auto plan at once too (it is otherwise made at most once a minute).</summary>
+    private bool _forceAutoPlan;
+
+    /// <summary>The usage boosts the plans were last told about (<see cref="UsageBoosts.Key"/>), to notice a change.</summary>
+    private string _usageBoostsKey = string.Empty;
     private VppEvent? _lastPlanEvent;
     private VppBatteryFacts? _lastPlanFacts;
     private IReadOnlyList<PricePoint>? _lastPlanPrices;
@@ -159,6 +165,36 @@ internal class BatteryControlService
             catch (ObjectDisposedException)
             {
                 _logger.LogDebug("Ignoring RulesUpdated callback - app context has been disposed");
+            }
+        };
+
+        // The owner added, changed or cancelled a usage boost (2026-12-02): they ride in the device settings, so this is the
+        // "device-settings-changed" event. Re-plan at once, the Auto plan and the projection both, rather than at the next
+        // check; any other settings change is left alone.
+        _deviceSettingsPersistence.SettingsUpdated += async () =>
+        {
+            try
+            {
+                string key = UsageBoosts.Key(UsageBoosts.Current((await _deviceSettingsPersistence.GetSettingsAsync())?.Battery?.UsageBoosts,
+                    _timeProvider.GetUtcNow()));
+                if (key == _usageBoostsKey)
+                {
+                    return;
+                }
+
+                _usageBoostsKey = key;
+                _forceProjection = true;
+                _forceAutoPlan = true;
+                _logger.LogInformation("Usage boosts changed via device settings, re-planning");
+                await SetBatteryState("usage boosts changed");
+            }
+            catch (ObjectDisposedException)
+            {
+                _logger.LogDebug("Ignoring SettingsUpdated callback - app context has been disposed");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error handling a usage boost change");
             }
         };
 
@@ -573,7 +609,7 @@ internal class BatteryControlService
             if (isAuto && homeBatteryChargePct.HasValue)
             {
                 autoSlot = await GetAutoSlotAsync(activeZone!, resolvedZones, homeBatteryChargePct.Value, currentHomeBatteryState,
-                    isCarCharging, force: isCarCharging != _previousIsCarCharging);
+                    isCarCharging, force: isCarCharging != _previousIsCarCharging || _forceAutoPlan);
                 if (autoSlot != null)
                 {
                     desiredHomeBatteryState = ToBatteryState(autoSlot.Action, isCarCharging);
@@ -639,6 +675,7 @@ internal class BatteryControlService
             await UpdateProjectionAsync(resolvedZones, activeZone, homeBatteryChargePct, desiredHomeBatteryState, isCarCharging,
                 force: _forceProjection || isCarCharging != _previousIsCarCharging);
             _forceProjection = false;
+            _forceAutoPlan = false;
 
             if (!_inverterPublishReady)
             {
@@ -787,7 +824,9 @@ internal class BatteryControlService
         DeviceSettingsDto? settings = await _deviceSettingsPersistence.GetSettingsAsync();
         double floorPercent = settings?.Battery?.MinDischargePercent ?? VppDefaultFloorPercent;
         double exportLimitW = _homeBattery.MaximumExportRateW > 0 ? _homeBattery.MaximumExportRateW : VppDefaultExportLimitW;
-        VppBatteryFacts facts = new(_homeBattery.BatteryCapacitykWh, exportLimitW, floorPercent, VppHouseLoadKw, VppMaxChargeKw);
+        // The owner's usage boosts count as house draw: one over the event raises what it needs, one before it what is held back.
+        List<UsageBoost> boosts = UsageBoosts.Current(settings?.Battery?.UsageBoosts, nowUtc);
+        VppBatteryFacts facts = new(_homeBattery.BatteryCapacitykWh, exportLimitW, floorPercent, VppHouseLoadKw, VppMaxChargeKw, boosts);
         List<PricePoint> prices = BuildPricePoints();
         (_lastPlanEvent, _lastPlanFacts, _lastPlanPrices) = (nextEvent, facts, prices);
         PublishPlanIfDue(nextEvent, facts, prices);

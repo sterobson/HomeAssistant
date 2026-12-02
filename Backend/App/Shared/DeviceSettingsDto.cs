@@ -74,6 +74,30 @@ public class BatterySettingsDto
     public int? MaxChargeCurrentAmps { get; set; }
     public int? BatteryFullPercent { get; set; }
     public int? MinDischargePercent { get; set; }
+
+    /// <summary>
+    /// The owner's "usage boosts" (2026-12-02): extra electricity they will use at a known time ("4 kWh between 16:00 and
+    /// 18:00 today"), which the Auto plan and the 7-day projection add to the house's use and the VPP event planner counts
+    /// as house draw. One-offs: a boost that has ended is ignored by the app and the page removes it soon after. <c>null</c>
+    /// or empty means none. Delivered by the existing device-settings change event. Keep in step with the copy in the
+    /// Functions project, or a save drops them.
+    /// </summary>
+    public List<UsageBoostDto>? UsageBoosts { get; set; }
+}
+
+/// <summary>One usage boost: <see cref="Kwh"/> used evenly between <see cref="Start"/> and <see cref="End"/>. Keep in step with the Functions copy.</summary>
+public class UsageBoostDto
+{
+    public string Id { get; set; } = string.Empty;
+
+    /// <summary>Energy used over the whole window, kWh, above the house's usual use. Greater than 0.</summary>
+    public double Kwh { get; set; }
+
+    /// <summary>When it starts, ISO 8601 (an instant; the page writes UTC).</summary>
+    public string Start { get; set; } = string.Empty;
+
+    /// <summary>When it ends, ISO 8601, later than the start. The boost expires by itself then.</summary>
+    public string End { get; set; } = string.Empty;
 }
 
 public class HeatingSettingsDto

@@ -115,6 +115,13 @@ public class BatteryProjectionPointDto
     /// </summary>
     public double CarKwh { get; set; }
 
+    /// <summary>
+    /// The part of <see cref="LoadKwh"/> that is the owner's "usage boosts" (extra energy they said they would use,
+    /// 2026-12-02), 0 when none fall in the hour. Already inside <see cref="LoadKwh"/>, exactly. Linked into the
+    /// Functions app, which stores it as it is: deploy it first or an older build drops the field.
+    /// </summary>
+    public double BoostKwh { get; set; }
+
     public double ImportKwh { get; set; }
 
     public double ExportKwh { get; set; }
@@ -170,7 +177,7 @@ public class BatteryPlanSlotDto
     /// <summary>Planned charge at the end of the slot.</summary>
     public double SocPercent { get; set; }
 
-    /// <summary>Forecast solar and house use (without the car) in the slot, as planned (use ×1.1).</summary>
+    /// <summary>Forecast solar and house use (without the car, with any usage boost added exactly) in the slot, as planned (use ×1.1).</summary>
     public double SolarKwh { get; set; }
 
     public double LoadKwh { get; set; }
