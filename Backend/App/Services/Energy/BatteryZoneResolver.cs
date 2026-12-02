@@ -12,6 +12,13 @@ public class ResolvedZone
     public int TargetPercent { get; set; }
     public bool IsSmart { get; set; }
     public bool GraduatedTarget { get; set; }
+
+    /// <summary>
+    /// The stand-in for "no zone covers this time" when the owner chose Auto for the gaps (see
+    /// <see cref="BatteryZoneRules.DefaultBehaviour"/>): all day, empty <see cref="RuleId"/>, never in the resolved list,
+    /// and only ever picked when no drawn zone applies.
+    /// </summary>
+    public bool IsDefault { get; set; }
 }
 
 public static class BatteryZoneResolver

@@ -56,7 +56,7 @@ export function drawAutoZoneArea(ctx, chartArea, seg, colour, { pending = false,
  *
  * @param {{ startPx: number, endPx: number, floorY: number }} seg
  * @param {string|null} label - the full label, or null for a segment that carries none
- * @param {string} shortLabel
+ * @param {string|string[]|null} shortLabel - the shorter label, or several, widest first, tried in turn
  * @param {{ colour: string, labelBackground: string, labelText: string }} colours
  */
 export function drawAutoZoneFloor(ctx, chartArea, seg, label, shortLabel, colours) {
@@ -76,9 +76,14 @@ export function drawAutoZoneFloor(ctx, chartArea, seg, label, shortLabel, colour
 
   if (label) {
     ctx.font = 'bold 11px sans-serif'
+    // The full label if it fits, else the first of the shorter ones (a string, or a list widest first) that does
     let text = null
-    if (width > ctx.measureText(label).width + 16) text = label
-    else if (shortLabel && width > ctx.measureText(shortLabel).width + 8) text = shortLabel
+    if (width > ctx.measureText(label).width + 16) {
+      text = label
+    } else {
+      const fallbacks = Array.isArray(shortLabel) ? shortLabel : [shortLabel]
+      text = fallbacks.find(candidate => candidate && width > ctx.measureText(candidate).width + 8) || null
+    }
 
     if (text) {
       const padX = 6

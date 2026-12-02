@@ -99,7 +99,7 @@ in the schedules blob are synthesized into the response with the default name
 | POST | `battery-history-backfill` | Request a backfill |
 | POST | `battery-history-replace` | Replace a range |
 | GET/POST | `battery-pricing` | Octopus price history. POST broadcasts `battery-pricing-changed` `{ date }` (since 2026-12-02; deploy this app first) |
-| GET/POST | `battery-rules` | Battery zone rules |
+| GET/POST | `battery-rules` | Battery zone rules: `{ rules: [...], defaultBehaviour, defaultAutoMinPercent }`. The last two (since 2026-12-02, **not yet deployed**) are what the battery does at times no zone covers: `"auto"` (the app's Auto planner, keeping at least `defaultAutoMinPercent`, 0–100) or `"selfUse"`. **Missing means Auto at 20%**, so a house that never chose (or whose blob has neither field) runs Auto in its gaps once its NetDaemon app has the setting. POST validates them (400 on any other behaviour or an out-of-range percentage) and, when a save carries neither field, as one from an older page does, keeps the stored values rather than resetting them (`Models/BatteryDefaultSettings.cs`); a GET with no blob returns neither. `Models/BatteryZoneRuleDto.cs` is a separate copy of the app's `Shared` DTO: **deploy this app first**, or a save drops the two fields. POST broadcasts `battery-rules-changed` |
 | GET | `vpp-events` | Axle VPP grid events overlapping `from`–`to` (ISO 8601; default 31 days ago to 2 days ahead, at most 400 days): `{ events: [{ start, end, direction, optedOut, cancelled, firstSeen, updatedAt }] }` (since 2026-12-01) |
 | POST | `vpp-events` | The NetDaemon app uploads each event it sees from Axle, `{ events: [...] }`; stored by start time, so a re-upload replaces |
 | GET | `axle-status` | The house's app's Axle status: `{ publicKey, tokenSource, tokenSetAt, lastPollAt, lastPollOk, lastError, reportedAt, pendingToken }` (since 2026-12-01) |
@@ -170,6 +170,12 @@ as the app read them from the Home Assistant Supervisor: optional query paramete
 nothing for them (the row is replaced), so an older app shows no watchdog on the website rather than a wrong
 one. Backward compatible both ways, but **deploy the Functions app before the NetDaemon app**, or the new app's
 report is stored without them.
+
+**Deploying the "outside zones" battery setting** (2026-12-02): Functions first (it must know `defaultBehaviour` and
+`defaultAutoMinPercent` on `battery-rules`, or a save from the page drops them), then the NetDaemon app on each house,
+then the website. Until a house's app is updated it ignores the setting and keeps self-use in its gaps, while the page
+(already updated) draws them as Auto: for that window the chart and the house disagree. Once a house's app has it, a
+house with no saved choice (missing = Auto at 20%) runs Auto in every gap, Kevin's included, whatever its owner did.
 
 ### Health and real-time
 

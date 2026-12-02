@@ -355,6 +355,23 @@ with no real data yet (the current hour shows the forecast for the rest of it). 
 VPP events and the prediction, never battery or energy history, and never asks the app to backfill. Only the zone
 editor has been seen rendered; the Auto zone on the chart has not yet been drawn against real data.
 
+**Outside zones** (owner, 2026-12-02; built, not deployed; seen rendered at 375×812 and desktop size against a stub
+API, never against a real house). What the battery does at times no zone covers: **Self-use** (the inverter's own, as
+before) or **Auto, keep at least N%** (the app's planner, default 20%). **Auto is the default**: a house whose rules
+blob has no `defaultBehaviour` reads as Auto at 20%, in the page and in the NetDaemon app alike (`outsideZonesFromApi`).
+The setting lives in the zones list (`ZonesListModal`, "Outside zones", two radio rows; the number commits on change
+or Enter and snaps into 0–100) and is saved in the same blob as the rules: `useBatteryRules` holds
+`outsideZones: { behaviour: 'auto' | 'selfUse', autoMinPercent }`, caches it beside the rules, posts it as
+`{ rules, defaultBehaviour, defaultAutoMinPercent }` on **every** save (the blob is replaced whole, so leaving it out
+would reset a saved self-use) and reverts it with the rules when a save fails. On the Battery % chart the gaps are drawn
+as Auto zones marked "Auto (default), keeps at least N%" (falling back to "Auto (default) ≥ N%" and then "Auto ≥ N%"
+as the stretch narrows): `uncoveredZones` in [utils/batteryZones.js](src/utils/batteryZones.js) (tested) is the
+complement of every zone, a drawn Auto zone included (it keeps its own minimum), as stand-in zones with `isDefault`.
+They are **drawn only**: the chart's click, hover, drag and smart-selection still read `props.zones`, so clicking a gap
+still starts a new zone, and the stand-ins carry no edge icons. Self-use draws nothing, as before. The usage boost
+modal's "Auto zones plan around boosts" note counts the default (`hasAutoAnywhere`). Back-end: see "Outside zones" in
+the root `CLAUDE.md`.
+
 **The inverter warning** (2026-12-02). `GET battery-plan` carries `inverter` while the inverter is locked or ignoring the
 battery's commands (HOME-ASSISTANT.md gotcha 40); [utils/inverterStatus.js](src/utils/inverterStatus.js) (`inverterWarning`, tested) turns the
 **raw** response into the red notice above the chart in `BatteryView.vue`, because `normaliseBatteryPlan` drops a plan with no VPP event.

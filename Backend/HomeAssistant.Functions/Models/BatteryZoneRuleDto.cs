@@ -3,6 +3,12 @@ namespace HomeAssistant.Functions.Models;
 public class BatteryZoneRulesDto
 {
     public List<BatteryZoneRuleDto> Rules { get; set; } = [];
+
+    // What the battery does at times no zone covers ("auto" or "selfUse"), and the least charge Auto keeps there. Null
+    // means not chosen: the app reads that as Auto at 20%. Keep in step with Backend/App/Shared/Energy/BatteryZoneRuleDto.cs:
+    // this copy must know the fields, or a save drops them.
+    public string? DefaultBehaviour { get; set; }
+    public int? DefaultAutoMinPercent { get; set; }
 }
 
 public class BatteryZoneRuleDto

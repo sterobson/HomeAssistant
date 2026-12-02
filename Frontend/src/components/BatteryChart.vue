@@ -119,7 +119,9 @@ import {
   zoneAtMinute,
   zoneChartLabel,
   zoneShortChartLabel,
-  zonesInDrawOrder
+  zonesInDrawOrder,
+  zoneChartLabelFallbacks,
+  uncoveredZones
 } from '../utils/batteryZones.js'
 import { drawAutoZoneArea, drawAutoZoneFloor } from '../utils/batteryZonesCanvas.js'
 import { netCostPence, vppEarningsPence, vppEventLabel, VPP_ESTIMATE_NOTE } from '../utils/vppEvents.js'
@@ -212,6 +214,13 @@ const props = defineProps({
   pendingRuleIds: {
     type: Set,
     default: () => new Set()
+  },
+  // What happens at times no zone covers: { behaviour: 'auto' | 'selfUse', autoMinPercent }. With Auto, the gaps are
+  // drawn as Auto zones marked as the default (utils/batteryZones.js → uncoveredZones); they are drawn only, so a click
+  // on a gap still starts a new zone.
+  outsideZones: {
+    type: Object,
+    default: null
   },
   // Axle VPP events on this day, already mapped to minutes of the day (utils/vppEvents.js → vppBandsForDay):
   // [{ startMinutes, endMinutes, direction, optedOut }]
@@ -372,8 +381,15 @@ watch(() => props.vppBands, () => {
   chartRef.value?.chart?.update('none')
 })
 
+// The zones as drawn: the gaps' stand-ins (Auto by default, first, so everything else paints over them), then the zones.
+// Clicks, hover and drags use props.zones alone.
+function zonesToDraw() {
+  const gaps = props.outsideZones ? uncoveredZones(props.zones, props.outsideZones) : []
+  return gaps.length > 0 ? [...gaps, ...props.zones] : props.zones
+}
+
 // Force chart re-render when zones change (vue-chartjs only watches data/options)
-watch(() => props.zones, () => {
+watch(() => [props.zones, props.outsideZones], () => {
   chartRef.value?.chart?.update('none')
 }, { deep: true })
 
@@ -794,7 +810,7 @@ const zoneRenderingPlugin = {
   beforeDatasetsDraw(chart) {
     if (props.chartMode !== 'battery') return
 
-    const zones = props.zones
+    const zones = zonesToDraw()
     const ctx = chart.ctx
     const chartArea = chart.chartArea
     const xScale = chart.scales.x
@@ -976,7 +992,7 @@ const zoneRenderingPlugin = {
   afterDatasetsDraw(chart) {
     if (props.chartMode !== 'battery') return
 
-    const zones = props.zones
+    const zones = zonesToDraw()
     const ctx = chart.ctx
     const chartArea = chart.chartArea
     const xScale = chart.scales.x
@@ -1024,7 +1040,7 @@ const zoneRenderingPlugin = {
       if (isAuto) {
         // The floor it keeps and its label; no arrow
         drawAutoZoneFloor(ctx, chartArea, { startPx, endPx, floorY: targetY },
-          isLargest ? zoneChartLabel(zone) : null, zoneShortChartLabel(zone), {
+          isLargest ? zoneChartLabel(zone) : null, zoneChartLabelFallbacks(zone), {
             colour: themeColors.value.auto,
             labelBackground: themeColors.value.bgTertiary,
             labelText: themeColors.value.textPrimary
@@ -1155,7 +1171,8 @@ const zoneRenderingPlugin = {
       // Boundary type icons at zone edges (an Auto zone's along the bottom, like an import zone's)
       const iconSize = 14
       const iconPad = 3
-      const edges = [
+      // None for the default's gaps: their edges are the neighbouring zones' edges, which carry the icons
+      const edges = seg.isDefault ? [] : [
         { px: startPx, type: seg.startTimeType },
         { px: endPx, type: seg.endTimeType }
       ]

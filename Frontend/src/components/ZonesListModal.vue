@@ -32,6 +32,38 @@
         </button>
       </div>
 
+      <!-- What the battery does at times no zone covers: the inverter's own self-use, or Auto keeping at least N%
+           (owner, 2026-12-02; Auto is the default). Saved with the rules. -->
+      <div class="outside-zones" data-testid="outside-zones" role="radiogroup" aria-labelledby="outside-zones-title">
+        <div id="outside-zones-title" class="outside-zones-title">Outside zones</div>
+        <p class="outside-zones-help">What the battery does at times no zone covers.</p>
+        <label class="outside-choice" :class="{ selected: behaviour === 'selfUse' }">
+          <input type="radio" name="outside-zones" value="selfUse" :checked="behaviour === 'selfUse'" @change="choose('selfUse')" />
+          <span class="outside-choice-text">Self-use</span>
+        </label>
+        <label class="outside-choice outside-choice-auto" :class="{ selected: behaviour === 'auto' }">
+          <input type="radio" name="outside-zones" value="auto" :checked="behaviour === 'auto'" @change="choose('auto')" />
+          <span class="outside-choice-text">Auto, keep at least</span>
+          <span class="outside-percent">
+            <input
+              v-model="minDraft"
+              class="outside-percent-input"
+              type="number"
+              inputmode="numeric"
+              :min="MIN_PERCENT_RANGE.min"
+              :max="MIN_PERCENT_RANGE.max"
+              step="1"
+              aria-label="Least charge Auto keeps outside zones, in percent"
+              data-testid="outside-min-percent"
+              @focus="choose('auto')"
+              @change="commitMin"
+              @keydown.enter.prevent="commitMin"
+            />
+            <span aria-hidden="true">%</span>
+          </span>
+        </label>
+      </div>
+
       <!-- An Auto zone may cover manual zones, which the chart's click and drag cannot start, so it is added here:
            all day (00:00 to 00:00) by default, editable like any zone. -->
       <div class="zones-list-footer">
@@ -42,14 +74,19 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { formatMinutesAsTime } from '../utils/time.js'
-import { zoneActionLabel } from '../utils/batteryZones.js'
+import { zoneActionLabel, clampAutoMinPercent, isOutsideZonesAuto, MIN_PERCENT_RANGE } from '../utils/batteryZones.js'
 
 const props = defineProps({
   rules: {
     type: Array,
     required: true
+  },
+  // What happens at times no zone covers: { behaviour: 'auto' | 'selfUse', autoMinPercent }
+  outsideZones: {
+    type: Object,
+    default: () => ({ behaviour: 'auto', autoMinPercent: 20 })
   },
   resolvedZones: {
     type: Array,
@@ -61,7 +98,26 @@ const props = defineProps({
   }
 })
 
-const emit = defineEmits(['cancel', 'edit', 'add-auto'])
+const emit = defineEmits(['cancel', 'edit', 'add-auto', 'update-outside-zones'])
+
+const behaviour = computed(() => (isOutsideZonesAuto(props.outsideZones) ? 'auto' : 'selfUse'))
+const minPercent = computed(() => clampAutoMinPercent(props.outsideZones && props.outsideZones.autoMinPercent))
+
+// The number being typed, committed on change or Enter; an empty or out-of-range entry snaps back into range
+const minDraft = ref(minPercent.value)
+watch(minPercent, value => { minDraft.value = value })
+
+function choose(next) {
+  if (next === behaviour.value) return
+  emit('update-outside-zones', { behaviour: next, autoMinPercent: minPercent.value })
+}
+
+function commitMin() {
+  const value = clampAutoMinPercent(minDraft.value)
+  minDraft.value = value
+  if (value === minPercent.value && behaviour.value === 'auto') return
+  emit('update-outside-zones', { behaviour: 'auto', autoMinPercent: value })
+}
 
 const ruleTypeLabels = {
   'fixed-time': 'Fixed time',
@@ -270,6 +326,72 @@ const items = computed(() => {
   font-size: 0.78rem;
   font-variant-numeric: tabular-nums;
   color: var(--text-primary);
+}
+
+.outside-zones {
+  padding: 0.75rem 1rem 0.5rem;
+  border-top: 1px solid var(--border-color);
+}
+
+.outside-zones-title {
+  font-weight: 600;
+  font-size: 0.95rem;
+  color: var(--text-primary);
+}
+
+.outside-zones-help {
+  margin: 0.15rem 0 0.5rem;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.outside-choice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  min-height: 44px;
+  padding: 0.4rem 0.75rem;
+  margin: 0.3rem 0;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+  border-left: 4px solid var(--border-color);
+  border-radius: 8px;
+  cursor: pointer;
+  color: var(--text-primary);
+}
+
+.outside-choice.selected {
+  border-color: var(--color-auto, #7986cb);
+  background: var(--bg-secondary);
+}
+
+.outside-choice input[type='radio'] {
+  accent-color: var(--color-auto, #7986cb);
+  margin: 0;
+}
+
+.outside-choice-text {
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.outside-percent {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.9rem;
+}
+
+.outside-percent-input {
+  width: 4.2rem;
+  padding: 0.3rem 0.4rem;
+  font-size: 1rem;
+  text-align: right;
+  color: var(--text-primary);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
 }
 
 .zones-list-footer {
