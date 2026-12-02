@@ -46,33 +46,57 @@
     <p v-if="error" class="result result--error" role="alert">{{ error }}</p>
 
     <!-- Which kinds, for this device -->
-    <h3 class="group-title" id="notification-types-title">Send me notifications about</h3>
-    <p class="helper">These choices are for this device only.</p>
-    <ul class="switch-list" aria-labelledby="notification-types-title">
-      <li v-for="type in NOTIFICATION_TYPES" :key="type.id">
+    <h3 class="section-title">Send this device notifications about</h3>
+    <p class="helper">These choices are for this device only. Other devices choose for themselves.</p>
+
+    <section v-for="group in NOTIFICATION_GROUPS" :key="group.id" class="type-group">
+      <div class="group-header">
+        <h4 :id="'notification-group-' + group.id" class="group-title">{{ group.label }}</h4>
+        <!-- One switch for the whole group. A switch cannot be "mixed", so this is a checkbox that looks like one. -->
         <button
           type="button"
-          class="switch-row"
-          role="switch"
-          :aria-checked="preferences.types[type.id] ? 'true' : 'false'"
-          :aria-labelledby="'notification-type-' + type.id"
-          :aria-describedby="'notification-type-' + type.id + '-description'"
-          @click="setTypeEnabled(type.id, !preferences.types[type.id])"
+          class="group-toggle"
+          role="checkbox"
+          :aria-checked="groupAriaChecked(group.id)"
+          :aria-label="'All ' + group.label.toLowerCase() + ' notifications'"
+          @click="setGroupEnabled(group.id, nextGroupEnabled(preferences, group.id))"
         >
-          <span class="switch-text">
-            <span :id="'notification-type-' + type.id" class="switch-label">{{ type.label }}</span>
-            <span :id="'notification-type-' + type.id + '-description'" class="switch-description">{{ type.description }}</span>
-          </span>
-          <span class="switch-track" :class="{ on: preferences.types[type.id] }" aria-hidden="true">
+          <span
+            class="switch-track"
+            :class="{ on: getGroupState(preferences, group.id) === 'all', mixed: getGroupState(preferences, group.id) === 'some' }"
+            aria-hidden="true"
+          >
             <span class="switch-knob"></span>
           </span>
         </button>
-      </li>
-    </ul>
+      </div>
+
+      <ul class="switch-list" :aria-labelledby="'notification-group-' + group.id">
+        <li v-for="type in group.types" :key="type.id">
+          <button
+            type="button"
+            class="switch-row"
+            role="switch"
+            :aria-checked="preferences.types[type.id] ? 'true' : 'false'"
+            :aria-labelledby="'notification-type-' + type.id"
+            :aria-describedby="'notification-type-' + type.id + '-description'"
+            @click="setTypeEnabled(type.id, !preferences.types[type.id])"
+          >
+            <span class="switch-text">
+              <span :id="'notification-type-' + type.id" class="switch-label">{{ type.label }}</span>
+              <span :id="'notification-type-' + type.id + '-description'" class="switch-description">{{ type.description }}</span>
+            </span>
+            <span class="switch-track" :class="{ on: preferences.types[type.id] }" aria-hidden="true">
+              <span class="switch-knob"></span>
+            </span>
+          </button>
+        </li>
+      </ul>
+    </section>
 
     <!-- The whole house -->
-    <h3 class="group-title">For the whole house</h3>
-    <p class="helper">These are shared by every device in this house.</p>
+    <h3 class="section-title">For the whole house</h3>
+    <p class="helper">Quiet hours and the import cost threshold are shared by every device in this house.</p>
 
     <button
       type="button"
@@ -87,7 +111,8 @@
       <span class="switch-text">
         <span id="quiet-hours-label" class="switch-label">Quiet hours</span>
         <span id="quiet-hours-help" class="switch-description">
-          Applies to the whole house. Notifications that arrive during quiet hours wait until they end, if they still matter.
+          Notifications that arrive during quiet hours wait until they end, if they still matter.
+          The inverter alert is the one exception while the battery is meant to be charging.
         </span>
       </span>
       <span class="switch-track" :class="{ on: houseSettings.quietHoursEnabled }" aria-hidden="true">
@@ -118,7 +143,7 @@
       </label>
     </div>
 
-    <div class="field threshold-field">
+    <div class="field threshold-field" :class="{ disabled: !importCostOn }">
       <label class="field-label" for="import-cost-threshold">Import cost threshold</label>
       <div class="money-input">
         <span class="money-symbol" aria-hidden="true">£</span>
@@ -136,7 +161,12 @@
         />
       </div>
       <p id="import-cost-threshold-help" class="helper">
-        Applies to "High import cost tonight". It is the predicted evening grid import cost, and it is the same for the whole house.
+        <template v-if="importCostOn">
+          "High import cost tonight" is sent when tonight's predicted grid import cost is above this.
+        </template>
+        <template v-else>
+          Only used by "High import cost tonight", which is off for this device. You can still change it here, for the whole house.
+        </template>
       </p>
     </div>
 
@@ -149,7 +179,10 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { usePushNotifications } from '../composables/usePushNotifications.js'
 import { useDeviceSettings } from '../composables/useDeviceSettings.js'
 import {
-  NOTIFICATION_TYPES,
+  IMPORT_COST_TYPE_ID,
+  NOTIFICATION_GROUPS,
+  getGroupState,
+  nextGroupEnabled,
   penceToPoundsText,
   poundsToPence
 } from '../utils/pushNotifications.js'
@@ -167,7 +200,8 @@ const {
   enable,
   disable,
   sendTest,
-  setTypeEnabled
+  setTypeEnabled,
+  setGroupEnabled
 } = usePushNotifications()
 
 const {
@@ -177,6 +211,16 @@ const {
 } = useDeviceSettings()
 
 const canEnable = computed(() => support.value.state === 'ready' && configured.value === true && !busy.value)
+
+// The threshold only matters to one type, so it is greyed (not locked) while that type is off for this device.
+const importCostOn = computed(() => preferences.value.types[IMPORT_COST_TYPE_ID] === true)
+
+// A group's checkbox: 'true', 'false' or 'mixed' when only some of its types are on.
+const groupAriaChecked = (groupId) => {
+  const state = getGroupState(preferences.value, groupId)
+  if (state === 'all') return 'true'
+  return state === 'some' ? 'mixed' : 'false'
+}
 
 // Quiet hours and the threshold are saved straight away, one change at a time.
 const savingHouse = ref(false)
@@ -368,11 +412,50 @@ onMounted(() => {
   color: var(--color-danger);
 }
 
-.group-title {
+.section-title {
   margin: 0.75rem 0 0;
   font-size: 0.95rem;
   font-weight: 600;
   color: var(--text-primary);
+}
+
+.type-group {
+  display: flex;
+  flex-direction: column;
+}
+
+.group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  min-height: 44px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.group-title {
+  margin: 0;
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+/* 44px square touch target around the small switch. */
+.group-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+}
+
+.group-toggle:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
 }
 
 .helper {
@@ -473,6 +556,16 @@ onMounted(() => {
   transform: translateX(18px);
 }
 
+/* Part of a group is on: the knob sits in the middle, on a tinted track. */
+.switch-track.mixed {
+  background: color-mix(in srgb, var(--color-primary) 45%, var(--btn-secondary-bg));
+  border-color: var(--color-primary);
+}
+
+.switch-track.mixed .switch-knob {
+  transform: translateX(9px);
+}
+
 .field-row {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -515,6 +608,12 @@ onMounted(() => {
 
 .threshold-field {
   margin-top: 0.25rem;
+}
+
+/* Greyed, but still editable: the number is the house's, whichever device is looking. */
+.threshold-field.disabled .field-label,
+.threshold-field.disabled .money-input {
+  opacity: 0.55;
 }
 
 .money-input {

@@ -6,8 +6,11 @@ import {
   defaultPreferences,
   describeDevice,
   detectEnvironment,
+  GUID_PATTERN,
   getPushSupport,
+  newDeviceId,
   normalisePreferences,
+  setGroupEnabled as withGroupEnabled,
   setTypeEnabled as withTypeEnabled,
   subscriptionToPayload,
   urlBase64ToUint8Array
@@ -39,17 +42,11 @@ function writeStorage(key, value) {
   }
 }
 
-function newDeviceId() {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID()
-  }
-  // crypto.randomUUID needs a secure context; an http:// address on a local network does not have one.
-  return 'device-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12)
-}
-
+// The server only accepts a GUID, so a saved id that is not one (never written by this code, but localStorage is
+// editable) is replaced rather than sent.
 function loadDeviceId() {
   const saved = readStorage(DEVICE_ID_KEY)
-  if (saved) return saved
+  if (saved && GUID_PATTERN.test(saved)) return saved
   const created = newDeviceId()
   writeStorage(DEVICE_ID_KEY, created)
   return created
@@ -143,8 +140,19 @@ async function runInit() {
     error.value = 'Could not check whether notifications are set up on the server.'
   }
 
-  // Only a device that can do push gets a service worker. A Safari tab on iPhone cannot, and says why.
-  if (support.value.state === 'unsupported' || support.value.state === 'needs-install') return
+  // Only a device that can do push, and has not blocked it, gets a service worker. A Safari tab on iPhone cannot, and
+  // says why. A blocked device cannot be asked again from the page (the person has to allow it in the device's own
+  // settings, after which the page is reloaded), so nothing is registered for it. It still asks the server whether
+  // this device is subscribed, so a device that was blocked after subscribing can be turned off.
+  if (support.value.state === 'denied') {
+    try {
+      await adoptServerState(true)
+    } catch (failure) {
+      console.error('Failed to check this device\'s notifications:', failure)
+    }
+    return
+  }
+  if (support.value.state !== 'ready') return
 
   try {
     await navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`)
@@ -309,12 +317,14 @@ async function sendTest() {
   }
 }
 
-// Sets one kind on or off for this device. It always changes the local copy; while subscribed it is also sent to
-// the server, and put back if the server refuses it, so the switches never show what the server does not have.
-function setTypeEnabled(id, enabled) {
+// Replaces this device's choices with `after`. It always changes the local copy; while subscribed it is also sent to
+// the server (one request whatever number of types changed), and the types it changed are put back if the server
+// refuses it, so the switches never show what the server does not have. Only the changed types are put back: a later
+// choice made while this one was in flight is left alone.
+function applyPreferences(after) {
   const before = preferences.value
-  const after = withTypeEnabled(before, id, enabled)
-  if (after.types[id] === before.types[id]) return Promise.resolve()
+  const changedIds = Object.keys(after.types).filter(id => after.types[id] !== before.types[id])
+  if (changedIds.length === 0) return Promise.resolve()
 
   preferences.value = after
   writeStorage(PREFERENCES_KEY, JSON.stringify(after))
@@ -331,12 +341,24 @@ function setTypeEnabled(id, enabled) {
       error.value = null
     } catch (failure) {
       console.error('Failed to save the notification choices:', failure)
-      preferences.value = withTypeEnabled(preferences.value, id, before.types[id])
-      writeStorage(PREFERENCES_KEY, JSON.stringify(preferences.value))
+      const restored = { types: { ...preferences.value.types } }
+      for (const id of changedIds) restored.types[id] = before.types[id]
+      preferences.value = restored
+      writeStorage(PREFERENCES_KEY, JSON.stringify(restored))
       error.value = 'Could not save that choice. It has been put back.'
     }
   })
   return preferenceQueue
+}
+
+// Sets one kind on or off for this device.
+function setTypeEnabled(id, enabled) {
+  return applyPreferences(withTypeEnabled(preferences.value, id, enabled))
+}
+
+// Sets every kind in a group on or off for this device, as one change.
+function setGroupEnabled(groupId, enabled) {
+  return applyPreferences(withGroupEnabled(preferences.value, groupId, enabled))
 }
 
 export function usePushNotifications() {
@@ -354,6 +376,7 @@ export function usePushNotifications() {
     enable,
     disable,
     sendTest,
-    setTypeEnabled
+    setTypeEnabled,
+    setGroupEnabled
   }
 }

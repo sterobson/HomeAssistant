@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
+  NOTIFICATION_GROUPS,
   NOTIFICATION_TYPES,
   DEFAULT_NOTIFICATION_SETTINGS,
+  GUID_PATTERN,
   INSTALL_ON_IOS_MESSAGE,
   applicationServerKeysMatch,
   bufferToBase64Url,
@@ -9,49 +11,110 @@ import {
   describeDevice,
   describePushTestResponse,
   detectEnvironment,
+  getGroupState,
   getPushSupport,
+  newDeviceId,
+  nextGroupEnabled,
   normaliseNotificationSettings,
   normalisePreferences,
   penceToPounds,
   penceToPoundsText,
   poundsToPence,
+  setGroupEnabled,
   setTypeEnabled,
+  subscribeFailureMessage,
   subscriptionToPayload,
+  testResultMessage,
   urlBase64ToUint8Array
 } from './pushNotifications.js'
 
-const IDS = ['vppAnnounced', 'vppStartingSoon', 'importCostHigh', 'solarWasted', 'batteryFloorBeforeCheap']
+// The server's ids, in the order the server lists them (NotificationTypes.All in PushNotificationDtos.cs).
+const IDS = [
+  'vppAnnounced', 'vppCancelled', 'vppStartingSoon', 'vppResult',
+  'inverterIgnoringCommands', 'batteryFloorBeforeCheap', 'importCostHigh', 'solarWasted',
+  'appOffline',
+  'thermometerSilent', 'valveFault', 'boilerRelayUnavailable',
+  'deviceBatteryLow'
+]
+
+const OFF_BY_DEFAULT = ['importCostHigh', 'solarWasted']
 
 describe('NOTIFICATION_TYPES', () => {
-  it('lists the server ids in order', () => {
+  it('lists the thirteen server ids in order', () => {
     expect(NOTIFICATION_TYPES.map(type => type.id)).toEqual(IDS)
+    expect(new Set(IDS).size).toBe(13)
   })
 
-  it('has a label and description for each, in sentence case', () => {
-    for (const type of NOTIFICATION_TYPES) {
+  it('has the groups in order, each type in one group', () => {
+    expect(NOTIFICATION_GROUPS.map(group => group.id)).toEqual(['energy', 'battery', 'system', 'heating', 'devices'])
+    expect(NOTIFICATION_GROUPS.map(group => group.types.length)).toEqual([4, 4, 1, 3, 1])
+    expect(NOTIFICATION_TYPES.find(type => type.id === 'appOffline').groupId).toBe('system')
+    expect(NOTIFICATION_TYPES.find(type => type.id === 'solarWasted').groupId).toBe('battery')
+  })
+
+  it('has the agreed labels', () => {
+    const labels = Object.fromEntries(NOTIFICATION_TYPES.map(type => [type.id, type.label]))
+    expect(labels).toEqual({
+      vppAnnounced: 'VPP event announced',
+      vppCancelled: 'VPP event cancelled',
+      vppStartingSoon: 'VPP event starting soon',
+      vppResult: 'VPP event result',
+      inverterIgnoringCommands: 'Inverter ignoring the battery',
+      batteryFloorBeforeCheap: 'Battery will run out before the cheap rate',
+      importCostHigh: 'High import cost tonight',
+      solarWasted: 'Solar being wasted today',
+      appOffline: 'The house app stopped reporting',
+      thermometerSilent: 'A thermometer went silent',
+      valveFault: 'A radiator valve fault',
+      boilerRelayUnavailable: 'The boiler relay is unavailable',
+      deviceBatteryLow: 'A device battery is low'
+    })
+  })
+
+  it('has a label and one-line description for each, in sentence case', () => {
+    for (const type of [...NOTIFICATION_TYPES, ...NOTIFICATION_GROUPS]) {
       expect(type.label.length).toBeGreaterThan(0)
-      expect(type.description.length).toBeGreaterThan(0)
       // Sentence case: no word after the first starts with a capital, apart from the initialism VPP.
       const words = type.label.split(' ').slice(1).filter(word => word !== 'VPP')
       for (const word of words) expect(word[0]).toBe(word[0].toLowerCase())
     }
+    for (const type of NOTIFICATION_TYPES) {
+      expect(type.description.length).toBeGreaterThan(0)
+      expect(type.description).not.toContain('\n')
+    }
+  })
+
+  it('is off by default for exactly the import cost and solar types', () => {
+    expect(NOTIFICATION_TYPES.filter(type => !type.defaultOn).map(type => type.id)).toEqual(OFF_BY_DEFAULT)
   })
 })
 
 describe('preferences', () => {
-  it('defaults every type to on', () => {
-    expect(defaultPreferences()).toEqual({
-      types: { vppAnnounced: true, vppStartingSoon: true, importCostHigh: true, solarWasted: true, batteryFloorBeforeCheap: true }
-    })
+  it('uses each type\'s default', () => {
+    const expected = {}
+    for (const id of IDS) expected[id] = !OFF_BY_DEFAULT.includes(id)
+    expect(defaultPreferences()).toEqual({ types: expected })
+    expect(defaultPreferences().types.importCostHigh).toBe(false)
+    expect(defaultPreferences().types.solarWasted).toBe(false)
+    expect(defaultPreferences().types.vppAnnounced).toBe(true)
   })
 
-  it('drops unknown ids, and turns missing or non-boolean ones on', () => {
-    const result = normalisePreferences({ types: { vppAnnounced: false, solarWasted: 'no', mystery: false } })
+  it('drops unknown ids, and gives missing or non-boolean ones their default', () => {
+    const result = normalisePreferences({ types: { vppAnnounced: false, solarWasted: 'yes', importCostHigh: 1, valveFault: null, mystery: true } })
     expect(result.types.vppAnnounced).toBe(false)
-    expect(result.types.solarWasted).toBe(true)
+    expect(result.types.solarWasted).toBe(false)
+    expect(result.types.importCostHigh).toBe(false)
+    expect(result.types.valveFault).toBe(true)
     expect(result.types.vppStartingSoon).toBe(true)
     expect(result.types).not.toHaveProperty('mystery')
     expect(Object.keys(result.types)).toEqual(IDS)
+  })
+
+  it('keeps a saved choice that differs from the default', () => {
+    const result = normalisePreferences({ types: { importCostHigh: true, solarWasted: true, appOffline: false } })
+    expect(result.types.importCostHigh).toBe(true)
+    expect(result.types.solarWasted).toBe(true)
+    expect(result.types.appOffline).toBe(false)
   })
 
   it('treats nothing at all as the defaults', () => {
@@ -59,21 +122,89 @@ describe('preferences', () => {
     expect(normalisePreferences(undefined)).toEqual(defaultPreferences())
     expect(normalisePreferences('x')).toEqual(defaultPreferences())
     expect(normalisePreferences({ types: 5 })).toEqual(defaultPreferences())
+    expect(normalisePreferences({ types: {} })).toEqual(defaultPreferences())
   })
 
   it('changes one type without touching the original', () => {
     const original = defaultPreferences()
-    const changed = setTypeEnabled(original, 'importCostHigh', false)
+    const changed = setTypeEnabled(original, 'importCostHigh', true)
 
-    expect(changed.types.importCostHigh).toBe(false)
+    expect(changed.types.importCostHigh).toBe(true)
     expect(changed.types.vppAnnounced).toBe(true)
-    expect(original.types.importCostHigh).toBe(true)
+    expect(original.types.importCostHigh).toBe(false)
     expect(changed).not.toBe(original)
   })
 
   it('ignores an unknown id', () => {
     const changed = setTypeEnabled(defaultPreferences(), 'mystery', false)
     expect(changed).toEqual(defaultPreferences())
+  })
+})
+
+describe('groups', () => {
+  it('reads all, none or some', () => {
+    const defaults = defaultPreferences()
+    expect(getGroupState(defaults, 'energy')).toBe('all')
+    expect(getGroupState(defaults, 'system')).toBe('all')
+    // Battery has two on and two off by default.
+    expect(getGroupState(defaults, 'battery')).toBe('some')
+
+    const allOff = setGroupEnabled(defaults, 'energy', false)
+    expect(getGroupState(allOff, 'energy')).toBe('none')
+    expect(getGroupState(setTypeEnabled(allOff, 'vppResult', true), 'energy')).toBe('some')
+  })
+
+  it('treats an unknown group as none and changes nothing for it', () => {
+    expect(getGroupState(defaultPreferences(), 'mystery')).toBe('none')
+    expect(setGroupEnabled(defaultPreferences(), 'mystery', false)).toEqual(defaultPreferences())
+  })
+
+  it('sets a whole group without touching the others or the original', () => {
+    const original = defaultPreferences()
+    const changed = setGroupEnabled(original, 'battery', true)
+
+    expect(getGroupState(changed, 'battery')).toBe('all')
+    expect(changed.types.importCostHigh).toBe(true)
+    expect(changed.types.solarWasted).toBe(true)
+    expect(changed.types.vppAnnounced).toBe(true)
+    expect(original.types.importCostHigh).toBe(false)
+
+    const off = setGroupEnabled(changed, 'heating', false)
+    expect(getGroupState(off, 'heating')).toBe('none')
+    expect(off.types.thermometerSilent).toBe(false)
+    expect(off.types.valveFault).toBe(false)
+    expect(off.types.boilerRelayUnavailable).toBe(false)
+    expect(getGroupState(off, 'devices')).toBe('all')
+  })
+
+  it('turns a partly on group fully on, and a fully on one off', () => {
+    const defaults = defaultPreferences()
+    expect(nextGroupEnabled(defaults, 'battery')).toBe(true)
+    expect(nextGroupEnabled(defaults, 'energy')).toBe(false)
+    expect(nextGroupEnabled(setGroupEnabled(defaults, 'energy', false), 'energy')).toBe(true)
+  })
+})
+
+describe('newDeviceId', () => {
+  it('uses crypto.randomUUID when there is one', () => {
+    expect(newDeviceId({ randomUUID: () => '11111111-2222-4333-8444-555555555555' })).toBe('11111111-2222-4333-8444-555555555555')
+  })
+
+  it('makes a version 4 GUID from getRandomValues when randomUUID is missing (an http address)', () => {
+    const fake = { getRandomValues: (bytes) => { bytes.fill(0xff); return bytes } }
+    const id = newDeviceId(fake)
+    expect(id).toMatch(GUID_PATTERN)
+    expect(id).toBe('ffffffff-ffff-4fff-bfff-ffffffffffff')
+  })
+
+  it('still makes a GUID with no crypto at all, and a different one each time', () => {
+    const first = newDeviceId({})
+    expect(first).toMatch(GUID_PATTERN)
+    expect(newDeviceId({})).not.toBe(first)
+  })
+
+  it('makes a GUID with the real crypto', () => {
+    expect(newDeviceId()).toMatch(GUID_PATTERN)
   })
 })
 
@@ -246,21 +377,49 @@ describe('subscriptionToPayload', () => {
   })
 })
 
-describe('describePushTestResponse', () => {
+describe('testResultMessage', () => {
   it('says what each answer means', () => {
-    expect(describePushTestResponse(200, { sent: 1 })).toMatchObject({ ok: true })
-    expect(describePushTestResponse(404, {})).toMatchObject({ ok: false, notSubscribed: true })
-    expect(describePushTestResponse(410, { error: 'gone', removed: true })).toMatchObject({ ok: false, removed: true })
-    expect(describePushTestResponse(503, { error: 'push-not-configured' })).toMatchObject({ ok: false })
-    expect(describePushTestResponse(503, { error: 'push-not-configured' }).message).toContain('push keys')
-    expect(describePushTestResponse(500, { error: 'boom' }).message).toContain('boom')
-    expect(describePushTestResponse(500, null).ok).toBe(false)
+    expect(testResultMessage(200, { sent: 1 })).toContain('Test notification sent')
+    expect(testResultMessage(404, {})).toContain('not signed up')
+    expect(testResultMessage(410, { removed: true })).toContain('Turn notifications on again')
+    expect(testResultMessage(502, {})).toContain('did not accept')
+    expect(testResultMessage(503, { error: 'push-not-configured' })).toContain('push keys')
+    expect(testResultMessage(500, { error: 'boom' })).toBe('The test notification could not be sent.')
+    expect(testResultMessage(500, null)).toBe('The test notification could not be sent.')
+  })
+
+  it('says how long to wait after a 429', () => {
+    expect(testResultMessage(429, { retryAfterSeconds: 42 })).toContain('Try again in 42 seconds')
+    expect(testResultMessage(429, { retryAfterSeconds: 41.2 })).toContain('42 seconds')
+    expect(testResultMessage(429, { retryAfterSeconds: 1 })).toContain('1 second.')
+    expect(testResultMessage(429, {})).toContain('in a moment')
+    expect(testResultMessage(429, null)).toContain('in a moment')
+    expect(testResultMessage(429, { retryAfterSeconds: 'soon' })).toContain('in a moment')
+  })
+})
+
+describe('describePushTestResponse', () => {
+  it('flags what the composable must forget', () => {
+    expect(describePushTestResponse(200, { sent: 1 })).toMatchObject({ ok: true, notSubscribed: false, removed: false })
+    expect(describePushTestResponse(404, {})).toMatchObject({ ok: false, notSubscribed: true, removed: false })
+    expect(describePushTestResponse(410, { error: 'gone', removed: true })).toMatchObject({ ok: false, notSubscribed: false, removed: true })
+    expect(describePushTestResponse(429, { retryAfterSeconds: 30 })).toMatchObject({ ok: false, notSubscribed: false, removed: false })
+    expect(describePushTestResponse(429, { retryAfterSeconds: 30 }).message).toContain('30 seconds')
+    expect(describePushTestResponse(502, null).ok).toBe(false)
+  })
+})
+
+describe('subscribeFailureMessage', () => {
+  it('explains a full house and a server without notifications', () => {
+    expect(subscribeFailureMessage(409)).toContain('as many devices')
+    expect(subscribeFailureMessage(404)).toContain('latest version')
+    expect(subscribeFailureMessage(500)).toContain('Could not turn notifications on')
   })
 })
 
 describe('normaliseNotificationSettings', () => {
   it('is the defaults when nothing is saved', () => {
-    const expected = { quietHoursEnabled: true, quietHoursStart: '23:00', quietHoursEnd: '07:00', importCostThresholdPence: 100 }
+    const expected = { quietHoursEnabled: true, quietHoursStart: '23:00', quietHoursEnd: '07:00', importCostThresholdPence: 200 }
     expect(normaliseNotificationSettings(undefined)).toEqual(expected)
     expect(normaliseNotificationSettings(null)).toEqual(expected)
     expect(normaliseNotificationSettings({})).toEqual(expected)
@@ -285,9 +444,9 @@ describe('normaliseNotificationSettings', () => {
   it('rounds the threshold to a whole penny and rejects non-numbers', () => {
     expect(normaliseNotificationSettings({ importCostThresholdPence: 149.6 }).importCostThresholdPence).toBe(150)
     expect(normaliseNotificationSettings({ importCostThresholdPence: 0 }).importCostThresholdPence).toBe(0)
-    expect(normaliseNotificationSettings({ importCostThresholdPence: NaN }).importCostThresholdPence).toBe(100)
-    expect(normaliseNotificationSettings({ importCostThresholdPence: Infinity }).importCostThresholdPence).toBe(100)
-    expect(normaliseNotificationSettings({ importCostThresholdPence: '200' }).importCostThresholdPence).toBe(100)
+    expect(normaliseNotificationSettings({ importCostThresholdPence: NaN }).importCostThresholdPence).toBe(200)
+    expect(normaliseNotificationSettings({ importCostThresholdPence: Infinity }).importCostThresholdPence).toBe(200)
+    expect(normaliseNotificationSettings({ importCostThresholdPence: '150' }).importCostThresholdPence).toBe(200)
   })
 })
 

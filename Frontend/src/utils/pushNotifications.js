@@ -3,56 +3,150 @@
 // composables/usePushNotifications.js; nothing here touches the browser except detectEnvironment, which is given the
 // window it reads.
 
-// The kinds of notification. The ids are the server's: they are what the Functions app and the NetDaemon app send
-// and store, so never rename one. Order is the order shown.
-export const NOTIFICATION_TYPES = [
+// The kinds of notification, in groups. The ids are the server's: they are what the Functions app and the NetDaemon app
+// send and store, so never rename one, and keep this table in step with NotificationTypes in
+// Backend/App/Shared/Notifications/PushNotificationDtos.cs (including which are off by default). The order here is the
+// order shown. `defaultOn` is what a device that has never chosen gets.
+export const NOTIFICATION_GROUPS = [
   {
-    id: 'vppAnnounced',
-    label: 'VPP event announced',
-    description: 'A new Axle grid event has been announced.'
+    id: 'energy',
+    label: 'Energy',
+    types: [
+      {
+        id: 'vppAnnounced',
+        label: 'VPP event announced',
+        description: 'Axle has announced a grid event, with the battery charge predicted for its start.',
+        defaultOn: true
+      },
+      {
+        id: 'vppCancelled',
+        label: 'VPP event cancelled',
+        description: 'An event you were told about has been withdrawn.',
+        defaultOn: true
+      },
+      {
+        id: 'vppStartingSoon',
+        label: 'VPP event starting soon',
+        description: 'An event starts within about 30 minutes.',
+        defaultOn: true
+      },
+      {
+        id: 'vppResult',
+        label: 'VPP event result',
+        description: 'What an event exported and about what it earned, once it has finished.',
+        defaultOn: true
+      }
+    ]
   },
   {
-    id: 'vppStartingSoon',
-    label: 'VPP event starting soon',
-    description: 'An event starts within about 30 minutes, with the battery charge predicted for its start.'
+    id: 'battery',
+    label: 'Battery',
+    types: [
+      {
+        id: 'inverterIgnoringCommands',
+        label: 'Inverter ignoring the battery',
+        description: 'The inverter is reverting the battery\'s commands, or is locked.',
+        defaultOn: true
+      },
+      {
+        id: 'batteryFloorBeforeCheap',
+        label: 'Battery will run out before the cheap rate',
+        description: 'The house is predicted to import at the peak rate until the cheap rate starts.',
+        defaultOn: true
+      },
+      {
+        id: 'importCostHigh',
+        label: 'High import cost tonight',
+        description: 'Tonight\'s predicted grid import cost is above your threshold.',
+        defaultOn: false
+      },
+      {
+        id: 'solarWasted',
+        label: 'Solar being wasted today',
+        description: 'The battery will be full and export is at its limit, so solar is going to waste.',
+        defaultOn: false
+      }
+    ]
   },
   {
-    id: 'importCostHigh',
-    label: 'High import cost tonight',
-    description: 'Tonight\'s predicted grid import cost is above your threshold.'
+    id: 'system',
+    label: 'System',
+    types: [
+      {
+        id: 'appOffline',
+        label: 'The house app stopped reporting',
+        description: 'Nothing has been heard from the house app, so heating and battery control may not be running.',
+        defaultOn: true
+      }
+    ]
   },
   {
-    id: 'solarWasted',
-    label: 'Solar being wasted',
-    description: 'The forecast says solar will be wasted today, because the battery is full and export is at its limit.'
+    id: 'heating',
+    label: 'Heating',
+    types: [
+      {
+        id: 'thermometerSilent',
+        label: 'A thermometer went silent',
+        description: 'A room thermometer has stopped reporting, so its heating is off.',
+        defaultOn: true
+      },
+      {
+        id: 'valveFault',
+        label: 'A radiator valve fault',
+        description: 'A valve leaks when shut, or stays cold when open.',
+        defaultOn: true
+      },
+      {
+        id: 'boilerRelayUnavailable',
+        label: 'The boiler relay is unavailable',
+        description: 'The app cannot switch the boiler, so there may be no heating.',
+        defaultOn: true
+      }
+    ]
   },
   {
-    id: 'batteryFloorBeforeCheap',
-    label: 'Battery will run flat before the cheap rate',
-    description: 'The battery is predicted to hit its floor, so the house will import at the peak rate until the cheap rate starts.'
+    id: 'devices',
+    label: 'Devices',
+    types: [
+      {
+        id: 'deviceBatteryLow',
+        label: 'A device battery is low',
+        description: 'A sensor or valve needs its battery replaced soon.',
+        defaultOn: true
+      }
+    ]
   }
 ]
 
+// Every type in display order, each with the id of its group.
+export const NOTIFICATION_TYPES = NOTIFICATION_GROUPS.flatMap(group =>
+  group.types.map(type => ({ ...type, groupId: group.id }))
+)
+
 const NOTIFICATION_TYPE_IDS = NOTIFICATION_TYPES.map(type => type.id)
+
+// The id of the type whose threshold is the house-wide import cost threshold.
+export const IMPORT_COST_TYPE_ID = 'importCostHigh'
 
 // --- Per-device preferences: which types this device wants -----------------------------------------------------
 
+// What a device that has never chosen gets: on, except the types marked off by default.
 export function defaultPreferences() {
   const types = {}
-  for (const id of NOTIFICATION_TYPE_IDS) types[id] = true
+  for (const type of NOTIFICATION_TYPES) types[type.id] = type.defaultOn
   return { types }
 }
 
-// Anything unknown is dropped, anything missing or not a boolean is on: a new kind of notification reaches everyone
-// until they turn it off.
+// Anything unknown is dropped, anything missing or not a boolean takes its type's default. A type added in future
+// therefore arrives with its own default and never switches itself on for a device that did not ask.
 export function normalisePreferences(preferences) {
   const saved = preferences && typeof preferences === 'object' && preferences.types && typeof preferences.types === 'object'
     ? preferences.types
     : {}
 
   const types = {}
-  for (const id of NOTIFICATION_TYPE_IDS) {
-    types[id] = typeof saved[id] === 'boolean' ? saved[id] : true
+  for (const type of NOTIFICATION_TYPES) {
+    types[type.id] = typeof saved[type.id] === 'boolean' ? saved[type.id] : type.defaultOn
   }
   return { types }
 }
@@ -62,6 +156,34 @@ export function setTypeEnabled(preferences, id, enabled) {
   const normalised = normalisePreferences(preferences)
   if (!NOTIFICATION_TYPE_IDS.includes(id)) return normalised
   return { types: { ...normalised.types, [id]: Boolean(enabled) } }
+}
+
+// 'all' when every type in the group is on, 'none' when every one is off, otherwise 'some'. An unknown group is 'none'.
+export function getGroupState(preferences, groupId) {
+  const group = NOTIFICATION_GROUPS.find(candidate => candidate.id === groupId)
+  if (!group || group.types.length === 0) return 'none'
+
+  const normalised = normalisePreferences(preferences)
+  const onCount = group.types.filter(type => normalised.types[type.id]).length
+
+  if (onCount === group.types.length) return 'all'
+  return onCount === 0 ? 'none' : 'some'
+}
+
+// A new preferences object with every type in the group on or off. An unknown group changes nothing.
+export function setGroupEnabled(preferences, groupId, enabled) {
+  const normalised = normalisePreferences(preferences)
+  const group = NOTIFICATION_GROUPS.find(candidate => candidate.id === groupId)
+  if (!group) return normalised
+
+  const types = { ...normalised.types }
+  for (const type of group.types) types[type.id] = Boolean(enabled)
+  return { types }
+}
+
+// What pressing a group's switch does: anything but fully on turns the whole group on, and fully on turns it off.
+export function nextGroupEnabled(preferences, groupId) {
+  return getGroupState(preferences, groupId) !== 'all'
 }
 
 // --- What this device can do ----------------------------------------------------------------------------------
@@ -157,6 +279,35 @@ export function describeDevice(userAgent, navigatorObject) {
   return browser && device !== 'iPhone' && device !== 'iPad' ? `${device}, ${browser}` : device
 }
 
+// --- The device id ---------------------------------------------------------------------------------------------
+
+export const GUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+// A new random device id. The server insists on a GUID, so this is always one: crypto.randomUUID when there is
+// one, otherwise built from crypto.getRandomValues (randomUUID needs a secure context, which an http:// address on a
+// local network is not, and getRandomValues does not). `cryptoObject` is only passed in by tests.
+export function newDeviceId(cryptoObject) {
+  const source = cryptoObject || (typeof crypto !== 'undefined' ? crypto : undefined)
+
+  if (source && typeof source.randomUUID === 'function') {
+    return source.randomUUID()
+  }
+
+  const bytes = new Uint8Array(16)
+  if (source && typeof source.getRandomValues === 'function') {
+    source.getRandomValues(bytes)
+  } else {
+    for (let index = 0; index < bytes.length; index++) bytes[index] = Math.floor(Math.random() * 256)
+  }
+
+  // Version 4, variant 1.
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
 // --- The subscription, as the API wants it ---------------------------------------------------------------------
 
 // The VAPID public key arrives as base64url text; pushManager.subscribe wants bytes.
@@ -218,30 +369,56 @@ export function subscriptionToPayload(pushSubscription) {
   return { endpoint, keys: { p256dh, auth } }
 }
 
-// --- What the test endpoint's answers mean ---------------------------------------------------------------------
+// --- What the server's answers mean ----------------------------------------------------------------------------
 
-// { ok, message, notSubscribed, removed } for the push-test response. 404: this device is not known to the server.
-// 410: the push service says the subscription is gone, and the server removed it.
-export function describePushTestResponse(status, body) {
+// The friendly text for a push-test response: 200 sent, 404 this device is not known to the server, 410 the push
+// service says the subscription is gone (and the server removed it), 429 too soon (retryAfterSeconds), 502 the push
+// service did not accept it, 503 the server has no push keys.
+export function testResultMessage(status, body) {
   if (status >= 200 && status < 300) {
-    return { ok: true, message: 'Test notification sent. It should arrive in a few seconds.', notSubscribed: false, removed: false }
+    return 'Test notification sent. It should arrive in a few seconds.'
   }
   if (status === 404) {
-    return { ok: false, message: 'This device is not signed up for notifications. Turn them on first.', notSubscribed: true, removed: false }
+    return 'This device is not signed up for notifications. Turn them on first.'
   }
   if (status === 410) {
-    return {
-      ok: false,
-      message: 'The push service no longer knows this device, so it has been removed. Turn notifications on again.',
-      notSubscribed: false,
-      removed: true
-    }
+    return 'The push service no longer knows this device, so it has been removed. Turn notifications on again.'
+  }
+  if (status === 429) {
+    const seconds = body && Number(body.retryAfterSeconds)
+    return seconds > 0 && Number.isFinite(seconds)
+      ? `That was too soon after the last test. Try again in ${Math.ceil(seconds)} ${Math.ceil(seconds) === 1 ? 'second' : 'seconds'}.`
+      : 'That was too soon after the last test. Try again in a moment.'
+  }
+  if (status === 502) {
+    return 'The push service did not accept the notification. Try again in a minute.'
   }
   if (status === 503) {
-    return { ok: false, message: 'The server does not have its push keys yet, so it cannot send notifications.', notSubscribed: false, removed: false }
+    return 'The server does not have its push keys yet, so it cannot send notifications.'
   }
-  const detail = body && typeof body.error === 'string' && body.error ? ` (${body.error})` : ''
-  return { ok: false, message: `The test notification could not be sent${detail}.`, notSubscribed: false, removed: false }
+  return 'The test notification could not be sent.'
+}
+
+// { ok, message, notSubscribed, removed } for a push-test response. The two flags tell the composable what to
+// forget: notSubscribed (404) means the server does not know this device, removed (410) that it just deleted it.
+export function describePushTestResponse(status, body) {
+  return {
+    ok: status >= 200 && status < 300,
+    message: testResultMessage(status, body),
+    notSubscribed: status === 404,
+    removed: status === 410
+  }
+}
+
+// The text for a failed subscribe call. 409: the house already has as many subscribed devices as it may.
+export function subscribeFailureMessage(status) {
+  if (status === 409) {
+    return 'This house already has as many devices with notifications on as it can have. Turn them off on one of the others first.'
+  }
+  if (status === 404) {
+    return 'The server does not have notifications yet. They will work once the latest version has been deployed.'
+  }
+  return 'Could not turn notifications on. Try again in a moment.'
 }
 
 // --- House-wide settings: quiet hours and the import cost threshold ---------------------------------------------
@@ -250,7 +427,7 @@ export const DEFAULT_NOTIFICATION_SETTINGS = {
   quietHoursEnabled: true,
   quietHoursStart: '23:00',
   quietHoursEnd: '07:00',
-  importCostThresholdPence: 100
+  importCostThresholdPence: 200
 }
 
 const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/

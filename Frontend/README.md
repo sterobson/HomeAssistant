@@ -162,7 +162,7 @@ reactive state. They persist themselves: cookies for small settings, `localStora
 structured JSON such as battery zone rules.
 
 `useApiErrors`, `useAppUpdate`, `useBatteryRules`, `useDeviceSettings`, `useFormatting`,
-`useSettings`, `useSignalR`, `useTheme`, `useToday`. (`useHeatingConfig` went with the Heating 2 page,
+`usePushNotifications`, `useSettings`, `useSignalR`, `useTheme`, `useToday`. (`useHeatingConfig` went with the Heating 2 page,
 removed 2026-10-22.)
 
 `reportApiError` (`useApiErrors`) feeds the red error bar under the header, and **shows only one error at a time**
@@ -186,7 +186,7 @@ environments, `X-Localhost-Key` when the URL is localhost. Every call is scoped 
 `houseId` read from a cookie — if it is unset the service throws, and `HouseIdModal.vue`
 prompts for it.
 
-`appReleaseApi`, `axleApi`, `batteryApi`, `batteryPlanApi`, `deviceSettingsApi`, `heatingApi`, `houseDevicesApi`.
+`appReleaseApi`, `axleApi`, `batteryApi`, `batteryPlanApi`, `deviceSettingsApi`, `heatingApi`, `houseDevicesApi`, `pushApi`.
 
 `batteryPlanApi` (since 2026-12-01) has `getDecisions(from, to)` (`GET battery-decisions`, ISO 8601 UTC, at most 40
 days: `{ decisions: [{ at, state, cause, reason, zoneRuleId, vppEventStart, batteryPercent }] }`, oldest first, the
@@ -212,6 +212,70 @@ the token set from the website, and the app falls back to its config file's). Th
 modal re-reads the status just before encrypting (the key may have changed), and refetches on
 `axle-status-changed` and 5 s after a save. It only adds and removes its own SignalR handler: the connection is the
 battery page's.
+
+## Push notifications
+
+Web Push to this device (since 2026-12-02; plan and the full list: [docs/NOTIFICATIONS-PLAN.md](../docs/NOTIFICATIONS-PLAN.md)).
+The Functions app stores each device's subscription and sends; the NetDaemon app decides when. The site holds **no send
+key and no VAPID private key**, and the VAPID **public** key is never in the bundle or an env var: it is read at run
+time from `GET push-config`.
+
+- **The service worker, [public/sw.js](public/sw.js), does push and nothing else, and caches nothing.** It handles
+  `install` and `activate` (`skipWaiting`, `clients.claim`), `push` and `notificationclick`. It has **no `fetch`
+  handler, never touches `caches` and precaches nothing**, so it is never asked about a request and can never serve an
+  old build or a stale API answer; the page loads exactly as it did before there was a worker. Do not add caching or
+  offline here without a plan of its own (the plan lists what that needs: cache keyed to the build, a reload prompt, a
+  kill switch). A push **always** shows a notification, even for a missing or non-JSON payload (title "Home Assistant",
+  body "Something changed"), because iOS revokes a subscription that receives silent pushes. Payload: JSON
+  `{ title, body, tag, url, type }`; `tag` replaces an earlier notification with the same tag; the icon is
+  `icons/home-180.png`. A tap focuses an open window and moves it to `url`, or opens one; only a path on this site
+  (`/battery`) is accepted, anything else opens the scope root. [public/staticwebapp.config.json](public/staticwebapp.config.json)
+  serves `/sw.js` with `Cache-Control: no-cache` so a changed worker is picked up; the `navigationFallback` is unchanged.
+  To remove it, ship an `sw.js` that unregisters itself. Pinned by [src/utils/serviceWorker.test.js](src/utils/serviceWorker.test.js),
+  which runs the file against a fake worker scope.
+- **Registration happens only from the Notifications section's `init()`** (`usePushNotifications`), at
+  `${BASE_URL}sw.js`: never from `main.js`, never on a guest `/r/<token>` page, never without a house ID, and only on a
+  device where push is `ready` (not blocked, not unsupported, not an iPhone tab). A person who never opens the section
+  never gets a worker.
+- **iPhone and iPad** only allow web push for the app **installed to the Home Screen**, on iOS or iPadOS 16.4 or later;
+  in a Safari tab `getPushSupport` says `needs-install`, the section shows that prominently and Enable stays off
+  (`detectEnvironment` also treats an iPad that reports itself as a Mac with a touch screen as iOS). **The permission
+  prompt must come from a tap**: `enable()` calls `Notification.requestPermission()` before anything is awaited, because
+  iOS refuses a prompt that is not directly from the tap and cannot be asked again until the app is reinstalled.
+  Blocked in the device's settings: the page cannot undo that, and says where to turn it back on.
+- **Where things are kept.** `push-device-id` (localStorage): a GUID made once with `crypto.randomUUID()` (or from
+  `crypto.getRandomValues` on an http:// address, where `randomUUID` does not exist); the server insists on a GUID.
+  `push-preferences` (localStorage): this device's switches, kept even while notifications are off and sent when they are
+  turned on. While subscribed a switch is also saved with `POST push-preferences` (one request, also for a whole group),
+  and put back if that fails. The subscription itself (endpoint and keys) lives in the browser's push manager and, for
+  sending, on the server; the page never reads it back.
+- **Settings → Notifications** ([NotificationSettings.vue](src/components/NotificationSettings.vue); an accordion in
+  `SettingsMenu.vue`, so on every page but the guest one): the status, why Enable is off if it is, **Enable on this
+  device** / **Disable** / **Send test notification** (404, 410, 429 with `retryAfterSeconds`, 502 and 503 each have their
+  own friendly text in `testResultMessage`), the switches by group (a switch per group, "mixed" while only some of its
+  types are on, a `role="checkbox"`), and the house-wide settings. A server without push (`GET push-config` 404, or
+  `configured: false`) shows "Server not set up yet", not an error.
+- **House-wide settings** are the `notifications` key of the **device-settings** blob, saved by
+  `useDeviceSettings().saveNotificationSettings` with the same load-then-guard merge as the boiler path:
+  `{ quietHoursEnabled, quietHoursStart, quietHoursEnd, importCostThresholdPence }` (defaults `true`, `"23:00"`,
+  `"07:00"`, `200`; `normaliseNotificationSettings`). Quiet hours and the threshold are for the whole house, because the
+  NetDaemon app reads them. The threshold is typed in pounds and saved on blur or Enter, not per keystroke, and is greyed
+  (still editable) while "High import cost tonight" is off for this device. **Deploy the Functions app first**: a
+  `DeviceSettingsDto` without `notifications` drops it on the next save.
+- **The thirteen types** (`NOTIFICATION_GROUPS` / `NOTIFICATION_TYPES` in
+  [utils/pushNotifications.js](src/utils/pushNotifications.js); the ids are the server's, in
+  `Backend/App/Shared/Notifications/PushNotificationDtos.cs`, and must stay in step). A type with no stored choice takes
+  its own default, so a type added later never switches itself on for a device that did not ask:
+  Energy: `vppAnnounced`, `vppCancelled`, `vppStartingSoon`, `vppResult`; Battery: `inverterIgnoringCommands`,
+  `batteryFloorBeforeCheap`, `importCostHigh` (**off**), `solarWasted` (**off**); System: `appOffline`; Heating:
+  `thermometerSilent`, `valveFault`, `boilerRelayUnavailable`; Devices: `deviceBatteryLow`. Every other type defaults
+  on. The pure logic (types, defaults, group state, support detection, subscription payload, message text) is in that
+  file with tests; the reactive part is `usePushNotifications`, the API calls `services/pushApi.js`
+  (`push-config`, `push-subscription` GET/POST/DELETE, `push-preferences`, `push-test`, all under the house ID).
+- **Checking it without a phone**: Chrome and Edge allow service workers and push on `localhost` (not tried here); the Claude desktop app's built-in
+  browser pane cannot register a service worker at all, so there the section can only be checked with the browser's
+  `navigator.serviceWorker` replaced by a fake (as the screenshots for this feature were). A real iPhone, with the app on
+  the Home Screen and the test button, is the only proof the whole chain works.
 
 ## Real-time updates
 
@@ -575,6 +639,7 @@ estimated.
   - A refresh that is overtaken by a newer one is discarded (`loadSequence`), and a tab that was hidden refreshes
     silently, with no toast.
   - Room-state *failures* no longer reset temperatures to defaults; the last ones stay.
-  The page itself is still blank for the moment the JS bundle loads (there is no service worker).
+  The page itself is still blank for the moment the JS bundle loads (the service worker, if registered, is push-only
+  and caches nothing, so it makes no difference: see **Push notifications**).
 - **A group's header counts what sits directly inside it** as zones ("4 zones"), rooms and groups alike, not
   every room nested below.

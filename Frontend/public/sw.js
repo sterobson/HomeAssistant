@@ -22,21 +22,16 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(self.clients.claim())
 })
 
-// Reads the push payload without ever throwing. Returns an object, possibly empty.
+// Reads the push payload without ever throwing. Returns an object, possibly empty: a missing, empty or non-JSON
+// payload gives the fallback title and body below, never a silent push.
 function readPayload(event) {
   if (!event.data) return {}
 
   try {
     const parsed = event.data.json()
-    return parsed && typeof parsed === 'object' ? parsed : {}
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
   } catch (jsonError) {
-    // Not JSON: treat plain text as the body.
-    try {
-      const text = event.data.text()
-      return text ? { body: text } : {}
-    } catch (textError) {
-      return {}
-    }
+    return {}
   }
 }
 
@@ -44,12 +39,18 @@ function nonEmptyString(value) {
   return typeof value === 'string' && value.trim() !== '' ? value : null
 }
 
-// Resolves against the worker's scope, so it works under a sub-path (GitHub Pages). Anything that would leave this
-// site falls back to the scope root: a notification must never open somewhere else.
+// The page a notification opens. Only a path on this site is accepted ("/battery", "/heating?x=1"): anything else
+// (an absolute URL, "//host", a backslash trick, nothing at all) opens the scope root, because a notification must
+// never be made to open somewhere else. A path is resolved under the worker's scope, so it also works when the site
+// lives under a sub-path (GitHub Pages).
 function resolveTargetUrl(url) {
   const scope = self.registration.scope
+  if (typeof url !== 'string' || !url.startsWith('/') || url.startsWith('//') || url.includes('\\')) {
+    return scope
+  }
+
   try {
-    const target = new URL(typeof url === 'string' && url !== '' ? url : scope, scope)
+    const target = new URL(url.slice(1), scope)
     return target.origin === self.location.origin ? target.href : scope
   } catch (error) {
     return scope
@@ -84,17 +85,26 @@ self.addEventListener('notificationclick', (event) => {
     const windowClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
 
     for (const client of windowClients) {
+      let focused = null
       try {
         // Focus first: it needs the click's permission to open a window, which a slow navigate could lose.
-        const focused = 'focus' in client ? await client.focus() : client
+        focused = 'focus' in client ? await client.focus() : client
+      } catch (error) {
+        // This window cannot be focused (closed meanwhile, or not allowed): try the next one.
+        continue
+      }
+
+      // The window is now in front. If it cannot be moved to the page, it still is the app's window, so stop here
+      // rather than open a second one.
+      try {
         const target = focused || client
         if ('navigate' in target) {
           await target.navigate(targetUrl)
         }
-        return
       } catch (error) {
-        // This window could not be focused or moved (closed meanwhile, or not allowed): try the next one.
+        // Left on whatever page it was showing.
       }
+      return
     }
 
     await self.clients.openWindow(targetUrl)

@@ -1,5 +1,5 @@
 import { getHouseId } from '../utils/cookies.js'
-import { describePushTestResponse } from '../utils/pushNotifications.js'
+import { describePushTestResponse, subscribeFailureMessage } from '../utils/pushNotifications.js'
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:7071/api'
 const FUNCTION_KEY = import.meta.env.VITE_FUNCTION_KEY || ''
@@ -93,8 +93,9 @@ export const pushApi = {
       body: JSON.stringify({ deviceId, label, subscription, preferences })
     })
 
+    // 409 is a house with too many subscribed devices; the message says so rather than showing a status text.
     if (!response.ok) {
-      throw new Error(`Failed to turn notifications on: ${response.statusText || response.status}`)
+      throw new Error(subscribeFailureMessage(response.status))
     }
   },
 
