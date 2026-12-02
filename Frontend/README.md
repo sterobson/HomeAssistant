@@ -241,14 +241,30 @@ commented-out code in `services/heatingApi.js`. The live names are the kebab-cas
 components must be registered explicitly. Theme colours are CSS custom properties, so
 charts read them via `getComputedStyle` in `onMounted` rather than hard-coding hex values.
 
-**Chart size diagnostic** (since 2026-12-02). The owner sometimes sees a chart's box far too small on the phone (an installed
-PWA), fixed only by a reload; the cause has not been observed. Every Chart.js chart registers `chartSizeDiagnostics`
-(`utils/chartDiagnostics.js`), which records one entry when the chart is created and one on each resize: time since load,
-canvas and container size, window and `visualViewport` size, pixel ratio, visibility and standalone mode. The last 40
-entries are kept in memory and in `localStorage` (`chart-size-diagnostic`), so they survive the reload. To read them,
-**press and hold the page title in the header for about a second** (or open any page with `?chartdebug` in the address): a
-read-only panel lists them by page load, with a Copy button. Nothing shows otherwise. A new Chart.js chart should register
-the plugin too. Remove it once the cause is found.
+**A chart drawn into a fraction of its box (observed on the owner's phone, 2026-12-02, screenshot).** The canvas element was
+full size but the drawing filled only its top-left ~38% × ~40%, with tiny labels: the phone's `devicePixelRatio` is about
+2.6 and 1 ÷ 2.6 ≈ 0.385. So the canvas's 2D context had lost the pixel-ratio scale. Chart.js sets
+`ctx.setTransform(ratio, 0, 0, ratio, 0, 0)` only when the canvas size or the ratio changes, so a context back at an
+identity transform stays that way, and `chart.resize()` at an unchanged size repairs nothing. Only a reload did, which is
+why it looked like a layout fault: the earlier belief that the *element* was too small was wrong (the box was fine).
+What takes the transform away is **still not known** (a lost and restored context while the PWA was backgrounded is the
+guess). Every Chart.js chart therefore registers `chartPixelRatioGuard` (`utils/chartPixelRatioGuard.js`): before each
+draw it puts the scale back if it is missing, it redraws on `contextrestored`, `visibilitychange` (to visible) and
+`pageshow`, and it cancels `contextlost` so the browser restores the context. Reproduced and fixed by hand:
+`ctx.resetTransform()` then `chart.render()` at 375×812, ratio 2, drew a quarter-size chart before and a full-size one
+with the guard, and logged the repair. A new Chart.js chart must register the guard and the diagnostic below.
+
+**Chart size diagnostic** (since 2026-12-02). Every Chart.js chart registers `chartSizeDiagnostics`
+(`utils/chartDiagnostics.js`), which records an entry when the chart is created and on each resize: time since load,
+canvas and container size, window and `visualViewport` size, pixel ratio, visibility and standalone mode, plus the scale
+the context is drawing with (`draw scale X of R`: X is `ctx.getTransform().a`, R the ratio Chart.js believes it set; a
+chart drawn small has X = 1 while R is not). The guard adds an entry whenever it has to **repair** a transform (`repaired
+(noticed by beforeDraw | contextrestored | visible | pageshow)`, with the scale it found), and one for each `contextlost`
+and `contextrestored`, so a future occurrence is proven rather than inferred: a `repaired` line in the log after a bad
+chart means the guard fixed it, and its reason says what made the transform go. The last 40 entries are kept in memory and
+in `localStorage` (`chart-size-diagnostic`), so they survive a reload. To read them, **press and hold the page title in
+the header for about a second** (or open any page with `?chartdebug` in the address): a read-only panel lists them by page
+load, with a Copy button. Nothing shows otherwise. Remove it once the cause of the lost transform is found.
 
 `BoilerHistoryModal.vue` (since 2026-10-21, opened from the boiler status on the heating page) is not a Chart.js
 chart: the boiler is one on/off state over time, so it is a timeline strip of stretches positioned by time, with a

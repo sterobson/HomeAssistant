@@ -148,6 +148,7 @@ import {
   Filler
 } from 'chart.js'
 import { chartSizeDiagnostics } from '../utils/chartDiagnostics.js'
+import { chartPixelRatioGuard } from '../utils/chartPixelRatioGuard.js'
 
 ChartJS.register(
   LinearScale,
@@ -159,7 +160,8 @@ ChartJS.register(
   Tooltip,
   Legend,
   Filler,
-  chartSizeDiagnostics
+  chartSizeDiagnostics,
+  chartPixelRatioGuard
 )
 
 const props = defineProps({
