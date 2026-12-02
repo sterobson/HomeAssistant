@@ -72,6 +72,31 @@ Secrets are DPAPI-encrypted per user, keyed by the project GUID from `deploy-con
 Being DPAPI, they are tied to this Windows user on this machine and cannot be copied to
 another. Use the tool's **Manage secret keys** menu rather than editing the file.
 
+## Web push (VAPID keys)
+
+Push notifications (built 2026-12-02, not yet deployed) need three Function app settings. The owner makes and sets them;
+nothing in the repo holds a real value.
+
+1. Make a key pair once, anywhere with Node (nothing is installed by this):
+   ```powershell
+   npx web-push generate-vapid-keys --json
+   ```
+   It prints a `publicKey` and a `privateKey`. Keep the private key like any secret (password manager); never commit it.
+2. Set them on `homeassistant-prod-functions`, with a contact the push services can use (`mailto:` an address you read, or an
+   `https:` URL):
+   ```powershell
+   az functionapp config appsettings set -g HomeAssistant-Production-RG -n homeassistant-prod-functions --settings "VapidPublicKey=<publicKey>" "VapidPrivateKey=<privateKey>" "VapidSubject=mailto:<your address>"
+   ```
+   The app restarts when settings change. `GET /api/push-config` should then answer `{"configured":true,"publicKey":"…"}`.
+3. **Never change the public key afterwards without expecting every device to need re-enabling**: a browser's
+   subscription is tied to the key it was made with.
+
+Order: deploy **Functions first** (it links the shared notification DTOs and has the push endpoints; the NetDaemon app's
+`push-send` gets 503 "not configured" until step 2 and just retries every 5 minutes, sending nothing), then the NetDaemon
+app, then the frontend. Then, on each phone: open the installed web app → menu → Notifications → Enable on this device →
+Send test notification. On iPhone and iPad the web app must be installed to the Home Screen first (iOS 16.4 or later);
+in a plain Safari tab the Enable button stays off.
+
 ## Verifying what is actually deployed
 
 Git history will not tell you — pushed is not deployed. Ask the running app:

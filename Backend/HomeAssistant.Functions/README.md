@@ -22,6 +22,8 @@ App settings required in production:
 - `ScheduleStorageConnectionString` — **every** storage service reads this one connection
   string, for both Blob and Table
 - `AzureSignalRConnectionString`
+- Optional, for push notifications: `VapidPublicKey`, `VapidPrivateKey`, `VapidSubject` (see Push notifications below;
+  without them the rest of the API works and the push endpoints answer "not set up")
 
 There is a Bruno collection in `Bruno/` for manual request testing, including
 `set-schedules.bru`.
@@ -122,8 +124,39 @@ in the schedules blob are synthesized into the response with the default name
 | Method | Route | Function |
 |---|---|---|
 | GET/POST | `entities` | The Home Assistant entity list, pushed by the hardware app so the UI can offer pickers |
-| GET/POST | `device-settings` | Entity-ID mappings configured in the UI, plus `heating.boilerControlPath` — who runs the boiler (`0` the boiler thermostat, by hand, the default; `1` the app, through the boiler relay, which replaced the fingerbot on 2026-10-31 and kept its value). Also `heating.deviceRules` (since 2026-10-19): per-device heating rules keyed by entity ID, including each device's `preHeatMinutes`, `null` until first saved; stored as-is, evaluated only by the NetDaemon app. And `heating.zoneOccupancy` (since 2026-10-19): presence detector ids per zone canonical name, `null` until first saved. And `heating.areaPlacement` (since 2026-10-20): Home Assistant area name → `"room:{id}"` or `"group:{id}"`, where the UI shows that area's battery devices; presentation only, the app never reads it. Room states carry each zone's `occupancy` (its detectors and every one available) through the linked `RoomStateDto`. The rule types are the linked `App/Shared/Climate/DeviceRulesDto.cs`, but `Models/DeviceSettingsDto.cs` is a separate copy of the app's — a field missing from it is dropped on save, so deploy this app first |
+| GET/POST | `device-settings` | Entity-ID mappings configured in the UI, plus `heating.boilerControlPath` — who runs the boiler (`0` the boiler thermostat, by hand, the default; `1` the app, through the boiler relay, which replaced the fingerbot on 2026-10-31 and kept its value). Also `heating.deviceRules` (since 2026-10-19): per-device heating rules keyed by entity ID, including each device's `preHeatMinutes`, `null` until first saved; stored as-is, evaluated only by the NetDaemon app. And `heating.zoneOccupancy` (since 2026-10-19): presence detector ids per zone canonical name, `null` until first saved. And `heating.areaPlacement` (since 2026-10-20): Home Assistant area name → `"room:{id}"` or `"group:{id}"`, where the UI shows that area's battery devices; presentation only, the app never reads it. And `notifications` (since 2026-12-02): house-wide push settings the NetDaemon app reads, `{ quietHoursEnabled, quietHoursStart, quietHoursEnd, importCostThresholdPence }` (`null` until first saved: quiet 23:00–07:00, 100p); which types each device receives is stored per device, see Push notifications below. Room states carry each zone's `occupancy` (its detectors and every one available) through the linked `RoomStateDto`. The rule types are the linked `App/Shared/Climate/DeviceRulesDto.cs`, but `Models/DeviceSettingsDto.cs` is a separate copy of the app's — a field missing from it is dropped on save, so deploy this app first |
 | GET/POST | `device-batteries` | Daily battery level per **replaceable cell** — the coin cells and AAs in thermometers, TRVs, buttons and the boiler fingerbot. `GET` takes an optional `days` (default 30, max 365) and returns snapshots newest day first |
+
+### Push notifications (built 2026-12-02, not yet deployed)
+
+Web Push to the installed web app. The browser subscribes a device; the NetDaemon app decides when something is worth
+telling the owner and asks `push-send`, which delivers it to every device of the house that has not turned that type off.
+Like everything here the house ID is the only credential, so **anyone with it can subscribe devices and send
+notifications**. Types and their ids are the shared `Backend/App/Shared/Notifications/PushNotificationDtos.cs`
+(`vppAnnounced`, `vppStartingSoon`, `importCostHigh`, `solarWasted`, `batteryFloorBeforeCheap`; `test` is reserved for the
+test button). `deviceId` is a GUID the web app makes up once per browser install.
+
+| Method | Route | Function |
+|---|---|---|
+| GET | `push-config` | `{ configured, publicKey }`: whether the VAPID keys are set (below), and the public key a browser subscribes with. Needs no `houseId` |
+| GET | `push-subscription?houseId&deviceId` | `{ subscribed, preferences: { types: { id: bool } } }`. Never returns the endpoint or keys |
+| POST | `push-subscription?houseId` | `{ deviceId, label, subscription: { endpoint, keys: { p256dh, auth } }, preferences }`: subscribe or replace a device. The endpoint must be `https`; at most 20 devices per house (409 beyond that) |
+| DELETE | `push-subscription?houseId&deviceId` | Forget a device (200 even if it was not subscribed) |
+| POST | `push-preferences?houseId` | `{ deviceId, preferences }`: replace a device's choices; 404 if it is not subscribed. A type with no entry counts as **on**, so a type added later reaches existing devices |
+| POST | `push-test?houseId` | `{ deviceId }`: a test notification to that one device, ignoring its choices. 404 not subscribed; 410 and the subscription deleted if the push service says it is gone; 503 not set up |
+| POST | `push-send?houseId` | From the NetDaemon app: `{ type, title, body, url?, tag?, ttlSeconds?, urgency? }` → `{ sent, skipped, removed, failed }`. `skipped` = devices that turned the type off. A 404 or 410 from a push service deletes that subscription (`removed`). 503 `{ error: "push-not-configured" }` when the keys are not set, so the app does not count it as sent; 502 if every device failed. `url` must be a path starting with `/`. 200 with `sent: 0` when no device wants it |
+
+**App settings** (all three or push reports "not set up"; none is ever committed): `VapidPublicKey` and `VapidPrivateKey`
+(URL-safe base64, as `npx web-push generate-vapid-keys` prints them) and `VapidSubject`, a `mailto:` or `https:` URL the
+push services (Apple, Google, Mozilla) may use to reach the sender: the owner's own, set in the Function app's
+configuration. How to make and set them is in [DEPLOYMENT.md](../../DEPLOYMENT.md#web-push-vapid-keys). Changing the
+public key invalidates every existing subscription (browsers refuse to push with a different key), so devices must enable
+again.
+
+Delivery uses `Lib.Net.Http.WebPush` (payload encrypted as `aes128gcm`, VAPID authentication). The payload is
+`{ title, body, tag, url, type }`; the service worker always shows something, since iOS revokes a subscription that
+receives a silent push. **Not verified against a real push service from this repo** (no VAPID keys and no device were
+available when it was written): the first real test is the "Send test notification" button after deploying.
 
 ### 3D house view (since 2026-10-22)
 
@@ -205,6 +238,10 @@ earlier rows on each `--apply`).
 `Start`, `End`, `Direction`, `OptedOut`, `Cancelled`, `FirstSeen`, `UpdatedAt`. Axle's API shows only the current or
 next event, so this table is the only history of them; the NetDaemon app reads it back at startup to price past hours.
 The DTO is the shared `Backend/App/Shared/Energy/VppEventDto.cs`.
+
+`pushsubscriptions` (since 2026-12-02) is partitioned by house ID with the device's GUID (lower-case, no braces) as row
+key: `Endpoint`, `P256dh`, `Auth` (the push service address and keys: treat as secrets, never returned by any GET),
+`Label`, `PreferencesJson` (`{ "types": { id: bool } }`), `CreatedAt`, `UpdatedAt`.
 
 `batterydecisions` (since 2026-12-01) is partitioned by house ID with the decision's UTC time as
 `yyyyMMddHHmmssfff` row key: one row per change of the battery's commanded state, with its `Cause` and `Reason`.

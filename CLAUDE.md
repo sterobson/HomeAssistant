@@ -632,6 +632,49 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   unknown energy fields), then the NetDaemon app on each house (it then reports its public key), then the frontend,
   then enter each house's token on the website.
 
+## Push notifications (built 2026-12-02, not yet deployed or tried on a real device)
+
+The owner asked for notifications on the installed web app (PWA), each type switchable. Three parts:
+
+- **Frontend** ([README](Frontend/README.md)): a hand-written service worker `Frontend/public/sw.js` with only `push` and
+  `notificationclick` handlers (no `fetch` handler on purpose, so it can never cache the API; it always shows something,
+  because iOS revokes subscriptions that push silently), and a "Notifications" accordion in the settings menu: Enable on
+  this device, Disable, Send test notification, one switch per type. iOS only allows push for an app installed to the Home
+  Screen (16.4+); the UI says so.
+- **Functions** ([README](Backend/HomeAssistant.Functions/README.md)): subscriptions and each device's per-type choices
+  live in the `pushsubscriptions` table, delivered with `Lib.Net.Http.WebPush` and the VAPID keys in app settings
+  (`VapidPublicKey`, `VapidPrivateKey`, `VapidSubject`; setup in [DEPLOYMENT.md](DEPLOYMENT.md#web-push-vapid-keys)). `push-send`
+  filters by each device's choices and deletes a subscription the push service reports gone (404/410).
+- **NetDaemon app** (`Backend/App/Services/Notifications/`): decides *when*. `PushNotificationService` checks every minute
+  and whenever VPP events change, feeds the projection (`IAutoPlanService.LatestProjection`, ignored if over an hour old),
+  the VPP events and the settings to the pure `NotificationDecider`, and posts what it returns to `push-send`. Five types
+  (ids shared in `Backend/App/Shared/Notifications/`): `vppAnnounced` (any not-yet-started, not opted-out event more than
+  30 min away), `vppStartingSoon` (start within 30 min, with the projection's charge at the start), `importCostHigh`
+  (Σ import kWh × import pence for the local 17:00–midnight slots, checked 12:00–23:00, against the owner's threshold,
+  default 100p), `solarWasted` (≥ 2 kWh of `clippedKwh` in today's remaining slots), `batteryFloorBeforeCheap` (a slot
+  within 24 h at ≤ floor + 1.5% **importing at a non-cheap rate**, with a cheap slot after it, ≥ 0.5 kWh imported before then).
+
+Traps worth knowing:
+
+- **A type with no stored choice counts as on**, both per device and in the shared `PushPreferencesDto.Wants`.
+- **Which settings live where.** Which *types* a device gets is per device, in the Functions table. Quiet hours and the
+  import-cost threshold are per *house*, in the device-settings blob under `notifications` (so the app can read them over
+  the existing `device-settings-changed` path), `null` meaning quiet 23:00–07:00 and 100p. Both `DeviceSettingsDto` copies
+  carry them; deploy Functions first or a save drops them.
+- **De-duplication.** Each notification has a key (type plus the event's UTC start, or the local date); a key is recorded
+  in `notifications-sent.json` in the local cache folder only after `push-send` accepted it (any 2xx, even with no device
+  to receive it), so a restart never repeats one and a failure is retried after 5 minutes. Lost cache folder: what is
+  still true is sent once more.
+- **Quiet hours** (local time, may cross midnight) hold notifications: nothing is returned and nothing recorded, so a held
+  announcement goes out when they end, and "starting soon" for an event that has already begun is simply never sent.
+- **"Battery hits its floor" is not "SoC ≤ floor".** The owner's rules run the battery down every evening on purpose, so only
+  peak-rate import while sitting at the floor counts. The floor is the inverter's `MinDischargePercent` (default 20), not an
+  Auto zone's own target.
+- **The cost uses the projection's half-hour slots** (`AutoProjection.Slots` for prices and `Plan.Slots` for kWh, which run in
+  step), not the hourly published points, which carry no prices. "Cost" is imports at their price, ignoring export income.
+- Not verified: delivery to a real push service and a real phone (no VAPID keys or device when it was built). The first
+  proof is the Send test notification button after deploying.
+
 ## In-flight work
 
 - The **Heating 2** UI (`/heating2`, its components, `useHeatingConfig` and `heatingConfigApi`) was removed on
