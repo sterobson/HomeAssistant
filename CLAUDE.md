@@ -652,7 +652,13 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   predicted use and nothing else (the modal says so). Unlike the car it does not hold the battery. The planner's reasons name it
   where it is why charge is bought or kept ("Charging at 7.6p for your 6 kWh boost at 16:00, when power costs 35.6p",
   "Keeping charge for your 6 kWh boost at 16:00, when power costs 35.6p", "Self-use: the battery covers the house and your 6
-  kWh boost"; the word is `AutoPlanner.BoostWord`). `VppEventPlanner` takes the boosts in `VppBatteryFacts.Boosts`: one inside
+  kWh boost"; the word is `AutoPlanner.BoostWord`). A charge or hold names a boost only if it starts within 24 hours
+  (`BoostReasonHorizon`) and power then costs at least what it does now; it is a proximity rule, not a counterfactual, so
+  a charge that would have happened anyway can still cite a boost the next evening. **At the real Intelligent Octopus Go
+  prices the boost rarely changes what is bought**: the plan fills the battery overnight with or without it (to sell in the
+  evening at 12p, as the owner's rules do), and it did not export at midday even without one; what changes is the battery
+  covering the boost instead of a later export, and, when the battery is the limit (about 35% at noon), a Hold to keep charge
+  for it (`AtTheRealPrices_ABoostMakesThePlanKeepCharge_AndSaysSo`). `VppEventPlanner` takes the boosts in `VppBatteryFacts.Boosts`: one inside
   an event adds its energy there to what the event needs (`EventEnergyKwh`, so `RequiredAtStartPercent` and the reserve and
   hold levels rise), one in the lead-up adds to what the house draws from the battery before it (the reserve, not the hold
   level, since a stopped battery feeds the house nothing); the chart's reserve line follows. `BatteryControlService`

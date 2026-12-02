@@ -173,7 +173,12 @@ const previewText = computed(() => {
   return `About ${perHour} kWh an hour on top of the usual use.`
 })
 
+// The start the form last had, so that moving it moves the end by the same amount. Set whenever a form is loaded, so loading
+// a different boost (which also changes the start fields) never counts as the person moving the start.
+let lastStart = null
+
 const loadDraft = (form) => {
+  lastStart = formToBoost(form).start
   draft.id = form.id
   draft.kwh = form.kwh
   draft.startDate = form.startDate
@@ -205,12 +210,15 @@ const cancelEdit = () => {
 }
 
 // Moving the start moves the end with it, so the length stays what was chosen
-watch(() => [draft.startDate, draft.startTime], (after, before) => {
-  if (!editing.value || !before) return
-  const was = formToBoost({ ...draft, startDate: before[0], startTime: before[1] }).start
+watch(() => [draft.startDate, draft.startTime], () => {
+  if (!editing.value) return
   const is = formToBoost(draft).start
+  // Half-typed (no valid start yet): leave the end alone and keep the last good start to measure from
+  if (!is) return
+  const was = lastStart
+  lastStart = is
   const end = formToBoost(draft).end
-  if (!was || !is || !end) return
+  if (!was || !end || is.getTime() === was.getTime()) return
   const moved = instantToWallFields(new Date(end.getTime() + (is.getTime() - was.getTime())))
   draft.endDate = moved.date
   draft.endTime = moved.time

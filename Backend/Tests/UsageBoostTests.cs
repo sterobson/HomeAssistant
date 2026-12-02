@@ -262,6 +262,51 @@ public sealed class UsageBoostTests
         boostedPlan.Slots.Sum(s => s.Reason.Contains("Following the battery rule") ? 1 : 0).ShouldBe(boostedPlan.Slots.Count);
     }
 
+    // ----- At the owner's real prices (12p export, 7.6p night, 35.6p day) -----
+
+    /// <summary>Midday on the 2nd with 35% charge in a quiet house: what the plan does before 16:00, with and without a 6 kWh boost from 16:00 to 18:00.</summary>
+    private static AutoPlan PlanFromMiddayAtRealPrices(IReadOnlyList<UsageBoost>? boosts)
+    {
+        DateTimeOffset now = new(2026, 12, 2, 12, 0, 0, TimeSpan.Zero);
+        List<AutoSlot> slots = Build(now, boosts, soc: 35, pastUse: QuietWeek);
+        return AutoPlanner.Plan(slots, new AutoBattery(20.4, 4.08, 5, 8, 3.68), 20.4 * 0.35, AutoAction.SelfUse, TimeZoneInfo.Utc);
+    }
+
+    [TestMethod]
+    public void AtTheRealPrices_ABoostMakesThePlanKeepCharge_AndSaysSo()
+    {
+        UsageBoost boost = new(new DateTimeOffset(2026, 12, 2, 16, 0, 0, TimeSpan.Zero), new DateTimeOffset(2026, 12, 2, 18, 0, 0, TimeSpan.Zero), 6);
+
+        AutoPlan plain = PlanFromMiddayAtRealPrices(null);
+        AutoPlan boosted = PlanFromMiddayAtRealPrices([boost]);
+
+        // Without it the battery just covers the house until 16:00. With it the plan stops using the battery for the house
+        // (the house imports at 35.6p instead) so more is left for the boost, the same price either way.
+        double plainSoc = plain.Slots.Last(s => s.Start < boost.Start).SocEndKwh;
+        double boostedSoc = boosted.Slots.Last(s => s.Start < boost.Start).SocEndKwh;
+        boostedSoc.ShouldBeGreaterThan(plainSoc + 0.5);
+        PlannedSlot[] holds = [.. boosted.Slots.Where(s => s.Start < boost.Start && s.Action == AutoAction.Hold)];
+        holds.ShouldNotBeEmpty();
+        // And it says why where it did it
+        holds.ShouldAllBe(s => s.Reason == "Keeping charge for your 6 kWh boost at 16:00, when power costs 35.6p");
+        plain.Slots.ShouldAllBe(s => !s.Reason.Contains("boost"));
+    }
+
+    [TestMethod]
+    public void ACharge_SeveralDaysBeforeABoost_DoesNotCiteIt()
+    {
+        // 9 December 16:00 is a week away: tonight's cheap charging is for tomorrow's peak, not for it.
+        UsageBoost far = new(new DateTimeOffset(2026, 12, 9, 16, 0, 0, TimeSpan.Zero), new DateTimeOffset(2026, 12, 9, 18, 0, 0, TimeSpan.Zero), 6);
+        DateTimeOffset now = new(2026, 12, 2, 23, 40, 0, TimeSpan.Zero);
+        List<AutoSlot> slots = AutoPlanService.BuildSlots(Request(now, 30, 5), TimeZoneInfo.Utc, AutoPlanService.ProjectionDays, NoPast, QuietWeek, NoHours, NoHours, [], null, [far]);
+
+        AutoPlan plan = AutoPlanner.Plan(slots, new AutoBattery(20.4, 4.08, 5, 8, 3.68), 20.4 * 0.30, AutoAction.SelfUse, TimeZoneInfo.Utc);
+
+        plan.Slots.Where(s => s.Start < far.Start.AddHours(-24)).ShouldAllBe(s => !s.Reason.Contains("boost"));
+        // But within the day before it, a charge or hold that is for it may say so.
+        slots.Count(s => s.BoostKwh > 0).ShouldBe(4);
+    }
+
     // ----- The VPP event planner -----
 
     private static readonly DateTimeOffset Today = new(2026, 12, 2, 0, 0, 0, TimeSpan.Zero);
