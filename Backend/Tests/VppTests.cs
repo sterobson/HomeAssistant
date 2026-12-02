@@ -569,6 +569,22 @@ public sealed class VppTests
     }
 
     [TestMethod]
+    public void ACutOnlyFlagsTheFigureItCut_NotOneACheapWindowHasSinceBroughtDown()
+    {
+        // IOG, the event tomorrow at 19:30: the 05:30-19:30 stretch is cut to full, but the overnight cheap window
+        // before it takes the figure for 20:00 tonight down to the floor, so that one is not a cut.
+        List<VppForecastPoint> points = VppEventPlanner.Forecast(At(20), ExportEvent(At(19, 30, day: 1)), IogPrices(), Facts, TimeSpan.FromMinutes(30));
+
+        VppForecastPoint tonight = points.First(p => p.At == At(20));
+        tonight.ReservePercent.ShouldBe(20, 0.1);
+        tonight.ReserveCapped.ShouldBeFalse();
+
+        VppForecastPoint morning = points.First(p => p.At == At(6, 0, day: 1));
+        morning.ReservePercent.ShouldBe(100);
+        morning.ReserveCapped.ShouldBeTrue();
+    }
+
+    [TestMethod]
     public void AnEventTheBatteryCannotHold_IsFlaggedAsExceedingIt()
     {
         VppEventPlanner.EventExceedsBattery(ExportEvent(At(19, 30)), KevinFacts).ShouldBeFalse();

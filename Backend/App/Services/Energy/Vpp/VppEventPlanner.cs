@@ -257,15 +257,18 @@ public static class VppEventPlanner
     private static double NeededNowPercent(List<Slot> slots, double requiredAtStartPercent, VppBatteryFacts facts, bool chargeInEverySlot, bool houseDraws) =>
         NeededNow(slots, requiredAtStartPercent, facts, chargeInEverySlot, houseDraws).Percent;
 
-    /// <summary>The same, and whether any step back wanted more than a full battery (so the figure is cut to full).</summary>
+    /// <summary>
+    /// The same, and whether the figure is cut to full: only if the earliest step, the one that gives the figure, wanted more
+    /// than a full battery. A clamp further on that a cheap stretch has since brought back down does not count, or a 20%
+    /// figure the evening before would be called "cut to 100%".
+    /// </summary>
     private static Need NeededNow(List<Slot> slots, double requiredAtStartPercent, VppBatteryFacts facts, bool chargeInEverySlot, bool houseDraws)
     {
         double needKwh = requiredAtStartPercent / 100 * facts.CapacityKwh;
         bool capped = false;
         for (int i = slots.Count - 1; i >= 0; i--)
         {
-            (needKwh, bool clamped) = StepBack(needKwh, slots[i], facts, chargeInEverySlot || slots[i].IsCheap, houseDraws);
-            capped |= clamped;
+            (needKwh, capped) = StepBack(needKwh, slots[i], facts, chargeInEverySlot || slots[i].IsCheap, houseDraws);
         }
 
         return new Need(needKwh / facts.CapacityKwh * 100, capped);
