@@ -373,6 +373,11 @@
           "cSharpName": "Bedroom3TurnOnShelf"
         },
         {
+          "id": "automation.christmas_tree_off_with_den_tall_lamp",
+          "friendlyName": "Christmas tree off with den tall lamp",
+          "cSharpName": "ChristmasTreeOffWithDenTallLamp"
+        },
+        {
           "id": "automation.den_motion_lights_off_when_tv_is_on",
           "friendlyName": "Den motion lights off when TV is on",
           "cSharpName": "DenMotionLightsOffWhenTvIsOn"
@@ -381,6 +386,11 @@
           "id": "automation.den_motion_lights_on_when_tv_is_off",
           "friendlyName": "Den motion lights on when TV is off",
           "cSharpName": "DenMotionLightsOnWhenTvIsOff"
+        },
+        {
+          "id": "automation.den_multibutton_christmas_tree",
+          "friendlyName": "Den multibutton: Christmas tree",
+          "cSharpName": "DenMultibuttonChristmasTree"
         },
         {
           "id": "automation.den_multibutton_restart_sideboard_lamp",
@@ -561,7 +571,7 @@
         },
         {
           "id": "binary_sensor.mesh_wan_status",
-          "friendlyName": "Mesh WAN Status",
+          "friendlyName": "B2:6D:B6:6C:0D:0F WAN Status",
           "cSharpName": "MeshWanStatus"
         },
         {
@@ -1103,7 +1113,7 @@
         },
         {
           "id": "button.mesh_check_for_updates",
-          "friendlyName": "Mesh Check for Updates",
+          "friendlyName": "B2:6D:B6:6C:0D:0F Check for Updates",
           "cSharpName": "MeshCheckForUpdates"
         },
         {
@@ -1361,6 +1371,11 @@
           "jsonName": "mac",
           "cSharpName": "Mac",
           "clrType": "System.String"
+        },
+        {
+          "jsonName": "ip",
+          "cSharpName": "Ip",
+          "clrType": "System.String"
         }
       ]
     },
@@ -1374,7 +1389,7 @@
         },
         {
           "id": "event.mesh_events",
-          "friendlyName": "Mesh Events",
+          "friendlyName": "B2:6D:B6:6C:0D:0F Events",
           "cSharpName": "MeshEvents"
         },
         {
@@ -3323,7 +3338,7 @@
         },
         {
           "id": "sensor.mesh_wan_ip",
-          "friendlyName": "Mesh WAN IP",
+          "friendlyName": "B2:6D:B6:6C:0D:0F WAN IP",
           "cSharpName": "MeshWanIp"
         },
         {
@@ -4326,17 +4341,17 @@
         },
         {
           "id": "sensor.mesh_guest_devices",
-          "friendlyName": "Mesh Guest Devices",
+          "friendlyName": "B2:6D:B6:6C:0D:0F Guest Devices",
           "cSharpName": "MeshGuestDevices"
         },
         {
           "id": "sensor.mesh_offline_devices",
-          "friendlyName": "Mesh Offline Devices",
+          "friendlyName": "B2:6D:B6:6C:0D:0F Offline Devices",
           "cSharpName": "MeshOfflineDevices"
         },
         {
           "id": "sensor.mesh_online_devices",
-          "friendlyName": "Mesh Online Devices",
+          "friendlyName": "B2:6D:B6:6C:0D:0F Online Devices",
           "cSharpName": "MeshOnlineDevices"
         },
         {
@@ -5850,22 +5865,22 @@
         },
         {
           "id": "switch.mesh_guest_wi_fi",
-          "friendlyName": "Mesh Guest Wi-Fi",
+          "friendlyName": "B2:6D:B6:6C:0D:0F Guest Wi-Fi",
           "cSharpName": "MeshGuestWiFi"
         },
         {
           "id": "switch.mesh_parental_control",
-          "friendlyName": "Mesh Parental Control",
+          "friendlyName": "B2:6D:B6:6C:0D:0F Parental Control",
           "cSharpName": "MeshParentalControl"
         },
         {
           "id": "switch.mesh_upnp",
-          "friendlyName": "Mesh UPnP",
+          "friendlyName": "B2:6D:B6:6C:0D:0F UPnP",
           "cSharpName": "MeshUpnp"
         },
         {
           "id": "switch.mesh_wps",
-          "friendlyName": "Mesh WPS",
+          "friendlyName": "B2:6D:B6:6C:0D:0F WPS",
           "cSharpName": "MeshWps"
         },
         {
