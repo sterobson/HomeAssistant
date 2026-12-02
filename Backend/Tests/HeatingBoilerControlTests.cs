@@ -1248,6 +1248,31 @@ public sealed class HeatingBoilerControlTests
         context.Logger.CountMessagesContaining("The boiler relay is available again").ShouldBe(1);
     }
 
+    // The website's status page needs to know whether the relay can be switched (2026-12-02).
+
+    [TestMethod]
+    public async Task TheRelaysAvailability_IsUploadedWithTheBoiler_AndAChangeIsUploadedOnItsOwn()
+    {
+        BoilerTestContext context = BoilerTestContext.CreateWithTargets(BoilerControlPath.Relay, livingRoomTarget: 10, bedroom2Target: 10);
+        await context.Service.EvaluateAllSchedules("relay reads off");
+        context.LastUploadedBoiler()!.RelayAvailable.ShouldBe(true);
+
+        await context.BoilerRelay.SetStateFromOutsideTheApp(null);
+        await context.Service.EvaluateAllSchedules("relay unavailable");
+
+        context.LastUploadedBoiler()!.RelayAvailable.ShouldBe(false, "an unavailable relay is a change worth uploading even when nothing else moved");
+    }
+
+    [TestMethod]
+    public async Task OnTheBoilerThermostat_TheRelaysAvailabilityIsNotReported()
+    {
+        BoilerTestContext context = BoilerTestContext.Create(BoilerControlPath.BoilerThermostat);
+
+        await context.Service.EvaluateAllSchedules("cold");
+
+        context.LastUploadedBoiler()!.RelayAvailable.ShouldBeNull();
+    }
+
     // How fast a radiator warms its room (owner, 2026-10-20): measured while its valve is open and the boiler is on.
 
     [TestMethod]

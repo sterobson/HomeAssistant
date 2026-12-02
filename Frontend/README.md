@@ -39,6 +39,7 @@ Tests are Vitest files next to the pure helpers in `src/utils/` (`energyDistribu
 | `/heating` | `HeatingView.vue` | **The** heating UI — room cards, schedules, boost |
 | `/battery` | `BatteryView.vue` | Battery zones, pricing, energy charts and tables |
 | `/3d` | `House3DView.vue` | **3D house** (since 2026-10-22, the landing page's "3D" card): every Home Assistant device in its room, see below |
+| `/status` | `StatusView.vue` | **Status** (since 2026-12-02; the landing page's "Status" card and the first item in the settings menu): one row per thing worth checking, green, amber, red or grey (not reported), with a sentence and a link to where it is fixed. See "Status page" below |
 | `/manual-import` | `ManualImportView.vue` | Hidden recovery page, not linked from anywhere. Restores missing daily energy data by distributing a total across hours using another day's shape. |
 | `/r/:token` | `GuestRoomView.vue` | **Guest page** opened from a zone's or group's QR code (since 2026-10-19): the zone's temperatures (a group lists each zone) and an override form (16–24 °C, up to 6 h) that stays available while one runs, so it can be changed, plus cancel. `App.vue` renders it bare — no header, menus or house-ID prompt — and it never reads or writes the house-ID cookie; it talks only to the `guest/*` endpoints with the token (`services/guestApi.js`) and refreshes every 30 s. A revoked or unknown token shows "This link is no longer valid". |
 
@@ -212,6 +213,47 @@ the token set from the website, and the app falls back to its config file's). Th
 modal re-reads the status just before encrypting (the key may have changed), and refetches on
 `axle-status-changed` and 5 s after a save. It only adds and removes its own SignalR handler: the connection is the
 battery page's.
+
+## Status page
+
+"Is everything OK?" (2026-12-02, after a day when the inverter locked and ignored commands all night, the house app ran
+old code after a deploy, prices went stale and an update left the app stopped). **Not yet deployed; seen only against a
+stub API in the browser.**
+
+- **The rules are one pure file, [utils/health.js](src/utils/health.js)**: `evaluateHealth(snapshot, now)` returns the
+  rows (`{ id, group, title, level, text, detail, link }`), `summariseHealth(rows)` the headline and `needsAttention`
+  (any red). Every threshold is in `HEALTH_THRESHOLDS`, with where each cadence comes from in its comment, and every
+  sentence is in that file. Tests: `health.test.js`. **The push notifications branch is C#**, so it cannot import this;
+  what is shared is the numbers (`HEALTH_THRESHOLDS`, with the C# constant's name beside each that has one, e.g.
+  `AppOfflineDecider.HeartbeatTimeout` = 30 minutes = `batteryHistory.bad`). Change one, change both. Anything on the
+  site that wants a health verdict should call `evaluateHealth`, not copy a number.
+- **Levels:** `ok` (green), `warn` (amber), `bad` (red), `unknown` (grey, "not reported"). **Grey is never red**: a
+  field an older app does not send, a 204/404, or a request that failed all read as grey. A plan with no `inverter`
+  key at all (older app) is grey; `inverter: null` (the app looked and found nothing) is green.
+- **Rows:** the house app (version, last report, matches the latest release, watchdog), the Functions app, data freshness
+  (battery history, energy history, room states, battery plan), inverter, prices (today and tomorrow, import and
+  export, missing / null / NaN / all-zero), Axle (token, last poll, next event), and for heating: silent thermometers,
+  valve faults, the boiler relay, rooms held off by rules, and low device batteries.
+- **Which cadences are real:** battery history is the app's 10-minute heartbeat, so it is the row that goes red when the
+  app dies. The app's own version report is only every 6 hours (an app with no `watchdog` field is from before that and is
+  never judged on report age). **Room states upload only when something changes**, so they can only ever be amber (a
+  quiet house can go hours). Energy history is judged by the newest `hour` against the clock (points have no timestamp),
+  falling back to yesterday's last hour early in the day. Tomorrow's prices are not expected before 17:00 house time.
+- **Data layer:** [services/healthApi.js](src/services/healthApi.js) fetches 12 endpoints in parallel and returns each as
+  `{ state: 'ok' | 'absent' | 'failed', data }`; it **never shows an error toast** (a house with no Axle would
+  otherwise complain on every refresh). [composables/useHealth.js](src/composables/useHealth.js) is a singleton that
+  holds the snapshot and re-judges it every 30 s against the clock (a dead app sends no events, so nothing else would
+  turn "4 min ago" into red), and refetches every 5 minutes. `App.vue` starts it on every page except the guest page.
+- **The menu's red dot** (on the hamburger, and beside "Status" in the menu) shows when anything is red; it wins over
+  the amber "update available" dot. The landing page's Status card shows the headline and the same red dot.
+- **Refreshing:** `StatusView` refetches on `room-states-changed`, `battery-plan-changed`, `battery-pricing-changed`,
+  `battery-state-changed`, `energy-history-changed`, `axle-status-changed`, `vpp-events-changed` and
+  `device-settings-changed`, on the tab becoming visible again (reconnecting SignalR first), and when the settings menu's
+  `version-report` handler updates the shared update state. It does **not** register `version-report` itself: the handler
+  map in `useSignalR` is keyed by event name app-wide, so a second registration would replace the menu's, and removing
+  it on leaving the page would silence the menu.
+- **"Open system settings"** links dispatch a `open-settings-menu` window event, which `SettingsMenu` answers by opening
+  at that section.
 
 ## Real-time updates
 

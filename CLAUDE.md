@@ -760,6 +760,27 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   unknown energy fields), then the NetDaemon app on each house (it then reports its public key), then the frontend,
   then enter each house's token on the website.
 
+## Status page (built 2026-12-02, not yet deployed)
+
+`/status` in the web app answers "is everything OK?": one green, amber, red or grey row per check (the house app and its
+release and watchdog, the Functions app, data freshness, the inverter, prices, Axle, silent thermometers, valve faults,
+the boiler relay, rooms held off by rules, low device batteries). The menu and the landing card show a red dot when
+anything is red. **All the rules and thresholds are one pure file, `Frontend/src/utils/health.js`**, with tests; see
+[Frontend/README.md](Frontend/README.md) ("Status page"). Things that will catch you out:
+
+- **Grey is "not reported", never red.** An older app that omits a field, a 204/404 and a failed request are all grey.
+- **Room states are uploaded only when something changes** (`HeatingControlService`, `hasStateChanged`), not every pass, so
+  their age can only be amber. The 10-minute battery history is the app's real heartbeat. (The push notifications branch's
+  comments say room states upload every pass; the code does not.)
+- **One backend change:** `BoilerStateDto.RelayAvailable` (bool?; false when the relay is unavailable, null outside relay
+  mode), uploaded with the boiler and compared against what was last uploaded, since an outage that begins between passes
+  cannot be seen by comparing the boiler before and after one pass. It is in the shared DTO the Functions app links, so
+  **deploy the Functions app first**, or it drops the field on save and the relay row stays grey. Test:
+  `TheRelaysAvailability_IsUploadedWithTheBoiler_AndAChangeIsUploadedOnItsOwn`.
+- Low device batteries were already published (`batteries` on the room states), so nothing new was needed for them.
+- **Shared with the push notifications branch (C#):** only the numbers. `HEALTH_THRESHOLDS` names the C# constant beside
+  each one that has a twin; change both together.
+
 ## In-flight work
 
 - The **Heating 2** UI (`/heating2`, its components, `useHeatingConfig` and `heatingConfigApi`) was removed on
