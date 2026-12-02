@@ -113,8 +113,11 @@ internal class BatteryScenarioService
             return;
         }
 
+        _logger.LogInformation("What-if {RequestId} asked for by the page: use x{Load}, solar x{Solar}, export {Export}",
+            request.RequestId, request.LoadFactor, request.SolarFactor, request.ExportAllowed);
         BatteryScenarioResultDto result = await AnswerAsync(request);
-        await _api.PostResultAsync(_configuration.HouseId, result);
+        bool sent = await _api.PostResultAsync(_configuration.HouseId, result);
+        _logger.LogInformation("What-if {RequestId} answered ({Outcome}); result {Sent}", request.RequestId, result.Ok ? "ok" : "not ok", sent ? "posted" : "NOT posted");
     }
 
     internal async Task<BatteryScenarioResultDto> AnswerAsync(BatteryScenarioRequestDto request)
@@ -133,18 +136,24 @@ internal class BatteryScenarioService
             return result;
         }
 
+        System.Diagnostics.Stopwatch watch = System.Diagnostics.Stopwatch.StartNew();
         ScenarioOutcome outcome = await _autoPlans.GetScenarioProjectionAsync(
             new ProjectionScenario(request.LoadFactor, request.SolarFactor, request.ExportAllowed));
         if (outcome.Projection == null)
         {
             result.Error = outcome.Error ?? "The app could not work that out";
             result.Retry = outcome.Retry;
+            _logger.LogInformation("What-if {RequestId} (use x{Load}, solar x{Solar}, export {Export}) refused: {Error}",
+                request.RequestId, request.LoadFactor, request.SolarFactor, request.ExportAllowed, result.Error);
             return result;
         }
 
         result.Ok = true;
         result.GeneratedAt = outcome.Projection.MadeAt.UtcDateTime.ToString("O");
         result.Projection = ProjectionPoints.Hourly(outcome.Projection, capacity);
+        _logger.LogInformation("What-if {RequestId} (use x{Load}, solar x{Solar}, export {Export}) planned {Slots} slots as {Points} hourly points in {Elapsed} ms; plan cost {Cost:F0}p",
+            request.RequestId, request.LoadFactor, request.SolarFactor, request.ExportAllowed, outcome.Projection.Slots.Count, result.Projection.Count,
+            watch.ElapsedMilliseconds, outcome.Projection.Plan.CostPence);
         return result;
     }
 }

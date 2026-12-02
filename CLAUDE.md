@@ -637,8 +637,11 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   event with only manual rules the controller's reserve/hold/charge preparation (the projection self-uses until the
   event); the 1.1× use margin is in its energy and cost figures. Tests: `ProjectionTests`. Frontend: see
   [Frontend/README.md](Frontend/README.md) ("The 7-day projection").
-- **"What if?" scenarios** (owner, 2026-12-02; built, not yet deployed; seen only against a made-up stub API, never the
-  real app): the battery page's "What if?" panel re-plans the 7 days with use ×0.5–2, solar ×0–1.5 and/or export off, and
+- **"What if?" scenarios** (owner, 2026-12-02; built, not yet deployed; **run end to end on 2026-12-02 in LocalEnv**: a
+  slider in the web page, the local Functions app on Azurite and the SignalR emulator, and the real NetDaemon app on the
+  real devices behind the guard, which planned the week with the changed inputs in 10–16 ms in a Release build and answered
+  through the Functions app to the page, which drew it; each request is logged by the app as "What-if … asked for by the
+  page" / "planned N slots … in N ms" / "answered (ok); result posted"; the guard saw no command from it): the battery page's "What if?" panel re-plans the 7 days with use ×0.5–2, solar ×0–1.5 and/or export off, and
   draws that in place of the live prediction. The planner is C# and cannot run in the browser, so the page asks the app:
   `POST battery-scenario` (Functions; checks the ranges, returns `{ requestId }`) relays `battery-scenario-request` over
   SignalR, [BatteryScenarioService](Backend/App/Services/Energy/Auto/BatteryScenarioService.cs) (started from `EnergyApp`,
