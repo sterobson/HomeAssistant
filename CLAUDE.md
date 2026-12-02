@@ -684,10 +684,13 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   through the slots and through the plan itself, so **the gap was the page**: the app pushes rates for today and tomorrow
   only, so the day chart and the overview showed none beyond. They now repeat the latest stored day, marked as assumed:
   [Frontend/README.md](Frontend/README.md), "Prices on days past the ones the app stores". No backend or DTO change.
-  Not checked: if the cached slots for today carry a live-rate override (a dispatch at 7.6p) and tomorrow is not
-  published, `PriceAt` would repeat that override at its half hour on every later day, since today is then the last day
-  known (read from the code; with tomorrow published it does not, `ARateOverrideOnToday_IsNotRepeated…`)), Octopus
-  planned dispatches, and VPP export events. **The car is not forecast on its own**: only
+  **Open follow-up, read from the code and not run or fixed:** `ReactToRateChangeAsync` writes a live-rate override
+  (a dispatch at 7.6p) into `_cachedPricingSlots`, which `BuildPricePoints` hands the planner, and
+  `ElectricityRatePushService` stores overrides in today's pushed day. While tomorrow's rates are not published, today is
+  the last day known, so `PriceAt` repeats that override's half hour on every later day, and so do the page's assumed
+  lines and cheap-rate bands (`cheapWindows` would count a daytime 7.6p dip as cheap). With tomorrow published the later
+  days follow tomorrow, which has no override (`ARateOverrideOnToday_IsNotRepeated…`). It lasts only until tomorrow's
+  rates arrive, which is in the afternoon), Octopus planned dispatches, and VPP export events. **The car is not forecast on its own**: only
   a charge already running (first slot) and Octopus's planned dispatches are known, **plus the owner's expected car
   charging** (2026-12-02, built, not yet deployed): the device setting `carCharger.expectedCharging`, recurring windows (days
   they start on, local `start`/`end` "HH:mm" on the Europe/London wall clock, the end the next day when not later than the

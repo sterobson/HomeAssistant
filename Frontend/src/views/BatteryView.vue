@@ -418,6 +418,9 @@ async function loadPricing() {
 
   const date = dateString.value
 
+  // A day that is not in the future never shows a repeat, even if loading it below fails
+  if (!isFutureDate(date)) pricingAssumedFrom.value = ''
+
   // Show cached data immediately (only a day's own rates are ever cached, never a repeat of another day's)
   if (houseId) {
     const cachedResponse = getCache(houseId, 'pricing', date)
