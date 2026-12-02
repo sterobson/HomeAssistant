@@ -2,7 +2,7 @@
   <section class="outlook" aria-label="Next 7 days">
     <header class="outlook-header">
       <h3 class="outlook-title">Next 7 days</h3>
-      <span class="outlook-note">Predicted from the weather forecast, average use, prices and your battery rules. {{ carNote }}<template v-if="isBars"> Today is what is left of it.</template> Tap a day to show it above.</span>
+      <span class="outlook-note">Predicted from the weather forecast, average use, prices and your battery rules. {{ carNote }}<template v-if="boostIncluded">{{ ' ' + boostNote }}</template><template v-if="isBars"> Today is what is left of it.</template> Tap a day to show it above.</span>
     </header>
     <div class="outlook-chart">
       <Line v-if="!isBars" :data="chartData" :options="chartOptions" :plugins="[outlookBackdropPlugin]" />
@@ -12,6 +12,7 @@
       <li><span class="swatch swatch-battery" aria-hidden="true"></span>Predicted battery %</li>
       <li><span class="swatch swatch-solar" aria-hidden="true"></span>Forecast solar</li>
       <li v-if="model.bands.length > 0"><span class="swatch swatch-vpp" aria-hidden="true"></span>VPP event</li>
+      <li v-if="model.boostBands.length > 0"><span class="swatch swatch-boost" aria-hidden="true"></span>Usage {{ BOOST_WORD }}</li>
     </ul>
     <ul v-else-if="mode === 'energy'" class="outlook-legend">
       <li v-for="item in energySeries" :key="item.label"><span class="swatch-box" :style="{ background: item.fill, borderColor: item.border }" aria-hidden="true"></span>{{ item.label }}</li>
@@ -42,6 +43,7 @@ import { dailyTotalsTooltipLines, outlookTooltipLines } from '../utils/projectio
 import { chartSizeDiagnostics } from '../utils/chartDiagnostics.js'
 import { chartPixelRatioGuard } from '../utils/chartPixelRatioGuard.js'
 import { registerChartTooltip, sharedTooltip } from '../utils/chartTooltip.js'
+import { BOOST_WORD, BOOST_WORD_PLURAL } from '../utils/boostWord.js'
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, BarElement, Title, Tooltip, Filler, chartSizeDiagnostics, chartPixelRatioGuard)
 registerChartTooltip()
@@ -85,6 +87,9 @@ onMounted(() => {
     vppImport: read('--color-primary', '#42a5f5')
   }
 })
+
+// The owner's usage boosts are marked in pink, as on the day chart.
+const BOOST_COLOUR = '#e84393'
 
 // Same blue as the battery % line on the day chart, dashed and lighter; the solar yellow of its energy bars.
 const BATTERY_COLOUR = 'rgba(52, 152, 219, 0.85)'
@@ -152,6 +157,13 @@ const outlookBackdropPlugin = {
       ctx.fillRect(left, chartArea.top, Math.max(0, right - left), chartArea.bottom - chartArea.top)
     }
 
+    for (const band of props.model.boostBands || []) {
+      const left = clampX(band.startMs)
+      const right = Math.max(left + 3, clampX(band.endMs))
+      ctx.fillStyle = withAlpha(BOOST_COLOUR, 0.28)
+      ctx.fillRect(left, chartArea.top, right - left, chartArea.bottom - chartArea.top)
+    }
+
     for (const band of props.model.bands) {
       const colour = band.direction === 'import' ? themeColors.value.vppImport : themeColors.value.vppExport
       const left = clampX(band.startMs)
@@ -199,11 +211,17 @@ const ENERGY_SERIES = [
 // when some is predicted. The house bar is then the house without the car (dailyProjectionTotals).
 const CAR_SERIES = { label: 'Car', field: 'carKwh', sign: -1, fill: 'rgba(26, 188, 156, 0.3)', border: '#1abc9c' }
 const energySeries = computed(() => {
-  if (!carIncluded.value) return ENERGY_SERIES
   const list = [...ENERGY_SERIES]
-  list.splice(list.findIndex(s => s.field === 'houseKwh') + 1, 0, CAR_SERIES)
+  let at = list.findIndex(s => s.field === 'houseKwh') + 1
+  if (carIncluded.value) list.splice(at++, 0, CAR_SERIES)
+  if (boostIncluded.value) list.splice(at, 0, { ...BOOST_SERIES, label: `Usage ${BOOST_WORD}` })
   return list
 })
+// Likewise the owner's usage boosts (extra use they said they'd have): part of use, so stacked with the house below the axis,
+// in pink, and only there when the projection holds some. The house bar is then the house without them.
+const BOOST_SERIES = { label: 'Usage boost', field: 'boostKwh', sign: -1, fill: 'rgba(232, 67, 147, 0.3)', border: BOOST_COLOUR }
+const boostIncluded = computed(() => props.model.boostKwh > 0)
+const boostNote = computed(() => `Includes your usage ${BOOST_WORD_PLURAL}.`)
 const COST_FILL = 'rgba(231, 76, 60, 0.3)'
 const COST_BORDER = '#e74c3c'
 const INCOME_FILL = 'rgba(39, 174, 96, 0.3)'
@@ -447,6 +465,14 @@ const chartOptions = computed(() => {
   width: 16px;
   border: 0;
   background: var(--color-warning, #f39c12);
+  opacity: 0.45;
+}
+
+.swatch-boost {
+  height: 10px;
+  width: 16px;
+  border: 0;
+  background: #e84393;
   opacity: 0.45;
 }
 </style>

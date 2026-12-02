@@ -89,7 +89,7 @@
     <!-- The canvas gets its own box below the toggles (the chart sizes itself to its parent, so with the toggles in the
          same parent it ran as far below it as the toggles are tall, and over whatever sits under this component) -->
     <div v-else class="chart-canvas-area">
-      <Line ref="chartRef" :data="chartData" :options="chartOptions" :plugins="[vppEventPlugin, batteryDecisionsPlugin, zoneRenderingPlugin, zoneInteractionPlugin]" />
+      <Line ref="chartRef" :data="chartData" :options="chartOptions" :plugins="[vppEventPlugin, usageBoostPlugin, batteryDecisionsPlugin, zoneRenderingPlugin, zoneInteractionPlugin]" />
     </div>
   </div>
 </template>
@@ -206,6 +206,12 @@ const props = defineProps({
   // Axle VPP events on this day, already mapped to minutes of the day (utils/vppEvents.js → vppBandsForDay):
   // [{ startMinutes, endMinutes, direction, optedOut }]
   vppBands: {
+    type: Array,
+    default: () => []
+  },
+  // The owner's usage boosts on this day (utils/usageBoosts.js → boostBandsForDay), as minutes of the day:
+  // [{ id, kwh, startMinutes, endMinutes }]. Marked as a faint pink band with its energy; draw-only.
+  boostBands: {
     type: Array,
     default: () => []
   },
@@ -541,6 +547,92 @@ const vppEventPlugin = {
     ctx.restore()
   }
 }
+
+// The owner's usage boosts (extra use they said they'd have) as a faint pink band over the window they cover, with the
+// energy in a small pill at the foot of the plot. Draw-only, like the VPP bands, so the zone interactions are untouched.
+const BOOST_COLOUR = '#e84393'
+
+const hasVisibleBoostBands = computed(() =>
+  MINUTE_AXIS_MODES.includes(props.chartMode) && props.boostBands.length > 0
+)
+
+function boostBandPixels(chart, band) {
+  const xScale = chart.scales.x
+  const area = chart.chartArea
+  return {
+    left: Math.max(area.left, xScale.getPixelForValue(band.startMinutes)),
+    right: Math.min(area.right, xScale.getPixelForValue(band.endMinutes))
+  }
+}
+
+const usageBoostPlugin = {
+  id: 'usageBoosts',
+
+  beforeDatasetsDraw(chart) {
+    if (!hasVisibleBoostBands.value) return
+    const { ctx, chartArea } = chart
+    if (!chartArea || !chart.scales.x) return
+    ctx.save()
+    for (const band of props.boostBands) {
+      const { left, right } = boostBandPixels(chart, band)
+      if (right <= left) continue
+      ctx.globalAlpha = props.chartMode === 'battery' ? 0.14 : 0.08
+      ctx.fillStyle = BOOST_COLOUR
+      ctx.fillRect(left, chartArea.top, right - left, chartArea.bottom - chartArea.top)
+      ctx.globalAlpha = 0.7
+      ctx.strokeStyle = BOOST_COLOUR
+      ctx.lineWidth = 1.5
+      ctx.setLineDash([2, 4])
+      ctx.beginPath()
+      ctx.moveTo(left, chartArea.top)
+      ctx.lineTo(left, chartArea.bottom)
+      ctx.moveTo(right, chartArea.top)
+      ctx.lineTo(right, chartArea.bottom)
+      ctx.stroke()
+      ctx.setLineDash([])
+    }
+    ctx.restore()
+  },
+
+  afterDatasetsDraw(chart) {
+    if (!hasVisibleBoostBands.value) return
+    const { ctx, chartArea } = chart
+    if (!chartArea || !chart.scales.x) return
+    ctx.save()
+    ctx.font = 'bold 10px sans-serif'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    for (const band of props.boostBands) {
+      const { left, right } = boostBandPixels(chart, band)
+      if (right <= left) continue
+      const text = `+${Math.round(band.kwh * 10) / 10} kWh`
+      const pillW = ctx.measureText(text).width + 10
+      const pillH = 14
+      const centerX = Math.max(chartArea.left + pillW / 2, Math.min(chartArea.right - pillW / 2, (left + right) / 2))
+      const pillY = chartArea.bottom - pillH - 4
+      ctx.globalAlpha = 1
+      ctx.fillStyle = themeColors.value.bgTertiary
+      ctx.strokeStyle = BOOST_COLOUR
+      ctx.lineWidth = 1
+      ctx.beginPath()
+      if (ctx.roundRect) {
+        ctx.roundRect(centerX - pillW / 2, pillY, pillW, pillH, 4)
+      } else {
+        ctx.rect(centerX - pillW / 2, pillY, pillW, pillH)
+      }
+      ctx.fill()
+      ctx.stroke()
+      ctx.fillStyle = themeColors.value.textPrimary
+      ctx.fillText(text, centerX, pillY + pillH / 2 + 0.5)
+    }
+    ctx.restore()
+  }
+}
+
+// Repaint when the boosts change; they are drawn by a plugin, not a dataset.
+watch(() => props.boostBands, () => {
+  chartRef.value?.chart?.update('none')
+})
 
 // --- Battery decisions plugin ---
 // The "what the battery did" strip just below the Battery % plot (utils/batteryDecisions.js), with its own HTML

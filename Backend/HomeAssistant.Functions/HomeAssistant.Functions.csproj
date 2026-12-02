@@ -32,6 +32,7 @@
     <Compile Include="..\App\Shared\Energy\VppEventDto.cs" Link="Shared\Energy\VppEventDto.cs" />
     <Compile Include="..\App\Shared\Energy\AxleStatusDto.cs" Link="Shared\Energy\AxleStatusDto.cs" />
     <Compile Include="..\App\Shared\Energy\BatteryDecisionDto.cs" Link="Shared\Energy\BatteryDecisionDto.cs" />
+    <Compile Include="..\App\Shared\Energy\BatteryScenarioDto.cs" Link="Shared\Energy\BatteryScenarioDto.cs" />
   </ItemGroup>
 
   <ItemGroup>

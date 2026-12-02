@@ -38,11 +38,29 @@ public class DeviceSettingsFunctions
 
         try
         {
-            DeviceSettingsDto? settings = await _storageService.GetSettingsAsync(houseId);
+            (DeviceSettingsDto? settings, Azure.ETag? version) = await _storageService.GetSettingsWithVersionAsync(houseId);
 
             if (settings == null)
             {
                 return new OkObjectResult(new DeviceSettingsDto());
+            }
+
+            // Usage boosts that have ended are not kept (owner, 2026-12-02). Nothing writes the settings when one ends, so it is
+            // dropped here, on the next read, without telling anyone (the app ignores an ended one anyway). Written back only if
+            // nobody saved since it was read.
+            if (UsageBoostRetention.DropEnded(settings, DateTimeOffset.UtcNow) && version.HasValue)
+            {
+                try
+                {
+                    if (await _storageService.SaveSettingsIfUnchangedAsync(houseId, settings, version.Value))
+                    {
+                        _logger.LogInformation("Dropped ended usage boosts from the device settings of house {HouseId}", houseId);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Could not drop ended usage boosts for house {HouseId}; they are ignored anyway", houseId);
+                }
             }
 
             return new OkObjectResult(settings);
@@ -79,6 +97,8 @@ public class DeviceSettingsFunctions
                 return new BadRequestObjectResult(new { error = "Invalid request body" });
             }
 
+            // A save never stores a boost that has already ended (the page leaves them out too, this covers any other client).
+            UsageBoostRetention.DropEnded(dto, DateTimeOffset.UtcNow);
             await _storageService.SaveSettingsAsync(houseId, dto);
             _logger.LogInformation("Successfully saved device settings for house {HouseId}", houseId);
 

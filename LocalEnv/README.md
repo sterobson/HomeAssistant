@@ -126,6 +126,16 @@ Never allow the SolaX inverter entities, the boiler relay (`switch.den_boiler_re
 - Octopus and SolaX credentials in `appsettings.json` are placeholders, so the local REST reader cannot reach the
   account; import rates come from the Home Assistant integration (the fallback path), which is a useful test of it.
 - `.work/app/appsettings.Development.json` contains your HA token. It is git-ignored; delete `.work/` when done.
+- **Running a second stack beside another one, with no production snapshot (2026-12-02, the what-if check).** A stale
+  `func` was already on 7159, so everything moved: Azurite with `--blobPort 10100 --queuePort 10101 --tablePort 10102`
+  (the Functions settings then need the full emulator connection string with those endpoints, not
+  `UseDevelopmentStorage=true`), the Functions host on 7259, the SignalR emulator on 8988, the guard with
+  `GUARD_LISTEN_PORT=8224`, and `make-app-config.mjs` with `GUARD_LISTEN_PORT=8224 LOCAL_API_URL=http://localhost:7259/`.
+  `stop.ps1` knows only the default ports, so stop these by port. Skipping the snapshot means the house has no device
+  settings, so the app cannot find the inverter and makes no battery projection: POST a `device-settings` blob to the
+  local Functions app with the SolaX entity IDs (`tools/ha/find-entities.cjs solax`) and the battery's capacity, restart the
+  app, and seed a few days of made-up `energy-history-replace` so the solar and use forecasts have numbers. The browser's
+  cookie jar is shared across `localhost` ports, so use a host like `scenario.localhost:3000` for the page.
 
 ## Stop
 

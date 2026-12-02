@@ -125,7 +125,18 @@ function minutesOfDay(instant, dateKey, timeZone) {
  * @returns {Array<{ startMinutes, endMinutes, start: Date, end: Date, action, reason, planned: true }>}
  */
 export function plannedSegmentsForDay(plan, dateKey, now = new Date(), timeZone = HOUSE_TIME_ZONE) {
-  const slots = upcoming(plan, now)
+  // An hour of the projection whose halves differ (halves, from normaliseProjection) is two stretches, so a charge that
+  // stops at :30 is not drawn as charging to the end of the hour.
+  const slots = upcoming(plan, now).flatMap(slot => {
+    if (!slot.halves) return [slot]
+    const midMs = slot.start.getTime() + 30 * 60000
+    if (midMs >= slot.end.getTime()) return [slot]
+    const mid = new Date(midMs)
+    return [
+      { ...slot, end: mid, action: slot.halves[0].action, reason: slot.halves[0].reason },
+      { ...slot, start: mid, action: slot.halves[1].action, reason: slot.halves[1].reason }
+    ]
+  })
   if (slots.length === 0) return []
   const window = localDayWindow(dateKey, timeZone)
   if (!window) return []
@@ -197,7 +208,17 @@ export function plannedBatteryLineForDay(plan, dateKey, startPercent = null, now
   // already happened is the real line's.
   const nowMs = now instanceof Date ? now.getTime() : -Infinity
   const series = [{ atMs: Math.max(slots[0].start.getTime(), nowMs), percent: first }]
-  for (const slot of slots) series.push({ atMs: slot.end.getTime(), percent: slot.socPercent })
+  for (const slot of slots) {
+    // A projection hour that also knows its charge half way (midSocPercent): without it a charge that stops at :30
+    // is drawn as a straight climb to the end of the hour, half an hour longer than the plan charges.
+    if (slot.midSocPercent != null) {
+      const midMs = slot.start.getTime() + 30 * 60000
+      if (midMs > series[series.length - 1].atMs && midMs < slot.end.getTime()) {
+        series.push({ atMs: midMs, percent: slot.midSocPercent })
+      }
+    }
+    series.push({ atMs: slot.end.getTime(), percent: slot.socPercent })
+  }
   if (series[series.length - 1].atMs <= dayStart || series[0].atMs >= dayEnd) return []
 
   const at = (a, b, atMs) => {

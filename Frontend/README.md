@@ -361,6 +361,23 @@ battery's commands (HOME-ASSISTANT.md gotcha 40); [utils/inverterStatus.js](src/
 "The inverter is locked, so it is ignoring the battery's commands", or "may ignore" before a revert has been seen, or "is not following"
 when unlocked but reverting, with what it was told and what it reads.
 
+**What makes the battery page fetch again** (2026-12-02): `battery-plan-changed` reloads the plan, `battery-pricing-changed`
+`{ date }` reloads the prices when it is the day shown, and `battery-history-replaced` the history and prices; when the
+SignalR connection drops and returns, or the tab becomes visible again, everything is reloaded (`reloadEverything`,
+[utils/liveRefresh.js](src/utils/liveRefresh.js)). Before the pricing event the prices were fetched only on a change of
+day, a history replacement or a return to the tab, so a rate override that changed stayed wrong on an open page.
+
+**The projection's line keeps half-hour detail** (2026-12-02): each hourly point may carry `socMidPercent`, the predicted
+charge at :30 (null when no slot ends there, e.g. the part-gone first hour; an older app or Functions build sends none, and
+the line is then the hourly one as before). `plannedBatteryLineForDay` ([utils/autoPlan.js](src/utils/autoPlan.js)) adds a
+point at :30 from it, so a charge that stops at 11:30 is drawn stopping there, not climbing to 12:00. Everything else reads
+only the hourly charge. **Deploy the Functions app first** or it drops the field.
+
+The planned-actions strip does the same with `actionFirstHalf`/`actionSecondHalf` (and their reasons): a point's single
+`action` is the one that held longest in the hour and a tie went to the earlier, so charge 11:00-11:30 then hold read as
+"charge" until 12:00 (seen 2026-12-02). `normaliseProjection` keeps them as `halves` only when the two differ, and
+`plannedSegmentsForDay` cuts such an hour at :30 before merging. The hour's `action` is still what the outlook colours use.
+
 **The 7-day projection and "Next 7 days"** (built 2026-12-02, backend not yet live). `GET battery-plan` also carries
 `projection`: one point per UTC hour from now to the end of the seventh day after today, from the same planner but
 **with or without an Auto zone** (then it is what the manual rules will do), over forecast solar, average use, prices,
@@ -378,6 +395,31 @@ day** (`canGoToNextDay`); on a future day the Energy view shows the forecast sol
 as the history's is) in hours with no real figure. Prices past the day Octopus has published are empty on the Battery
 chart, though the projection assumed the last known day's pattern. `GET vpp-events` is now always asked for 31 days back
 to 9 ahead (`vppEventsPageRange`; the API's default stops 2 days ahead), so a future day's bands show.
+**Usage boosts** (owner, 2026-12-02; built, not yet deployed or tried on a real house, checked in the browser against a stub API
+at 375x812 and desktop size): a one-off amount of extra use ("4 kWh between 16:00 and 18:00 today") that the planner and the
+prediction take into account. The **Add usage boost** button in the row under the chart opens
+[UsageBoostModal.vue](src/components/UsageBoostModal.vue): the boosts not yet over (each with its energy, when, whether it is under
+way and how much is left, **Edit** and **Cancel boost**), and a form for the energy in kWh and a start and end date and time,
+defaulting to today and the next whole hour, for an hour, and allowing today to the last day the prediction covers. Moving the
+start moves the end with it. Unlike the car's list, each add, edit or cancel is **saved at once** to `battery.usageBoosts` in the
+device settings (`saveUsageBoosts` in `useDeviceSettings`, which merges into the loaded blob), because the app re-plans at
+that moment. **Cancel boost** works before a boost starts and while it runs (its remaining energy leaves the plan at once, `withoutBoost`). Many can be planned and they may overlap (their energy adds up in the shared slots, in the app). A boost that has ended disappears by itself: it is not listed, not marked and not saved (`usageBoostsForSave` leaves it out; the Functions app drops it from storage too). The date pickers offer today to today + 7 (`boostDateRange`); a boost may run past the end of that last day, and what is beyond the prediction is stored and counts once the prediction reaches it. The modal says whether an Auto zone exists: "Auto zones
+plan around boosts: the battery keeps or buys charge for them." or, with none, "Only Auto zones plan around boosts; the
+prediction still includes it." (`hasAutoZone` from the page's rules). All the rules are in
+[utils/usageBoosts.js](src/utils/usageBoosts.js) (tested): reading and sorting (`normaliseUsageBoosts`), validation (energy
+above 0 and at most 100 kWh, an end after the start and in the future, at most 24 hours, not starting after the prediction's last day),
+the wall-clock fields to instants on the house's clock (`wallTimeToInstant`, right across a clock change; the form is never in
+the browser's zone), the descriptions ("Today 16:00–18:00") and `boostBandsForDay`. The page marks each boost on the day chart
+as a faint pink band with its energy in a pill at the foot ([BatteryChart.vue](src/components/BatteryChart.vue), `boostBands` prop,
+the `usageBoosts` plugin: draw-only, on the Battery %, Energy and hourly Cost charts), lists the ones not over as clickable
+notices above the chart, and draws them on the 7-day overview (`outlookModel(..., boosts)` → `boostBands` and `boostKwh`) with a
+"Usage boost" legend entry. Each projection point carries `boostKwh` (inside `loadKwh`); `dailyProjectionTotals` splits it out of
+the house (car first, then boost, never more than the use) as its own pink **Usage boost** bar next to House, and the tooltips say
+"Usage boost … kWh" and "Includes your usage boost: … kWh". **The word is one word:** `BOOST_WORD` in
+[utils/boostWord.js](src/utils/boostWord.js) ("boost"); change it there (and `AutoPlanner.BoostWord` in the app for the planner's
+reasons) to rename it everywhere. `BatterySetupModal` used to replace the whole `battery` object on save and would have wiped
+the boosts (and `minDischargePercent`); it now spreads the existing one first.
+
 **Expected car charging** (owner, 2026-12-02; built, not yet deployed or tried on a real house, checked in the browser
 against a stub API): the "Expected car charging" button beside "Show next 7 days" opens
 [ExpectedCarChargingModal.vue](src/components/ExpectedCarChargingModal.vue), a list of recurring windows (days it
@@ -416,6 +458,31 @@ height of most of the screen). **`BatteryChart`'s canvas sits in its own `.chart
 Chart.js sizes a canvas to its parent, so with the toggles in the same parent the chart ran as far below the component
 as the toggles are tall (two rows on a phone), which put the legend under whatever sat beneath it ("Show next 7 days").
 Seen rendered only against a made-up mock API at 375×812 and 1280×800, not against real data.
+
+**"What if?"** (owner, 2026-12-02; seen only against a stub API with a minimal SignalR server, not the real app). A
+**What if?** button beside "Show next 7 days" opens [ScenarioPanel.vue](src/components/ScenarioPanel.vue), a sheet at the
+bottom of the screen (not a modal, so the chart above stays visible; z-index 1000) with presets (Use +20%, Cloudy week,
+No export), sliders for use (−50% to +100%) and solar (0 to 150% of the forecast), an "Allow export to the grid" switch,
+the status ("Calculating…", an error with "Try again", or "Showing this what-if on the charts") and Reset. The sliders
+ask when let go (`change`), not while dragged. While a what-if is on, [ScenarioBanner.vue](src/components/ScenarioBanner.vue)
+("What-if: use +20%, solar 40%", amber, with "Change" and "Show real forecast") sits under the date bar, and the day
+charts and the 7-day overview draw the what-if's prediction in place of the live one: `BatteryView` has one swap,
+`shownProjection = whatIf.projection || projection`, used wherever it read `projection.value`, and `projection` itself is
+never written by a what-if, so going back is instant. State is in memory only (`useBatteryScenario`, one per page):
+a reload always shows the real forecast. The planner is C# in the app, so the page only asks: `batteryScenarioApi.request`
+POSTs `battery-scenario` (404 reads as "The server does not have what-if yet") and the answer arrives over SignalR as
+`battery-scenario-result`, handled by the page's existing connection (`useSignalR` keeps one handler per event name and
+`BatteryView` disconnects on unmount, so the panel never opens a connection of its own). The pure logic and the request
+runner are in [utils/scenario.js](src/utils/scenario.js) with tests: one request at a time (the newest wish wins), the
+answer matched by `requestId` (one that beats the POST's reply is kept until the id is known), a busy or too-soon app
+asked again every 3.5 s up to 4 times, and "The house app did not answer. Is it running?" after 20 s. The result has the same
+points as `battery-plan`'s `projection`, so `normaliseProjection`, `projectionToShow`, `dailyProjectionTotals` and the
+chart code are reused unchanged. Back-end: see "What if? scenarios" in the root `CLAUDE.md`.
+`useSignalR`'s `ensureConnected()` (called when a phone's tab becomes visible again) used to lose every handler registered
+with `on()` when it had to reconnect, because `disconnect()` forgets them; it now keeps the instance's handlers across
+the reconnect (found while adding this; it affected the battery page's other events too).
+**Testing it locally:** the browser's cookie jar is shared across `localhost` ports, so another page's house ID can
+replace yours; use a host like `scenario.localhost:3000` and `VITE_API_URL` in a git-ignored `.env.local`.
 
 **"Why?", tap-to-select and "This week"** (owner, 2026-12-02). *Why:* the tooltip on the dashed predicted battery % line
 (tap on a phone) says what the battery does there, the planner's reason (a plain sentence for the action when it gave

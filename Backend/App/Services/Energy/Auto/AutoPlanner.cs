@@ -40,8 +40,12 @@ public abstract record SlotRule
 
 /// <param name="IsVppExport">Inside an Axle export event: discharge, and every net kWh exported earns the VPP rate.</param>
 /// <param name="CarCharging">The car is (or is planned to be) charging: the battery must not discharge into it.</param>
+/// <param name="BoostKwh">The energy the owner's usage boosts add in this slot (2026-12-02). Already inside <paramref name="LoadKwh"/>
+/// (divided by <see cref="AutoPlanner.LoadMargin"/> first, so the planned use holds exactly this much), kept apart so it can be
+/// shown and explained.</param>
+/// <param name="BoostTotalKwh">The whole size of the boost(s) using energy in this slot, for the reasons ("your 4 kWh boost").</param>
 public record AutoSlot(DateTimeOffset Start, double Hours, double ImportPence, double ExportPence, double SolarKwh, double LoadKwh,
-    bool IsVppExport, bool CarCharging, SlotRule Rule);
+    bool IsVppExport, bool CarCharging, SlotRule Rule, double BoostKwh = 0, double BoostTotalKwh = 0);
 
 /// <param name="SolarMargin">Forecast solar is planned as this share of itself.</param>
 /// <param name="LoadMargin">Forecast use is planned as this share of itself.</param>
@@ -96,6 +100,12 @@ public static class AutoPlanner
     /// </summary>
     public const double LoadMargin = 1.1;
     public const double SolarMargin = 1.0;
+
+    /// <summary>What the planner's reasons call a usage boost (the battery page's word is Frontend/src/utils/boostWord.js): renaming it is changing this one word.</summary>
+    public const string BoostWord = "boost";
+
+    /// <summary>How far ahead of a slot a usage boost may be and still be named in its reason.</summary>
+    public static readonly TimeSpan BoostReasonHorizon = TimeSpan.FromHours(24);
 
     /// <summary>
     /// Battery wear per kWh taken from it (see <see cref="AutoBattery.WearPencePerKwh"/>). <b>Switched off for now</b>, at
@@ -405,6 +415,12 @@ public static class AutoPlanner
             return null;
         }
 
+        // The next usage boost this slot can be said to be for: one that starts within a day, and where power then costs at least
+        // what it does now (a boost in cheaper power needs no charge kept or bought for it). One days away is no reason for
+        // tonight's charge: the 7-day projection has boosts that far ahead.
+        int? NextBoost() => NextWhere(i => slots[i].BoostKwh > 0 && slots[i].ImportPence >= slot.ImportPence - 0.01
+            && slots[i].Start - slot.Start <= BoostReasonHorizon);
+
         switch (actions[t])
         {
             case AutoAction.Export when slot.IsVppExport:
@@ -438,6 +454,12 @@ public static class AutoPlanner
                     return $"Charging at {slot.ImportPence:F1}p for the VPP export event at {At(vpp.Value)}";
                 }
 
+                int? boost = NextBoost();
+                if (boost != null)
+                {
+                    return $"Charging at {slot.ImportPence:F1}p for your {BoostText(slots[boost.Value])} at {At(boost.Value)}, when power costs {slots[boost.Value].ImportPence:F1}p";
+                }
+
                 int? dearer = NextWhere(i => slots[i].ImportPence > slot.ImportPence + 1 && slots[i].LoadKwh > slots[i].SolarKwh);
                 return dearer != null
                     ? $"Charging at {slot.ImportPence:F1}p for use from {At(dearer.Value)} at {slots[dearer.Value].ImportPence:F1}p"
@@ -463,6 +485,12 @@ public static class AutoPlanner
                     return $"Holding charge for the VPP export event at {At(vpp.Value)}";
                 }
 
+                int? boost = NextBoost();
+                if (boost != null)
+                {
+                    return $"Keeping charge for your {BoostText(slots[boost.Value])} at {At(boost.Value)}, when power costs {slots[boost.Value].ImportPence:F1}p";
+                }
+
                 int? dearer = NextWhere(i => slots[i].ImportPence > slot.ImportPence + 1);
                 return dearer != null
                     ? $"Holding charge for {At(dearer.Value)}, when power costs {slots[dearer.Value].ImportPence:F1}p"
@@ -470,7 +498,20 @@ public static class AutoPlanner
             }
 
             default:
-                return slot.Rule is SlotRule.Free ? "Self-use: the battery covers the house" : "Following the battery rule for this time";
+                if (slot.Rule is SlotRule.Free)
+                {
+                    if (slot.BoostKwh > 0)
+                    {
+                        return $"Self-use: the battery covers the house and your {BoostText(slot)}";
+                    }
+
+                    return "Self-use: the battery covers the house";
+                }
+
+                return "Following the battery rule for this time";
         }
     }
+
+    /// <summary>"4 kWh boost" (or "2.5 kWh boost"): the size of the boost a slot belongs to, named with <see cref="BoostWord"/>.</summary>
+    private static string BoostText(AutoSlot slot) => $"{slot.BoostTotalKwh:0.#} kWh {BoostWord}";
 }
