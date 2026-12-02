@@ -15,7 +15,7 @@ Status: **proposal, for the owner to approve before any more is built.** Written
 ## Summary
 
 Thirteen types in five groups. "Decided in" says which program notices it: the NetDaemon app knows the house's state, but cannot
-report its own death, so the offline alert is decided by a timer in the Functions app.
+report its own death, so the offline alert is decided by a timer in the Functions app that runs every 6 hours.
 
 | # | Type | Group | Default | Quiet hours | Decided in |
 |---|---|---|---|---|---|
@@ -175,17 +175,25 @@ only after the Functions app accepted the send.
 **9. The house app stopped reporting** (`appOffline`, new)
 - *Purpose:* the NetDaemon app is the heating, the battery and the notifications, and when it stops nothing says so. It also
   covers an update that did not come back.
-- *Trigger:* decided in a **new timer in the Functions app**, every 5 minutes, because the NetDaemon app cannot report its own
-  death. Reads the newest heartbeat the app already writes: the battery history push (at most every 10 minutes) and the room
-  states' `LastUpdated` (every evaluation pass). Not `app-release/running`, which reports only every 6 hours. Offline when
-  neither has changed in 30 minutes (an over-the-air restart and a Home Assistant restart both come back inside that). Also
-  offline: an update requested through the website that the app has not reported running 15 minutes later.
-- *Text:* "The house app stopped reporting. Nothing has been heard from it for 30 minutes, so heating and battery control are not
-  running. The add-on watchdog is off." (the last sentence only when the last report said so)
-- *At most:* once per outage, a reminder every 6 hours, and one follow-up when it is back. Sent from the Functions app directly;
-  no NetDaemon involved, and no de-dup file on the house host.
-- *Default:* on. *Who:* the owner's devices. *Quiet hours:* held. Open decision: because a dead app means no heating, the owner
-  may want this to break through too.
+- *Trigger:* decided in a **new timer in the Functions app, every 6 hours** (owner, 2026-12-02: not critical), because the
+  NetDaemon app cannot report its own death. Cron `0 30 1,7,13,19 * * *` (UTC), chosen so the first run after quiet hours end
+  is 07:30 and so no run is wasted just before them. At each run it reads the newest heartbeat the app already writes: the
+  battery history push (at most every 10 minutes) and the room states' `LastUpdated` (every evaluation pass). Not
+  `app-release/running`, which itself reports only every 6 hours. Offline when neither has changed in the last 30 minutes (an
+  over-the-air restart and a Home Assistant restart both come back inside that, so a restart at the moment of a run does not
+  alarm). Also offline: an update requested through the website that the app has still not reported running an hour later.
+- *What a 6-hour timer means:* an outage is noticed at the next run, so **up to 6 hours late**, and up to about 12 hours when
+  it starts just after the 19:30 run and the 01:30 run falls in quiet hours. An outage that starts and ends between two runs
+  is never seen, which is acceptable here: the point is an app that stays down. The run also reads the house's quiet hours
+  from its device settings in the Functions app's own storage, so it can hold an alert the same way the NetDaemon app does.
+- *Text:* "The house app stopped reporting. Nothing has been heard from it since 14:05, so heating and battery control may not
+  be running. The add-on watchdog is off." (the last sentence only when the last report said so; the time is the last
+  heartbeat, so the message is true whenever it is read)
+- *At most:* once per outage, a reminder once a day (every fourth run) while it lasts, and one follow-up at the first run after
+  it is back. Sent from the Functions app directly; no NetDaemon involved, and no de-dup file on the house host (its state is
+  one row in Table storage).
+- *Default:* on. *Who:* the owner's devices. *Quiet hours:* held (so an overnight outage is told at 07:30). Open decision C: because
+  a dead app means no heating, the owner may want it to break through; with a 6-hour timer there is little point.
 - Needs: a timer trigger (the Functions app has two, both daily) and the Functions app being up; if Azure itself is down there is
   nothing to send with anyway.
 
@@ -281,7 +289,7 @@ adding one changes, and what it deliberately does not:
 2. **Cooldowns and reminders** per type as written above, and "follow-up when it clears" for 5, 9 and 12. Today a key is sent
    once, ever.
 3. **Eight new types** (2, 4, 5, 9, 10, 11, 12, 13) and their decision tests, using the same pure-decider pattern.
-4. **A Functions timer** for type 9, with its own de-dup stored in the Functions table storage.
+4. **A Functions timer, every 6 hours,** for type 9, with its own de-dup stored in the Functions table storage.
 5. **A global cap** (6 an hour, 2 per type an hour) in the NetDaemon service.
 6. **A bypass flag** on type 5 (and the owner's choice for 9).
 7. **The send key** (decision B), and a rate limit on the test button.
@@ -294,8 +302,8 @@ adding one changes, and what it deliberately does not:
 
 - **A.** Should type 5 (the inverter ignoring the battery) break through quiet hours while a charge is wanted? *Recommended: yes.*
 - **B.** Add the separate send key, so the house ID alone cannot send notifications? *Recommended: yes.*
-- **C.** Should 9 (the house app stopped reporting) break through quiet hours as well? *Recommended: no, 7 am is soon enough, but it
+- **C.** Should 9 (the house app stopped reporting) break through quiet hours as well? *Recommended: no, with a 6-hour timer 07:30 is soon enough, but it
   is the owner's call.*
 - **D.** Keep 7 (import cost) and 8 (solar wasted) off by default? *Recommended: yes.*
-- **E.** Is a 30-minute silence the right limit for the app being offline, and 90 minutes for a thermometer (the app's own limit)?
+- **E.** (Timer settled: every 6 hours.) Is a 30-minute silence at a run the right limit for the app being offline, and 90 minutes for a thermometer (the app's own limit)?
 - **F.** Anyone besides the owner who should get notifications? Nothing is built for that beyond each device choosing.
