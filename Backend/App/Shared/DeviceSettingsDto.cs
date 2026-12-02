@@ -22,6 +22,41 @@ public class RealtimePowerSettingsDto
 public class CarChargerSettingsDto
 {
     public string? ChargerCurrentSensorId { get; set; }
+
+    /// <summary>
+    /// When the car is normally charged (owner, 2026-12-02), so the 7-day projection can include it. Used only by the
+    /// projection: the live battery controller never reads it. <c>null</c> or empty means the projection leaves the car
+    /// out, as before. Keep in step with the copy in the Functions project.
+    /// </summary>
+    public List<ExpectedCarChargeDto>? ExpectedCharging { get; set; }
+}
+
+/// <summary>
+/// One recurring window in which the car is expected to charge, on the house's local wall clock (Europe/London), so
+/// "23:30" stays 23:30 across a clock change. Keep in step with the copy in the Functions project.
+/// </summary>
+public class ExpectedCarChargeDto
+{
+    public string Id { get; set; } = string.Empty;
+
+    /// <summary>The days the window starts on (the Days flags used by schedules; a window past midnight belongs to its start day).</summary>
+    public HomeAssistant.Shared.Climate.Days Days { get; set; } = HomeAssistant.Shared.Climate.Days.Everyday;
+
+    /// <summary>Local start time, "HH:mm".</summary>
+    public string Start { get; set; } = "23:30";
+
+    /// <summary>
+    /// Local end time, "HH:mm", on the day after the start when it is not later than the start ("23:30" to "05:30" is
+    /// overnight). On the wall clock like the start, so a window across a clock change is an hour longer or shorter, as
+    /// the cheap rate's own hours are.
+    /// </summary>
+    public string End { get; set; } = "03:30";
+
+    /// <summary>The charge rate in kW. Unset means the charger's typical rate.</summary>
+    public double? Kw { get; set; }
+
+    /// <summary>The most energy one window adds, in kWh: charging stops when it is reached. Unset means the whole window at the rate.</summary>
+    public double? Kwh { get; set; }
 }
 
 public class BatterySettingsDto
