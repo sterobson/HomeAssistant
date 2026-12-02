@@ -137,7 +137,13 @@ try
                 })
                 .Services
                 // Web Push notifications (owner, 2026-12-02): this app decides when, the Functions app sends.
+                .AddConfiguration<PushConfiguration>(context, "Push")
                 .AddSingleton<INotificationSentStore, NotificationSentStore>()
+                .AddSingleton<EpisodeLedger>()
+                .AddSingleton<IVppHourLedger, VppHourLedger>()
+                .AddSingleton<IDeviceBatteryLevels, DeviceBatteryLevelStore>()
+                .AddSingleton<IHeatingFacts, HeatingFacts>()
+                .AddScoped<IInverterHealthSource>(provider => provider.GetRequiredService<BatteryControlService>())
                 .AddScoped<PushNotificationService>()
                 .AddHttpClient<IPushNotificationApiClient, PushNotificationApiClient>((serviceProvider, client) =>
                 {

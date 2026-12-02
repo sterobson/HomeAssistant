@@ -96,6 +96,35 @@ public class BatteryHistoryStorageService
     }
 
     /// <summary>
+    /// When the newest point in any of the given days' partitions was recorded (the server's clock at receipt), or null if
+    /// they are empty. Cheap: a day's rows sort newest first (inverted RowKey), so each day costs one one-row query that
+    /// returns only <c>RecordedAt</c>. Unlike <see cref="GetLastPointAsync"/> a failure is thrown, not turned into "no
+    /// point", so a storage outage cannot be mistaken for a silent app.
+    /// </summary>
+    public async Task<DateTimeOffset?> GetNewestRecordedAtAsync(string houseId, IEnumerable<string> dates)
+    {
+        DateTimeOffset? newest = null;
+        foreach (string date in dates.Distinct())
+        {
+            string partitionKey = $"{houseId}_{date}";
+            await foreach (BatteryHistoryPoint point in _tableClient.QueryAsync<BatteryHistoryPoint>(
+                filter: $"PartitionKey eq '{partitionKey.Replace("'", "''")}'",
+                maxPerPage: 1,
+                select: ["RecordedAt"]))
+            {
+                if (newest == null || point.RecordedAt > newest)
+                {
+                    newest = point.RecordedAt;
+                }
+
+                break;
+            }
+        }
+
+        return newest;
+    }
+
+    /// <summary>
     /// Gets the earliest point from a day's partition (last result due to inverted RowKey ordering).
     /// </summary>
     public async Task<BatteryHistoryPoint?> GetFirstPointAsync(string houseId, string date)

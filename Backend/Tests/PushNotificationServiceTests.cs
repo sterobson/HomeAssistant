@@ -32,6 +32,9 @@ public sealed class PushNotificationServiceTests
         public IHomeBattery Battery { get; } = Substitute.For<IHomeBattery>();
         public RecordingApi Api { get; } = new();
         public NotificationSentStore Sent { get; }
+        public IInverterHealthSource Inverter { get; } = Substitute.For<IInverterHealthSource>();
+        public HeatingFacts Heating { get; } = new();
+        public EpisodeLedger Episodes { get; } = new(null, null);
         public PushNotificationService Service { get; }
 
         public Harness(DateTimeOffset now, string? sentPath = null)
@@ -39,11 +42,12 @@ public sealed class PushNotificationServiceTests
             Clock = new Clock(now);
             Battery.BatteryCapacitykWh.Returns(CapacityKwh);
             VppEvents.EventsBetween(Arg.Any<DateTimeOffset>(), Arg.Any<DateTimeOffset>()).Returns([]);
+            VppEvents.CancelledEventsBetween(Arg.Any<DateTimeOffset>(), Arg.Any<DateTimeOffset>()).Returns([]);
             Settings.Settings = new DeviceSettingsDto { Notifications = new NotificationSettingsDto { QuietHoursEnabled = false } };
             Sent = new NotificationSentStore(Substitute.For<ILogger<NotificationSentStore>>(), sentPath);
             Service = new PushNotificationService(AutoPlans, VppEvents, Settings, Battery, Api, Sent,
                 new WebSynchronisationConfiguration { HouseId = "house-1" }, Clock, Substitute.For<IScheduler>(),
-                Substitute.For<ILogger<PushNotificationService>>(), Substitute.For<IGracefulShutdownService>());
+                Substitute.For<ILogger<PushNotificationService>>(), Substitute.For<IGracefulShutdownService>(), Inverter, Heating, null, null, Episodes);
         }
 
         public void HasEvent(VppEvent vppEvent) =>
@@ -109,7 +113,7 @@ public sealed class PushNotificationServiceTests
         h.Api.Sent[0].Type.ShouldBe(NotificationTypes.VppAnnounced);
         h.Api.Sent[0].Title.ShouldBe("VPP event announced");
         h.Api.Sent[0].Url.ShouldBe("/battery");
-        h.Sent.Keys.Count.ShouldBe(1);
+        h.Sent.Sent.Count.ShouldBe(1);
     }
 
     [TestMethod]
@@ -123,14 +127,14 @@ public sealed class PushNotificationServiceTests
         h.Clock.Now = h.Clock.Now.AddMinutes(1);
         await h.Service.CheckAsync(); // inside the wait: not tried
         h.Api.Sent.Count.ShouldBe(1);
-        h.Sent.Keys.ShouldBeEmpty();
+        h.Sent.Sent.ShouldBeEmpty();
 
         h.Api.Succeeds = true;
         h.Clock.Now = h.Clock.Now.Add(PushNotificationService.RetryAfter);
         await h.Service.CheckAsync();
 
         h.Api.Sent.Count.ShouldBe(2);
-        h.Sent.Keys.Count.ShouldBe(1);
+        h.Sent.Sent.Count.ShouldBe(1);
     }
 
     [TestMethod]
@@ -142,7 +146,7 @@ public sealed class PushNotificationServiceTests
 
         await h.Service.CheckAsync();
         h.Api.Sent.ShouldBeEmpty();
-        h.Sent.Keys.ShouldBeEmpty();
+        h.Sent.Sent.ShouldBeEmpty();
 
         h.Clock.Now = Local(12, 3, 7);
         await h.Service.CheckAsync();
@@ -225,7 +229,7 @@ public sealed class PushNotificationServiceTests
 
             NotificationSentStore store = new(Substitute.For<ILogger<NotificationSentStore>>(), path);
             await store.MarkSentAsync("later", Local(12, 2, 10).Add(NotificationSentStore.KeepFor).AddDays(1));
-            new NotificationSentStore(Substitute.For<ILogger<NotificationSentStore>>(), path).Keys.ShouldBe(["later"]);
+            new NotificationSentStore(Substitute.For<ILogger<NotificationSentStore>>(), path).Sent.Keys.ShouldBe(["later"]);
         }
         finally
         {
@@ -241,7 +245,7 @@ public sealed class PushNotificationServiceTests
         {
             File.WriteAllText(path, "{ not json");
 
-            new NotificationSentStore(Substitute.For<ILogger<NotificationSentStore>>(), path).Keys.ShouldBeEmpty();
+            new NotificationSentStore(Substitute.For<ILogger<NotificationSentStore>>(), path).Sent.ShouldBeEmpty();
         }
         finally
         {

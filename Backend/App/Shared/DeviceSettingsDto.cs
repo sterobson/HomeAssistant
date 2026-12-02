@@ -16,7 +16,7 @@ public class DeviceSettingsDto
 /// <summary>
 /// What the NetDaemon app needs to know to decide when to notify: quiet hours and the evening import cost threshold.
 /// Which types each device receives is stored per device in the Functions app (push subscriptions), not here.
-/// <c>null</c> (never saved) means the defaults: quiet hours on from 23:00 to 07:00, threshold 100p. Keep in step with
+/// <c>null</c> (never saved) means the defaults: quiet hours on from 23:00 to 07:00, threshold 200p. Keep in step with
 /// the copy in the Functions project, or a save drops it.
 /// </summary>
 public class NotificationSettingsDto
@@ -30,7 +30,7 @@ public class NotificationSettingsDto
     /// <summary>Local time, "HH:mm". Default "07:00".</summary>
     public string? QuietHoursEnd { get; set; }
 
-    /// <summary>Notify when tonight's predicted grid import costs at least this many pence. Default 100.</summary>
+    /// <summary>Notify when tonight's predicted grid import costs at least this many pence. Default 200.</summary>
     public double? ImportCostThresholdPence { get; set; }
 }
 

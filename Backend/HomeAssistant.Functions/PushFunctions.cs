@@ -5,6 +5,8 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Primitives;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -13,8 +15,9 @@ namespace HomeAssistant.Functions;
 /// <summary>
 /// Web Push (owner, 2026-12-02). The installed web app subscribes a device (<c>push-subscription</c>) with its choice of
 /// notification types, and the NetDaemon app asks for a notification (<c>push-send</c>), which goes to every device
-/// that wants its type. Like everything here, the house ID is the only credential: anyone who has it can subscribe
-/// devices and send notifications, which is the same trust as editing the schedules.
+/// that wants its type. Like everything here, the house ID is the credential for subscribing devices and choosing what they
+/// receive, but not for sending: <c>push-send</c> also needs the separate send key, so the house ID alone cannot make
+/// the owner's phones buzz.
 /// </summary>
 public class PushFunctions
 {
@@ -22,6 +25,11 @@ public class PushFunctions
     private const int MaxKeyLength = 256;
     private const int MaxTitleLength = 120;
     private const int MaxBodyLength = 600;
+
+    /// <summary>The app setting holding the send key; the caller sends it in <see cref="SendKeyHeader"/>.</summary>
+    internal const string SendKeySetting = "PushSendKey";
+
+    internal const string SendKeyHeader = "X-Push-Send-Key";
 
     private readonly ILogger<PushFunctions> _logger;
     private readonly PushSubscriptionStorageService _storage;
@@ -192,7 +200,8 @@ public class PushFunctions
 
     /// <summary>
     /// POST /api/push-test?houseId=... with { deviceId }: a test notification to that one device, whatever its choices.
-    /// 404 if it is not subscribed; 410 (and the subscription deleted) if the push service says it is gone; 503 if
+    /// 404 if it is not subscribed; 429 with <c>retryAfterSeconds</c> and a <c>Retry-After</c> header if that device had a
+    /// test less than a minute ago; 410 (and the subscription deleted) if the push service says it is gone; 503 if
     /// push is not set up.
     /// </summary>
     [Function("SendPushTest")]
@@ -221,6 +230,18 @@ public class PushFunctions
             if (record == null)
             {
                 return new NotFoundObjectResult(new { error = "This device is not subscribed" });
+            }
+
+            // At most one a minute per device. Recorded before the send, so a slow or failing push service does not
+            // let the button be hammered.
+            int retryAfterSeconds = await _storage.TryClaimTestAsync(record, DateTimeOffset.UtcNow);
+            if (retryAfterSeconds > 0)
+            {
+                req.HttpContext.Response.Headers["Retry-After"] = retryAfterSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                return new ObjectResult(new { error = "A test notification was sent to this device a moment ago", retryAfterSeconds })
+                {
+                    StatusCode = StatusCodes.Status429TooManyRequests
+                };
             }
 
             PushSendRequestDto message = new()
@@ -264,8 +285,10 @@ public class PushFunctions
 
     /// <summary>
     /// POST /api/push-send?houseId=... with a <see cref="PushSendRequestDto"/>, from the NetDaemon app: to every device
-    /// of the house that has not turned the type off. 503 if push is not set up (so the app does not count it as sent).
-    /// A subscription the push service reports as gone (404 or 410) is deleted.
+    /// of the house that has not turned the type off. Needs the send key (header <c>X-Push-Send-Key</c>, app setting
+    /// <c>PushSendKey</c>), so the house ID alone cannot make the owner's phones buzz: 503 <c>push-send-key-not-configured</c>
+    /// when the setting is empty (it fails closed), 401 when the header is missing or wrong. 503 if push is not set up
+    /// (so the app does not count it as sent). A subscription the push service reports as gone (404 or 410) is deleted.
     /// </summary>
     [Function("SendPush")]
     public async Task<IActionResult> SendPush(
@@ -274,6 +297,12 @@ public class PushFunctions
         if (!TryGetHouseId(req, out string houseId))
         {
             return new BadRequestObjectResult(new { error = "Invalid or missing houseId query parameter" });
+        }
+
+        IActionResult? keyProblem = CheckSendKey(Environment.GetEnvironmentVariable(SendKeySetting), req.Headers[SendKeyHeader].ToString());
+        if (keyProblem != null)
+        {
+            return keyProblem;
         }
 
         if (!_sender.IsConfigured)
@@ -353,6 +382,28 @@ public class PushFunctions
             _logger.LogError(ex, "Error sending a push notification for house {HouseId}", houseId);
             return new StatusCodeResult(StatusCodes.Status500InternalServerError);
         }
+    }
+
+    /// <summary>
+    /// Null when <paramref name="supplied"/> is the configured send key. An unset or empty setting never lets anything
+    /// through (503, not "open when unset"). Both sides are hashed first, so the comparison takes the same time whatever
+    /// the lengths and however much of the key is right. The key is never logged.
+    /// </summary>
+    internal static IActionResult? CheckSendKey(string? configured, string? supplied)
+    {
+        if (string.IsNullOrWhiteSpace(configured))
+        {
+            return new ObjectResult(new { error = "push-send-key-not-configured" }) { StatusCode = StatusCodes.Status503ServiceUnavailable };
+        }
+
+        byte[] expected = SHA256.HashData(Encoding.UTF8.GetBytes(configured.Trim()));
+        byte[] actual = SHA256.HashData(Encoding.UTF8.GetBytes((supplied ?? string.Empty).Trim()));
+        if (string.IsNullOrWhiteSpace(supplied) || !CryptographicOperations.FixedTimeEquals(expected, actual))
+        {
+            return new UnauthorizedObjectResult(new { error = "invalid push send key" });
+        }
+
+        return null;
     }
 
     private static IActionResult NotConfigured() =>

@@ -33,6 +33,7 @@
     <Compile Include="..\App\Shared\Energy\AxleStatusDto.cs" Link="Shared\Energy\AxleStatusDto.cs" />
     <Compile Include="..\App\Shared\Energy\BatteryDecisionDto.cs" Link="Shared\Energy\BatteryDecisionDto.cs" />
     <Compile Include="..\App\Shared\Notifications\PushNotificationDtos.cs" Link="Shared\Notifications\PushNotificationDtos.cs" />
+    <Compile Include="..\App\Shared\Notifications\NotificationSettings.cs" Link="Shared\Notifications\NotificationSettings.cs" />
   </ItemGroup>
 
   <ItemGroup>

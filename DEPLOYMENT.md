@@ -74,8 +74,8 @@ another. Use the tool's **Manage secret keys** menu rather than editing the file
 
 ## Web push (VAPID keys)
 
-Push notifications (built 2026-12-02, not yet deployed) need three Function app settings. The owner makes and sets them;
-nothing in the repo holds a real value.
+Push notifications (built 2026-12-02, not yet deployed) need four Function app settings: `VapidPublicKey`,
+`VapidPrivateKey`, `VapidSubject` and `PushSendKey`. The owner makes and sets them; nothing in the repo holds a real value.
 
 1. Make a key pair once, anywhere with Node (nothing is installed by this):
    ```powershell
@@ -90,10 +90,28 @@ nothing in the repo holds a real value.
    The app restarts when settings change. `GET /api/push-config` should then answer `{"configured":true,"publicKey":"…"}`.
 3. **Never change the public key afterwards without expecting every device to need re-enabling**: a browser's
    subscription is tied to the key it was made with.
+4. Make the **send key** (`PushSendKey`), which `push-send` requires in header `X-Push-Send-Key` so that the house ID alone
+   cannot make your phones buzz. 32 or more random bytes; for example in PowerShell (it prints the key once: copy it straight
+   into your password manager and the two places below, and do not paste it into the repo, a ticket or a chat):
+   ```powershell
+   [Convert]::ToBase64String((1..32 | ForEach-Object { Get-Random -Maximum 256 }))
+   ```
+   (`Get-Random` is not a cryptographic generator: for a key you would rather not doubt, use
+   `[Convert]::ToBase64String([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32))` instead.) Then set it in
+   **both** places, with the same value:
+   - on the Function app, with the same `az functionapp config appsettings set` as step 2 and `"PushSendKey=<key>"`;
+   - on the NetDaemon host, in `appsettings.secrets.all.json` (git-ignored, next to the app) as `Push` → `SendKey`:
+     `{ "Push": { "SendKey": "<key>" } }`.
 
-Order: deploy **Functions first** (it links the shared notification DTOs and has the push endpoints; the NetDaemon app's
-`push-send` gets 503 "not configured" until step 2 and just retries every 5 minutes, sending nothing), then the NetDaemon
-app, then the frontend. Then, on each phone: open the installed web app → menu → Notifications → Enable on this device →
+   Until the Function app has it, `push-send` answers 503 `push-send-key-not-configured` (it fails closed, never open); with a
+   missing or wrong key on the NetDaemon side it answers 401 `invalid push send key`. Either way nothing is sent and the
+   NetDaemon app retries every 5 minutes. The app-offline timer (below) sends from inside the Function app and needs no key.
+   To rotate the key, change both places.
+
+Order: deploy **Functions first** (it links the shared notification DTOs and has the push endpoints and the app-offline timer
+`AppOfflineCheck`, which runs from the next 01:30, 07:30, 13:30 or 19:30 UTC and needs only the VAPID settings, not the send
+key; the NetDaemon app's `push-send` gets 503 until steps 2 and 4 are done and just retries every 5 minutes, sending nothing),
+then the NetDaemon app, then the frontend. Then, on each phone: open the installed web app → menu → Notifications → Enable on this device →
 Send test notification. On iPhone and iPad the web app must be installed to the Home Screen first (iOS 16.4 or later);
 in a plain Safari tab the Enable button stays off.
 

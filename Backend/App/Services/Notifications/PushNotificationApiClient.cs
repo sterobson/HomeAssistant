@@ -15,7 +15,10 @@ public interface IPushNotificationApiClient
     Task<bool> SendAsync(string houseId, PushSendRequestDto request);
 }
 
-/// <summary>The Functions app's <c>push-send</c> endpoint.</summary>
+/// <summary>
+/// The Functions app's <c>push-send</c> endpoint, which wants the secret in <c>X-Push-Send-Key</c> (<see cref="PushConfiguration"/>).
+/// The key is never logged.
+/// </summary>
 public class PushNotificationApiClient : IPushNotificationApiClient
 {
     private static readonly JsonSerializerOptions _jsonOptions = new()
@@ -25,26 +28,52 @@ public class PushNotificationApiClient : IPushNotificationApiClient
     };
 
     private readonly HttpClient _httpClient;
+    private readonly PushConfiguration _configuration;
     private readonly ILogger<PushNotificationApiClient> _logger;
+    private bool _warnedNoKey;
+    private bool _warnedRefused;
 
-    public PushNotificationApiClient(HttpClient httpClient, ILogger<PushNotificationApiClient> logger)
+    public PushNotificationApiClient(HttpClient httpClient, PushConfiguration configuration, ILogger<PushNotificationApiClient> logger)
     {
         _httpClient = httpClient;
+        _configuration = configuration;
         _logger = logger;
     }
 
     public async Task<bool> SendAsync(string houseId, PushSendRequestDto request)
     {
+        if (string.IsNullOrWhiteSpace(_configuration.SendKey))
+        {
+            if (!_warnedNoKey)
+            {
+                _logger.LogWarning("No Push:SendKey in appsettings.secrets: push notifications are decided but not sent. Set it to the Functions app's PushSendKey");
+                _warnedNoKey = true;
+            }
+
+            return false;
+        }
+
         try
         {
-            StringContent content = new(JsonSerializer.Serialize(request, _jsonOptions), Encoding.UTF8, "application/json");
-            HttpResponseMessage response = await _httpClient.PostAsync($"/api/push-send?houseId={Uri.EscapeDataString(houseId)}", content);
+            using HttpRequestMessage message = new(HttpMethod.Post, $"/api/push-send?houseId={Uri.EscapeDataString(houseId)}")
+            {
+                Content = new StringContent(JsonSerializer.Serialize(request, _jsonOptions), Encoding.UTF8, "application/json")
+            };
+            message.Headers.Add("X-Push-Send-Key", _configuration.SendKey.Trim());
+
+            HttpResponseMessage response = await _httpClient.SendAsync(message);
             if (response.IsSuccessStatusCode)
             {
                 return true;
             }
 
-            // 503 is "push is not set up in the Functions app yet" (no VAPID keys): not an error worth more than a debug line.
+            // 503 is "push is not set up in the Functions app yet" (no VAPID keys or send key); 401 is a wrong key.
+            if ((int)response.StatusCode == 401 && !_warnedRefused)
+            {
+                _logger.LogWarning("The Functions app refused the push send key (401): Push:SendKey does not match its PushSendKey setting");
+                _warnedRefused = true;
+            }
+
             _logger.LogDebug("The Functions app did not accept the {Type} notification: {Status}", request.Type, (int)response.StatusCode);
             return false;
         }

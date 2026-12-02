@@ -18,7 +18,11 @@ public sealed class NotificationDeciderTests
 {
     private static readonly TimeZoneInfo London = TimeZoneInfo.FindSystemTimeZoneById("Europe/London");
 
-    private static readonly IReadOnlySet<string> NothingSent = new HashSet<string>();
+    private static readonly IReadOnlyDictionary<string, DateTimeOffset> NothingSent = new Dictionary<string, DateTimeOffset>();
+
+    /// <summary>Keys sent a while ago.</summary>
+    internal static IReadOnlyDictionary<string, DateTimeOffset> SentKeys(params string[] keys) =>
+        keys.ToDictionary(k => k, _ => new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
 
     private static readonly NotificationSettings NoQuiet = NotificationSettings.Defaults with { QuietHoursEnabled = false };
 
@@ -58,19 +62,19 @@ public sealed class NotificationDeciderTests
     [TestMethod]
     public void NeverSavedSettings_AreTheDefaults()
     {
-        NotificationSettings settings = NotificationSettings.From(null);
+        NotificationSettings settings = NotificationSettingsMapper.From(null);
 
         settings.ShouldBe(NotificationSettings.Defaults);
         settings.QuietHoursEnabled.ShouldBeTrue();
         settings.QuietStartMinutes.ShouldBe(23 * 60);
         settings.QuietEndMinutes.ShouldBe(7 * 60);
-        settings.ImportCostThresholdPence.ShouldBe(100);
+        settings.ImportCostThresholdPence.ShouldBe(200);
     }
 
     [TestMethod]
     public void SavedSettings_AreReadAndABadFieldTakesItsDefault()
     {
-        NotificationSettings settings = NotificationSettings.From(new NotificationSettingsDto
+        NotificationSettings settings = NotificationSettingsMapper.From(new NotificationSettingsDto
         {
             QuietHoursEnabled = false,
             QuietHoursStart = "22:30",
@@ -82,8 +86,8 @@ public sealed class NotificationDeciderTests
         settings.QuietStartMinutes.ShouldBe(22 * 60 + 30);
         settings.QuietEndMinutes.ShouldBe(7 * 60);
         settings.ImportCostThresholdPence.ShouldBe(250);
-        NotificationSettings.From(new NotificationSettingsDto { ImportCostThresholdPence = -5 }).ImportCostThresholdPence.ShouldBe(100);
-        NotificationSettings.From(new NotificationSettingsDto { QuietHoursStart = "24:00" }).QuietStartMinutes.ShouldBe(23 * 60);
+        NotificationSettingsMapper.From(new NotificationSettingsDto { ImportCostThresholdPence = -5 }).ImportCostThresholdPence.ShouldBe(200);
+        NotificationSettingsMapper.From(new NotificationSettingsDto { QuietHoursStart = "24:00" }).QuietStartMinutes.ShouldBe(23 * 60);
     }
 
     [TestMethod]
@@ -138,7 +142,7 @@ public sealed class NotificationDeciderTests
         first[0].Type.ShouldBe(NotificationTypes.VppAnnounced);
         first[0].Body.ShouldContain("Thu 3 Dec 17:00 to 18:00");
         first[0].Body.ShouldContain("1 hour");
-        NotificationDecider.Decide(inputs, new HashSet<string> { first[0].Key }).ShouldBeEmpty();
+        NotificationDecider.Decide(inputs, SentKeys(first[0].Key)).ShouldBeEmpty();
     }
 
     [TestMethod]
@@ -152,7 +156,7 @@ public sealed class NotificationDeciderTests
     {
         DateTimeOffset now = Local(12, 2, 10);
         List<NotificationCandidate> before = NotificationDecider.Decide(Inputs(now, events: [Export(Local(12, 3, 17))]), NothingSent);
-        List<NotificationCandidate> after = NotificationDecider.Decide(Inputs(now, events: [Export(Local(12, 3, 18))]), new HashSet<string> { before[0].Key });
+        List<NotificationCandidate> after = NotificationDecider.Decide(Inputs(now, events: [Export(Local(12, 3, 18))]), SentKeys(before[0].Key));
 
         after.Count.ShouldBe(1);
         after[0].Key.ShouldNotBe(before[0].Key);
@@ -249,9 +253,9 @@ public sealed class NotificationDeciderTests
         found[0].Key.ShouldBe("importCostHigh:2026-12-02");
         found[0].Body.ShouldContain("£2.10");
         found[0].Body.ShouldContain("6.0 kWh");
-        NotificationDecider.Decide(Inputs(Local(12, 2, 15, 30), slots: slots), new HashSet<string> { found[0].Key }).ShouldBeEmpty();
+        NotificationDecider.Decide(Inputs(Local(12, 2, 15, 30), slots: slots), SentKeys(found[0].Key)).ShouldBeEmpty();
         // The next day is a new key.
-        NotificationDecider.Decide(Inputs(Local(12, 3, 15), slots: Slots(Local(12, 3, 15), 9, start => Slot(start, importKwh: 1))), new HashSet<string> { found[0].Key })
+        NotificationDecider.Decide(Inputs(Local(12, 3, 15), slots: Slots(Local(12, 3, 15), 9, start => Slot(start, importKwh: 1))), SentKeys(found[0].Key))
             .Single().Key.ShouldBe("importCostHigh:2026-12-03");
     }
 
@@ -407,17 +411,19 @@ public sealed class NotificationDeciderTests
 
         all.Select(c => c.Type).ShouldBe([NotificationTypes.VppAnnounced, NotificationTypes.ImportCostHigh, NotificationTypes.SolarWasted], ignoreOrder: true);
         all.Select(c => c.Key).Distinct().Count().ShouldBe(all.Count);
-        NotificationDecider.Decide(inputs, new HashSet<string> { all[0].Key }).Count.ShouldBe(all.Count - 1);
+        NotificationDecider.Decide(inputs, SentKeys(all[0].Key)).Count.ShouldBe(all.Count - 1);
     }
 
     [TestMethod]
-    public void ADevice_WantsEveryTypeUntilItTurnsOneOff_AndAlwaysWantsTheTest()
+    public void ADevice_TakesEachTypesDefaultUntilItChooses_AndAlwaysWantsTheTest()
     {
         PushPreferencesDto preferences = new() { Types = new Dictionary<string, bool> { [NotificationTypes.SolarWasted] = false, [NotificationTypes.VppAnnounced] = true } };
 
         preferences.Wants(NotificationTypes.SolarWasted).ShouldBeFalse();
         preferences.Wants(NotificationTypes.VppAnnounced).ShouldBeTrue();
-        preferences.Wants(NotificationTypes.ImportCostHigh).ShouldBeTrue(); // never chosen: on
+        preferences.Wants(NotificationTypes.ImportCostHigh).ShouldBeFalse(); // never chosen: off by default
+        preferences.Wants(NotificationTypes.ThermometerSilent).ShouldBeTrue(); // never chosen: on by default
+        new PushPreferencesDto { Types = new Dictionary<string, bool> { [NotificationTypes.ImportCostHigh] = true } }.Wants(NotificationTypes.ImportCostHigh).ShouldBeTrue();
         new PushPreferencesDto { Types = NotificationTypes.All.ToDictionary(t => t, _ => false) }.Wants(NotificationTypes.Test).ShouldBeTrue();
     }
 

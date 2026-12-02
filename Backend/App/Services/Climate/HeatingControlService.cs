@@ -67,6 +67,7 @@ internal partial class HeatingControlService
         (PresenceService.LivingRoomTvSteadyFor > PresenceService.DiningDeskSteadyFor ? PresenceService.LivingRoomTvSteadyFor : PresenceService.DiningDeskSteadyFor)
         + TimeSpan.FromSeconds(1);
     private BoilerControlPath? _lastSeenBoilerControlPath = null;
+    private readonly Notifications.IHeatingFacts? _heatingFacts;
     private static readonly SemaphoreSlim _evaluationSemaphore = new(1, 1);
 
     // Set for each pass over the rooms: in relay mode, while the boiler is off, radiator valves are not moved at all,
@@ -157,12 +158,14 @@ internal partial class HeatingControlService
         IBatteryOverview? batteryOverview = null,
         IWarmUpRates? warmUpRates = null,
         IValveHealthMonitor? valveHealth = null,
-        IThermometerReports? thermometerReports = null)
+        IThermometerReports? thermometerReports = null,
+        Notifications.IHeatingFacts? heatingFacts = null)
     {
         _batteryOverview = batteryOverview;
         _warmUpRates = warmUpRates;
         _valveHealth = valveHealth;
         _thermometerReports = thermometerReports;
+        _heatingFacts = heatingFacts;
         _ha = ha;
         _namedEntities = namedEntities;
         _scheduler = scheduler;
@@ -365,6 +368,7 @@ internal partial class HeatingControlService
             List<BatteryDeviceDto>? batteries = ReadBatteries();
             await _statePersistence.SetStatesAsync(_roomStates, DescribeBoiler(), batteries);
             _uploadedBatteries = DescribeBatteries(batteries);
+            PublishHeatingFacts(schedules);
             _logger.LogDebug("Updated room states");
         }
         catch (Exception ex)
@@ -1858,6 +1862,49 @@ internal partial class HeatingControlService
                 "Home Assistant reported switching the boiler relay {State} as failed. It is checked again at the next pass",
                 _boilerOn ? "on" : "off");
         }
+    }
+
+    /// <summary>
+    /// Tells the notification service what the heating looks like after this pass: zones whose thermometer is silent,
+    /// valves with a fault flagged, and whether the boiler relay is unavailable while the app is meant to run the boiler.
+    /// Only reads; nothing about the heating depends on it.
+    /// </summary>
+    private void PublishHeatingFacts(RoomSchedules? schedules)
+    {
+        if (_heatingFacts == null || schedules == null)
+        {
+            return;
+        }
+
+        List<Notifications.SilentThermometer> silent = [];
+        List<Notifications.ValveFinding> findings = [];
+        foreach (RoomSchedule room in schedules.Rooms)
+        {
+            if (!_roomStates.TryGetValue(room.Id, out RoomState? state))
+            {
+                continue;
+            }
+
+            string label = Notifications.RoomNaming.Label(room.Name, room.DisplayName);
+            if (state.ThermometerSilentSince is { } since)
+            {
+                silent.Add(new Notifications.SilentThermometer(Notifications.RoomNaming.Key(room.Name), label, since));
+            }
+
+            foreach (RoomDeviceDto device in state.Devices.Where(d => d.Role == RoomDeviceRoles.RadiatorValve))
+            {
+                foreach (ValveHealthIssueDto issue in device.ValveHealth ?? [])
+                {
+                    if (issue.Flagged)
+                    {
+                        findings.Add(new Notifications.ValveFinding(device.EntityId, device.Name ?? device.EntityId, label, issue.Kind));
+                    }
+                }
+            }
+        }
+
+        bool relayMode = _lastSeenBoilerControlPath == BoilerControlPath.Relay;
+        _heatingFacts.Set(new Notifications.HeatingFactsSnapshot(relayMode, relayMode && ReadRelayState() == null, silent, findings));
     }
 
     /// <summary>The boiler relay's reported state, or null when it is unavailable or unknown.</summary>

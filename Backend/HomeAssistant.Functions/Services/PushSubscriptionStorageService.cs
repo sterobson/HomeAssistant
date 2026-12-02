@@ -43,6 +43,60 @@ public class PushSubscriptionStorageService
         return records;
     }
 
+    /// <summary>Every house that has at least one subscribed device. A projection query of the partition key alone, so it reads no endpoints or keys.</summary>
+    public async Task<List<string>> GetHouseIdsAsync()
+    {
+        HashSet<string> houseIds = [];
+        await foreach (TableEntity entity in _tableClient.QueryAsync<TableEntity>(select: ["PartitionKey"]))
+        {
+            houseIds.Add(entity.PartitionKey);
+        }
+
+        return houseIds.Order(StringComparer.Ordinal).ToList();
+    }
+
+    /// <summary>The test button's limit: one test notification per device in this many seconds.</summary>
+    public const int TestIntervalSeconds = 60;
+
+    /// <summary>Whole seconds until a device may be sent another test (0 when it may now), rounded up so a retry at that time succeeds.</summary>
+    public static int SecondsUntilTestAllowed(DateTimeOffset? lastTestAt, DateTimeOffset now)
+    {
+        if (lastTestAt == null)
+        {
+            return 0;
+        }
+
+        double remaining = TestIntervalSeconds - (now - lastTestAt.Value).TotalSeconds;
+        return remaining <= 0 ? 0 : (int)Math.Ceiling(remaining);
+    }
+
+    /// <summary>
+    /// Records that a test is being sent now, if the device is allowed one: returns 0, or the seconds to wait. Written
+    /// before the send, and conditional on the row being unchanged since it was read, so two clicks at once cannot both
+    /// get through. Only <c>LastTestAt</c> is written (a merge), so the subscription and its choices are untouched.
+    /// </summary>
+    public async Task<int> TryClaimTestAsync(PushSubscriptionRecord record, DateTimeOffset now)
+    {
+        int wait = SecondsUntilTestAllowed(record.LastTestAt, now);
+        if (wait > 0)
+        {
+            return wait;
+        }
+
+        TableEntity update = new(record.PartitionKey, record.RowKey) { { "LastTestAt", now } };
+        try
+        {
+            await _tableClient.UpdateEntityAsync(update, record.ETag, TableUpdateMode.Merge);
+            record.LastTestAt = now;
+            return 0;
+        }
+        catch (RequestFailedException ex) when (ex.Status is 412 or 404)
+        {
+            // Changed under us (a second click, or a re-subscribe) or gone: take the full wait rather than guess.
+            return TestIntervalSeconds;
+        }
+    }
+
     public async Task<PushSubscriptionRecord?> GetAsync(string houseId, string deviceId)
     {
         NullableResponse<PushSubscriptionRecord> response = await _tableClient.GetEntityIfExistsAsync<PushSubscriptionRecord>(houseId, deviceId);
@@ -73,7 +127,9 @@ public class PushSubscriptionStorageService
             Label = label,
             PreferencesJson = JsonSerializer.Serialize(PushPreferencesDto.Clean(preferences), JsonConfiguration.CreateOptions()),
             CreatedAt = existing?.CreatedAt ?? now,
-            UpdatedAt = now
+            UpdatedAt = now,
+            // The row is replaced, so carry this over: a re-subscribe must not reset the test button's limit.
+            LastTestAt = existing?.LastTestAt
         };
 
         await _tableClient.UpsertEntityAsync(record, TableUpdateMode.Replace);
@@ -118,6 +174,9 @@ public class PushSubscriptionRecord : ITableEntity
     public string PreferencesJson { get; set; } = "{}";
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
+
+    /// <summary>When a test notification was last sent to this device (the test button allows one a minute). Null: never. Rows from before it existed have none.</summary>
+    public DateTimeOffset? LastTestAt { get; set; }
 
     public PushPreferencesDto GetPreferences()
     {

@@ -33,6 +33,7 @@ internal partial class DeviceBatteryPushService
     private readonly WebSynchronisationConfiguration _configuration;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<DeviceBatteryPushService> _logger;
+    private readonly Notifications.IDeviceBatteryLevels? _levels;
 
     /// <summary>
     /// The UTC date of the last successful push. UTC deliberately, matching how the storage
@@ -47,13 +48,15 @@ internal partial class DeviceBatteryPushService
         IDeviceBatteryApiClient apiClient,
         WebSynchronisationConfiguration configuration,
         TimeProvider timeProvider,
-        ILogger<DeviceBatteryPushService> logger)
+        ILogger<DeviceBatteryPushService> logger,
+        Notifications.IDeviceBatteryLevels? levels = null)
     {
         _ha = ha;
         _apiClient = apiClient;
         _configuration = configuration;
         _timeProvider = timeProvider;
         _logger = logger;
+        _levels = levels;
     }
 
     /// <summary>
@@ -96,6 +99,7 @@ internal partial class DeviceBatteryPushService
             });
 
             _lastPushedOn = today;
+            _levels?.Record(today, readings);
 
             int unavailable = readings.Count(reading => !reading.IsAvailable);
             _logger.LogInformation(

@@ -12,11 +12,13 @@ using System.Threading.Tasks;
 namespace HomeAssistant.Services.Notifications;
 
 /// <summary>
-/// Decides when to send a push notification and asks the Functions app to send it (owner, 2026-12-02). Every minute, and
-/// whenever the VPP events change, it feeds what the app knows (the projection, the VPP events, the settings) to
-/// <see cref="NotificationDecider"/> and posts each notification it returns. A notification counts as sent, and is
-/// remembered across restarts, only once the Functions app has accepted it: a failure is tried again after a few
-/// minutes, never marked sent.
+/// Decides when to send a push notification and asks the Functions app to send it (owner, 2026-12-02; the types are
+/// <c>docs/NOTIFICATIONS-PLAN.md</c>). Every minute, and whenever the VPP events change, it gathers what the app knows (the
+/// projection, the VPP events, the inverter, the heating, the device batteries, the settings) and feeds it to
+/// <see cref="NotificationDecider"/>, then posts each notification that returns. A notification counts as sent, and is
+/// remembered across restarts, only once the Functions app has accepted it: a failure is tried again after a few minutes,
+/// never marked sent. (The "house app stopped reporting" alert is not decided here: this app cannot report its own death. A
+/// timer in the Functions app does.)
 /// </summary>
 internal class PushNotificationService
 {
@@ -39,6 +41,11 @@ internal class PushNotificationService
     private readonly IScheduler _scheduler;
     private readonly ILogger<PushNotificationService> _logger;
     private readonly IGracefulShutdownService _shutdownService;
+    private readonly IInverterHealthSource? _inverter;
+    private readonly IHeatingFacts? _heating;
+    private readonly IVppHourLedger? _vppHours;
+    private readonly IDeviceBatteryLevels? _deviceBatteries;
+    private readonly EpisodeLedger _episodes;
     private readonly SemaphoreSlim _lock = new(1, 1);
     private readonly Dictionary<string, DateTimeOffset> _retryNotBefore = new(StringComparer.Ordinal);
     private bool _started;
@@ -46,7 +53,9 @@ internal class PushNotificationService
     public PushNotificationService(IAutoPlanService autoPlans, IVppEventSource vppEvents, IDeviceSettingsPersistenceService deviceSettings,
         Devices.Batteries.IHomeBattery battery, IPushNotificationApiClient api, INotificationSentStore sent,
         WebSynchronisationConfiguration webConfiguration, TimeProvider timeProvider, IScheduler scheduler,
-        ILogger<PushNotificationService> logger, IGracefulShutdownService shutdownService)
+        ILogger<PushNotificationService> logger, IGracefulShutdownService shutdownService,
+        IInverterHealthSource? inverter = null, IHeatingFacts? heating = null, IVppHourLedger? vppHours = null,
+        IDeviceBatteryLevels? deviceBatteries = null, EpisodeLedger? episodes = null)
     {
         _autoPlans = autoPlans;
         _vppEvents = vppEvents;
@@ -59,6 +68,11 @@ internal class PushNotificationService
         _scheduler = scheduler;
         _logger = logger;
         _shutdownService = shutdownService;
+        _inverter = inverter;
+        _heating = heating;
+        _vppHours = vppHours;
+        _deviceBatteries = deviceBatteries;
+        _episodes = episodes ?? new EpisodeLedger(null, null);
     }
 
     public void Start()
@@ -89,15 +103,21 @@ internal class PushNotificationService
         {
             DateTimeOffset now = _timeProvider.GetUtcNow();
             DeviceSettingsDto? settings = await _deviceSettings.GetSettingsAsync();
-            NotificationInputs inputs = new(
+            NotificationInputs gathered = new(
                 now,
                 _timeProvider.LocalTimeZone,
-                NotificationSettings.From(settings?.Notifications),
+                NotificationSettingsMapper.From(settings?.Notifications),
                 _vppEvents.EventsBetween(now, now.AddDays(14)),
                 ProjectedSlots(now),
-                settings?.Battery?.MinDischargePercent ?? BatteryControlService.VppDefaultFloorPercent);
+                settings?.Battery?.MinDischargePercent ?? BatteryControlService.VppDefaultFloorPercent,
+                GatherFacts(now));
 
-            foreach (NotificationCandidate candidate in NotificationDecider.Decide(inputs, _sent.Keys))
+            // Which ongoing conditions there are, so the ledger can say when each began (an alert is one per outage).
+            IReadOnlyDictionary<string, DateTimeOffset> starts = _episodes.Update(NotificationDecider.ActiveEpisodeKeys(gathered), now);
+            NotificationInputs inputs = gathered with { EpisodeStarts = starts };
+
+            foreach (NotificationCandidate candidate in NotificationDecider.Decide(inputs, _sent.Sent,
+                held => _logger.LogDebug("Holding the {Type} notification back: the hourly limit is reached", held.Type)))
             {
                 if (_retryNotBefore.TryGetValue(candidate.Key, out DateTimeOffset notBefore) && now < notBefore)
                 {
@@ -111,13 +131,14 @@ internal class PushNotificationService
                     Body = candidate.Body,
                     Url = candidate.Url,
                     Tag = candidate.Key,
-                    TtlSeconds = candidate.TtlSeconds
+                    TtlSeconds = candidate.TtlSeconds,
+                    Urgency = candidate.BypassQuietHours ? "high" : null
                 };
 
                 if (await _api.SendAsync(_webConfiguration.HouseId, request))
                 {
                     _retryNotBefore.Remove(candidate.Key);
-                    await _sent.MarkSentAsync(candidate.Key, now);
+                    await _sent.MarkSentAsync(candidate.Key, now, candidate.AlsoMarkSent);
                     _logger.LogInformation("Sent a {Type} push notification: {Body}", candidate.Type, candidate.Body);
                 }
                 else
@@ -134,6 +155,34 @@ internal class PushNotificationService
         {
             _lock.Release();
         }
+    }
+
+    /// <summary>What the inverter, the heating, the devices and the VPP events say, each as far as it is known.</summary>
+    private NotificationFacts GatherFacts(DateTimeOffset now)
+    {
+        List<VppResultFact> results = [];
+        foreach (VppEvent ended in _vppEvents.EventsBetween(now - NotificationDecider.ResultValidFor, now)
+            .Where(e => e.End <= now && e.Direction == VppEventDirection.Export))
+        {
+            (double ExportKwh, double EarningsPence)? total = _vppHours?.Total(ended.Start, ended.End);
+            results.Add(new VppResultFact(ended, total?.ExportKwh, total?.EarningsPence));
+        }
+
+        HeatingFactsSnapshot heating = _heating?.Current ?? HeatingFactsSnapshot.Empty;
+        List<LowBattery> low = _deviceBatteries == null
+            ? []
+            : LowBatteryRule.Find(_deviceBatteries.History(),
+                id => _episodes.WasActive(NotificationDecider.EpisodeKey(NotificationTypes.DeviceBatteryLow, id), now));
+
+        return new NotificationFacts(
+            _inverter?.GetInverterFacts(),
+            heating.SilentThermometers,
+            heating.ValveFindings,
+            heating.InRelayMode,
+            heating.RelayUnavailable,
+            low,
+            results,
+            _vppEvents.CancelledEventsBetween(now, now.AddDays(14)));
     }
 
     private IReadOnlyList<ProjectedSlot> ProjectedSlots(DateTimeOffset now)

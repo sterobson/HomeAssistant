@@ -6,12 +6,13 @@ using System.Threading.Tasks;
 
 namespace HomeAssistant.Services.Notifications;
 
-/// <summary>Which notifications have been sent, by key, so none is ever sent twice, restarts included.</summary>
+/// <summary>Which notifications have been sent, by key and when, so none is ever sent twice, restarts included, and the hourly cap can count.</summary>
 public interface INotificationSentStore
 {
-    IReadOnlySet<string> Keys { get; }
+    /// <summary>Every key sent in the last <see cref="NotificationSentStore.KeepFor"/>, with when. A snapshot: never changes under the reader.</summary>
+    IReadOnlyDictionary<string, DateTimeOffset> Sent { get; }
 
-    Task MarkSentAsync(string key, DateTimeOffset at);
+    Task MarkSentAsync(string key, DateTimeOffset at, IReadOnlyList<string>? alsoKeys = null);
 }
 
 /// <summary>
@@ -32,7 +33,6 @@ internal class NotificationSentStore : INotificationSentStore
     private readonly ILogger<NotificationSentStore> _logger;
     private readonly object _gate = new();
     private Dictionary<string, DateTimeOffset> _sent = new(StringComparer.Ordinal);
-    private HashSet<string> _keys = new(StringComparer.Ordinal);
 
     public NotificationSentStore(ILogger<NotificationSentStore> logger)
         : this(logger, Path.Combine(LocalStorageFolder.Resolve(), FileName))
@@ -47,31 +47,35 @@ internal class NotificationSentStore : INotificationSentStore
         Load();
     }
 
-    /// <summary>A snapshot, so the caller can read it while another check marks a key.</summary>
-    public IReadOnlySet<string> Keys
+    public IReadOnlyDictionary<string, DateTimeOffset> Sent
     {
         get
         {
             lock (_gate)
             {
-                return _keys;
+                return _sent;
             }
         }
     }
 
-    public async Task MarkSentAsync(string key, DateTimeOffset at)
+    public async Task MarkSentAsync(string key, DateTimeOffset at, IReadOnlyList<string>? alsoKeys = null)
     {
         string? json;
         lock (_gate)
         {
-            _sent[key] = at;
-            foreach (string old in _sent.Where(kv => at - kv.Value > KeepFor).Select(kv => kv.Key).ToList())
+            // Replaced, never changed in place: a reader holding the old snapshot is not disturbed.
+            Dictionary<string, DateTimeOffset> next = new(_sent, StringComparer.Ordinal) { [key] = at };
+            foreach (string also in alsoKeys ?? [])
             {
-                _sent.Remove(old);
+                next[also] = at;
             }
 
-            // Replaced, never changed in place: a reader holding the old set is not disturbed.
-            _keys = new HashSet<string>(_sent.Keys, StringComparer.Ordinal);
+            foreach (string old in next.Where(kv => at - kv.Value > KeepFor).Select(kv => kv.Key).ToList())
+            {
+                next.Remove(old);
+            }
+
+            _sent = next;
             json = _path == null ? null : JsonSerializer.Serialize(_sent, _jsonOptions);
         }
 
@@ -101,7 +105,6 @@ internal class NotificationSentStore : INotificationSentStore
             if (loaded != null)
             {
                 _sent = new Dictionary<string, DateTimeOffset>(loaded, StringComparer.Ordinal);
-                _keys = new HashSet<string>(_sent.Keys, StringComparer.Ordinal);
             }
         }
         catch (Exception ex)
