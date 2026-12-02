@@ -10,7 +10,7 @@
     :title="greyedReason ?? undefined"
     @click="handleEdit"
   >
-    <div class="active-indicator" v-if="isActive" title="Currently active schedule">
+    <div class="active-indicator" v-if="isActive" v-tip.stop="'Currently active schedule'">
       <div class="pulse-dot"></div>
     </div>
     <div class="schedule-info">

@@ -104,6 +104,9 @@
       @close="showChartDiagnostics = false"
     />
   </div>
+
+  <!-- The app's one tooltip, drawn here for every page, guests included -->
+  <TooltipHost />
 </template>
 
 <script setup>
@@ -113,6 +116,7 @@ import SettingsMenu from './components/SettingsMenu.vue'
 import HouseIdModal from './components/HouseIdModal.vue'
 import PowerMonitorModal from './components/PowerMonitorModal.vue'
 import ChartDiagnosticsPanel from './components/ChartDiagnosticsPanel.vue'
+import TooltipHost from './components/TooltipHost.vue'
 import { hasHouseId as checkHouseId, setHouseId, getHouseId, clearHouseId, addSavedHouse, removeSavedHouse, getSavedHouses } from './utils/cookies.js'
 import { clearCache } from './utils/apiCache.js'
 import { useApiErrors } from './composables/useApiErrors.js'

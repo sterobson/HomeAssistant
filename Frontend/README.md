@@ -327,8 +327,8 @@ draws ([utils/batteryDecisionsCanvas.js](src/utils/batteryDecisionsCanvas.js), s
 **just below** the Battery % plot, in room the x axis leaves by pushing its labels down (tick marks off): charging in
 `--color-danger`, discharging in `--color-success` (the zones' red and green), holding (battery stopped) in
 `--text-secondary`, self-use a faint wash, and a decision made for the VPP hatched in `--color-warning` with "VPP" on it
-when wide enough. Hovering (or tapping) it shows an HTML tooltip (state, times, the controller's reason, "For the VPP
-event at 17:00") and clears Chart.js's own. Being outside the plot area, the zone drag and click never see it. The
+when wide enough. Hovering (or tapping) it shows the shared tooltip (state, times, the controller's reason, "For the VPP
+event at 17:00"; see **Tooltips**) and clears Chart.js's own. Being outside the plot area, the zone drag and click never see it. The
 plan is drawn as a dashed "Kept for the VPP event" (the reserve: export zones may not export below it) and a dotted
 "Event needs" line (the event's own energy: below it the battery is stopped) in `--color-warning`, named in the legend by
 point-less datasets whose point style is a small canvas of the dash. Not yet seen rendered against real data.
@@ -511,8 +511,8 @@ replace yours; use a host like `scenario.localhost:3000` and `VITE_API_URL` in a
 **"Why?", tap-to-select and "This week"** (owner, 2026-12-02). *Why:* the tooltip on the dashed predicted battery % line
 (tap on a phone) says what the battery does there, the planner's reason (a plain sentence for the action when it gave
 none), the price context (buying vs the peak later, the export rate, or what importing would cost) and that hour's solar
-and house use (`predictionWhyLines`, `priceAtMinute`, `wrapLines` in `utils/autoPlan.js`; a tooltip does not wrap, so the
-reason is wrapped to 34 characters). A tap on the line no longer opens the zone editor under it (the click handler in
+and house use (`predictionWhyLines`, `priceAtMinute` in `utils/autoPlan.js`; the reason is one line, which the shared tooltip wraps
+to its own width: it used to be wrapped to 34 characters by hand, see **Tooltips**). A tap on the line no longer opens the zone editor under it (the click handler in
 `BatteryChart`'s interaction plugin skips a hit on the predicted line; the dataset has a 14 px `pointHitRadius`). *Tap a
 day:* tapping the "Next 7 days" overview (line or bars) emits `select-day` and `BatteryView.showDay` shows that day above
 and scrolls back up to it. *This week:* [WeekStrip.vue](src/components/WeekStrip.vue) on the landing page is one cell per
@@ -552,6 +552,72 @@ readings). `loadDailyEnergy` and `loadMonthlyEnergy` in `BatteryView.vue` carry 
 charts, which draw one net bar per period, take VPP off the net and say how much of it was VPP in the tooltip, marked
 estimated.
 
+## Tooltips
+
+There is **one tooltip in the whole app** (2026-12-02, after the owner found them hard to use on a phone: Chart.js's canvas
+tooltip sat on top of the decision strip's, neither had a close button, and a touch tooltip vanished as the finger lifted).
+`TooltipHost.vue` is mounted once in `App.vue` and draws it as HTML, teleported to `body`; everything that wants to show one
+goes through the singleton controller in `composables/useTooltip.js` (`tooltips.show({ owner, content, anchor, ... })`), so
+opening one replaces whatever was showing, wherever it came from. Behaviour:
+
+| | Mouse | Finger |
+|---|---|---|
+| Show | hover (no close button, never takes the pointer) | a **tap** (not the touch-down, which may be a scroll) |
+| Pin | a click: stays, with a **×** (32 × 32 px) | every tap pins |
+| Move | click another point (hovering does not move a pinned one) | tap another point |
+| Close | ×, Escape, a tap outside it, the window resizing, its point scrolling out of view, a modal opening over it | the same |
+
+A scroll (of the page or of anything the chart sits in) does not close it: it follows the chart that owns it, by that
+element's movement, and goes once its point is off screen. (A tap on the "Next 7 days" overview also scrolls the page
+back up to the chart above, so its tooltip follows the overview off the top of the screen: that tap is for picking the day.)
+
+Escape is handled in the capture phase and stops there, so it closes the tooltip and not a modal under it. Pinned, it is
+`role="dialog"` and takes focus; hovering, `role="tooltip"`. Text wraps to the tooltip's width (max 20 rem): never wrap
+lines by hand.
+
+- **Placement** is pure, in `utils/tooltipPlacement.js` (`placeTooltip`, tested): above the point, else below, else
+  beside it, never covering it when any side has room; inside the viewport less the `--safe-*` insets (read off a hidden
+  probe, because those custom properties hold `env()`, which only resolves where it is used) and inside the chart's box
+  on each axis where it fits there.
+- **z-index** follows the opener: 900 normally (over the page, under every modal) and, inside a modal, 50 over that
+  modal's own z-index (so under its child modal, which is 100 over). It is read from the anchor's ancestors; nothing is
+  passed in.
+- **One at a time and pinning** live in `utils/tooltipController.js` (tested). Every opener has an `owner` id and only the
+  owner can hide what it showed, so one chart's "the pointer left" cannot close the tooltip another just opened.
+
+**Adding a tooltip to a chart.** Put `...sharedTooltip` (from `utils/chartTooltip.js`) in the chart's `plugins.tooltip`
+options, call `registerChartTooltip()` next to the other `ChartJS.register`, and keep the `callbacks` you already have:
+the title and lines they return are what the HTML tooltip shows (`displayColors` still decides whether the first line of
+each dataset has a colour swatch). `sharedTooltip` turns Chart.js's own canvas tooltip off and hands it to `external`.
+The click and tap behaviour comes from a plugin registered once for every chart. A chart that draws a tooltip of its own,
+as `BatteryChart` does for the decision strip, keeps its own state and passes it to `bridgeStripTooltip(chart, state)`
+from a **synchronous** `watch`, so it takes part in one-at-a-time too.
+
+**Replacing a `title` attribute.** A `title` shows only on a mouse hover, so use `v-tip` (`directives/tip.js`, registered
+in `main.js`) wherever it carries information: `<span v-tip="text">`, one line per array entry, `v-tip.stop` to keep the
+tap from reaching a clickable parent. It shows on hover after 300 ms, pins on a tap, click or Enter/Space, removes the
+`title` (or the browser would show two) and makes a plain element focusable. **Do not put it on something that already
+does something when tapped** (an action button, a sortable header, a row that opens an editor): a tap cannot do both.
+Those keep their `title` as a desktop hint, or get a separate ⓘ as the energy table's columns have. For a button that is
+`disabled` because of something worth explaining (a group boost locking a zone's boost button, the 3D view's Signal
+button without a Zigbee mesh), do not use `disabled` — a disabled button gets no taps — use `aria-disabled`, a class that
+styles it the same, a guard in the handler, and `v-tip` with the reason only while it applies.
+
+**What was checked.** Rendered against a made-up harness (real `BatteryChart`, `BatteryOutlook` and `TemperatureChart`
+with stub data, not committed) at 375 × 812 and desktop size, light and dark: taps on the battery % line, the decision
+strip, the 7-day overview and the temperature chart inside a modal; hover, click, ×, Escape, tap outside, scroll, and a
+modal opening over a pinned tooltip. The browser pane's mobile preset still sends mouse clicks, so the finger path was
+driven with synthetic `touchstart` / `touchend` / `click` events, which is not a real phone. Its animation frames are
+slow, so Chart.js's throttled events arrive about a second late there. **Not seen on a real phone.**
+
+Not moved (a tap on them acts, or the text only repeats a label): the `title`s on action buttons (move up and down,
+edit, delete, history, the layout buttons), on `ValveHealthBadge` (a button that opens the Devices list, which explains
+each finding), on a greyed-out `ScheduleItem` (the row opens its editor, so its reason, "Not today" or "not running: the room is not
+occupied", stays a hover-only `title`; the days it runs on and "Due now, but not running: ..." are on the row, but the
+reason for an unmet room condition that is not due yet is not), on
+the schedule editor's detector dots (their state is also a hidden text and a colour), on the weekday buttons and theme
+swatches, and on the boiler line in `HeatingView` (a button that opens the history).
+
 ## Conventions
 
 - Composition API throughout, `<script setup>`.
@@ -562,6 +628,7 @@ estimated.
   animations. A modal opened from another modal takes a `z-index` 100 higher, passed as
   a prop.
 - Sentence case for all UI text — "Add new room", not "Add New Room".
+- Tooltips: never a bespoke popup or a `title` that carries information; see **Tooltips** above.
 - **Never render `room.name` directly.** Rooms have two names: `name` is the canonical one
   the NetDaemon app matches on to find the room's radiator, plugs and sensors, and
   `displayName` is the UI-only one the user can edit. Always go through

@@ -47,7 +47,7 @@
             </span>
             <span class="zone-temps">
               {{ formatTemperature(zone.currentTemperature) }}
-              <span class="zone-target" :class="{ overridden: zone.overridden }" :title="zone.overridden ? `Overridden until ${formatEndTime(zone.overrideEndTime)}` : 'Scheduled'">
+              <span class="zone-target" :class="{ overridden: zone.overridden }" v-tip="zone.overridden ? `Overridden until ${formatEndTime(zone.overrideEndTime)}` : 'Scheduled'">
                 → {{ formatTemperature(zone.targetTemperature) }}<span v-if="zone.overridden" class="override-tag">overridden</span>
               </span>
             </span>
