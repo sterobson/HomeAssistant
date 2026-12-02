@@ -146,6 +146,77 @@ describe('the projection through the day-chart functions', () => {
     expect(line[line.length - 1].x).toBe(1440)
   })
 
+  it('draws a charge that stops at half past as stopping there, from the half-way charge each hour carries', () => {
+    // 2026-12-02: charging 22% to 34% in 11:00-11:30, then holding. One point at the end of 11:00-12:00 (34%) drew a straight
+    // climb to 12:00, as if the charge ran half an hour longer than the plan's.
+    const now = new Date('2026-12-02T11:00:00Z')
+    const projection = projectionOf([
+      point('2026-12-02T10:00:00.0000000Z', { socPercent: 22.4, socMidPercent: 22.4 }),
+      point('2026-12-02T11:00:00.0000000Z', { socPercent: 34, socMidPercent: 34, action: 'charge' }),
+      point('2026-12-02T12:00:00.0000000Z', { socPercent: 31 })
+    ], '2026-12-02T11:00:00Z')
+
+    const line = plannedBatteryLineForDay(projectionToShow(projection, now), '2026-12-02', 22.4, now)
+
+    expect(line).toEqual([
+      { x: 11 * 60, y: 22.4 }, { x: 11 * 60 + 30, y: 34 }, { x: 12 * 60, y: 34 }, { x: 13 * 60, y: 31 }
+    ])
+  })
+
+  it('splits an hour whose halves differ on the strip, so a charge to 11:30 is not drawn to 12:00', () => {
+    // The live plan on 2026-12-02: charge 11:00-11:30, hold 11:30-12:00. The hour as a whole ties and reads "charge".
+    const now = new Date('2026-12-02T10:50:00Z')
+    const projection = projectionOf([
+      point('2026-12-02T10:00:00.0000000Z', { action: 'selfUse', reason: 'Self-use' }),
+      point('2026-12-02T11:00:00.0000000Z', {
+        action: 'charge', reason: 'Charging at 7.6p',
+        actionFirstHalf: 'charge', reasonFirstHalf: 'Charging at 7.6p', actionSecondHalf: 'hold', reasonSecondHalf: 'Holding charge'
+      }),
+      point('2026-12-02T12:00:00.0000000Z', { action: 'selfUse', reason: 'Self-use' })
+    ], '2026-12-02T10:50:00Z')
+
+    const segments = plannedSegmentsForDay(projectionToShow(projection, now), '2026-12-02', now)
+
+    expect(segments.map(s => [s.startMinutes, s.endMinutes, s.action])).toEqual([
+      [10 * 60 + 50, 11 * 60, 'selfUse'], [11 * 60, 11 * 60 + 30, 'charge'], [11 * 60 + 30, 12 * 60, 'hold'], [12 * 60, 13 * 60, 'selfUse']
+    ])
+  })
+
+  it('keeps an hour whole when both halves are the same, or the app sent none', () => {
+    const now = new Date('2026-12-02T10:50:00Z')
+    const projection = projectionOf([
+      point('2026-12-02T11:00:00.0000000Z', { action: 'charge', reason: 'x', actionFirstHalf: 'charge', reasonFirstHalf: 'x', actionSecondHalf: 'charge', reasonSecondHalf: 'x' }),
+      point('2026-12-02T12:00:00.0000000Z', { action: 'hold', reason: 'y' })
+    ], '2026-12-02T10:50:00Z')
+
+    const segments = plannedSegmentsForDay(projectionToShow(projection, now), '2026-12-02', now)
+
+    expect(segments.map(s => [s.startMinutes, s.endMinutes, s.action])).toEqual([[11 * 60, 12 * 60, 'charge'], [12 * 60, 13 * 60, 'hold']])
+  })
+
+  it('draws the hourly line as before when the app sends no half-way charge', () => {
+    const now = new Date('2026-12-02T11:00:00Z')
+    const projection = projectionOf([
+      point('2026-12-02T11:00:00.0000000Z', { socPercent: 34 }),
+      point('2026-12-02T12:00:00.0000000Z', { socPercent: 31 })
+    ], '2026-12-02T11:00:00Z')
+
+    expect(plannedBatteryLineForDay(projectionToShow(projection, now), '2026-12-02', 22.4, now)).toEqual([
+      { x: 11 * 60, y: 22.4 }, { x: 12 * 60, y: 34 }, { x: 13 * 60, y: 31 }
+    ])
+  })
+
+  it('leaves out a half-way charge that is not after where the line already is (now is past it)', () => {
+    const now = new Date('2026-12-02T11:40:00Z')
+    const projection = projectionOf([
+      point('2026-12-02T11:00:00.0000000Z', { socPercent: 34, socMidPercent: 30 })
+    ], '2026-12-02T11:00:00Z')
+
+    expect(plannedBatteryLineForDay(projectionToShow(projection, now), '2026-12-02', 31, now)).toEqual([
+      { x: 11 * 60 + 40, y: 31 }, { x: 12 * 60, y: 34 }
+    ])
+  })
+
   it('draws a future day from midnight to midnight, interpolating the value at midnight', () => {
     const shown = projectionToShow(week(), NOW)
     const line = plannedBatteryLineForDay(shown, '2026-12-05', 55, NOW)

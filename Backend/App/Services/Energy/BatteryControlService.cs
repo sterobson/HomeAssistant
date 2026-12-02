@@ -53,6 +53,13 @@ internal class BatteryControlService
 
     /// <summary>Set when rules or VPP events change, so the next pass re-makes the 7-day projection at once.</summary>
     private bool _forceProjection;
+
+    /// <summary>
+    /// Set when the import rate changes (and with <see cref="_forceProjection"/>), so the next pass re-makes the Auto plan
+    /// and the projection at once instead of up to a minute and 15 minutes later: the prices they were made from are no
+    /// longer the prices (2026-12-02: the rate went back to 35.6p at 11:00 while the page still showed the cheap plan).
+    /// </summary>
+    private bool _forceRePlan;
     private VppEvent? _lastPlanEvent;
     private VppBatteryFacts? _lastPlanFacts;
     private IReadOnlyList<PricePoint>? _lastPlanPrices;
@@ -248,18 +255,26 @@ internal class BatteryControlService
         ScheduleVppTriggers();
 
         // Listen for the import unit rate changing
-        _electricityMeter.OnCurrentRatePerKwhChanged(async change =>
+        _electricityMeter.OnCurrentRatePerKwhChanged(async change => await OnImportRateChangedAsync(change.New));
+    }
+
+    /// <summary>
+    /// The import rate changed: lay it over the published rates, then decide again with the Auto plan and the projection
+    /// re-made at once (the plan was made from prices that are no longer the prices) and published straight away.
+    /// </summary>
+    internal async Task OnImportRateChangedAsync(double? newImportRate)
+    {
+        try
         {
-            try
-            {
-                await ReactToRateChangeAsync(change.New);
-                await SetBatteryState("import rate changed");
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Error handling import rate change");
-            }
-        });
+            await ReactToRateChangeAsync(newImportRate);
+            _forceRePlan = true;
+            _forceProjection = true;
+            await SetBatteryState("import rate changed");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error handling import rate change");
+        }
     }
 
     private async Task EnsureInitializedAsync()
@@ -573,7 +588,7 @@ internal class BatteryControlService
             if (isAuto && homeBatteryChargePct.HasValue)
             {
                 autoSlot = await GetAutoSlotAsync(activeZone!, resolvedZones, homeBatteryChargePct.Value, currentHomeBatteryState,
-                    isCarCharging, force: isCarCharging != _previousIsCarCharging);
+                    isCarCharging, force: _forceRePlan || isCarCharging != _previousIsCarCharging);
                 if (autoSlot != null)
                 {
                     desiredHomeBatteryState = ToBatteryState(autoSlot.Action, isCarCharging);
@@ -639,6 +654,7 @@ internal class BatteryControlService
             await UpdateProjectionAsync(resolvedZones, activeZone, homeBatteryChargePct, desiredHomeBatteryState, isCarCharging,
                 force: _forceProjection || isCarCharging != _previousIsCarCharging);
             _forceProjection = false;
+            _forceRePlan = false;
 
             if (!_inverterPublishReady)
             {
@@ -1333,8 +1349,11 @@ internal class BatteryControlService
 
             List<PricingSlot> slots = PricingSlot.FromEnergyRatesExact(_cachedImportRates, _cachedExportRates, now);
 
+            // Home Assistant's half hours know where a smart-charge dispatch stops; the published rates do not.
+            List<EnergyRate>? dispatchAwareRates = await _ratesReader.GetDispatchAwareImportRatesAsync(
+                now.Date.ToUniversalTime(), now.Date.AddDays(2).ToUniversalTime());
             int overrideEndMinutes = PriceAnalysis.DetermineOverrideEndMinutes(
-                _cachedImportRates, now, sensorPencePerKwh);
+                _cachedImportRates, now, sensorPencePerKwh, dispatchAwareRates: dispatchAwareRates);
 
             _activeOverride = new ActiveRateOverride(currentMinutes, overrideEndMinutes, sensorPencePerKwh, now.Date);
             _cachedPricingSlots = ApplyRateOverride(slots, currentMinutes, overrideEndMinutes, sensorPencePerKwh);

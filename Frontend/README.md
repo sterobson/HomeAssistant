@@ -361,6 +361,23 @@ battery's commands (HOME-ASSISTANT.md gotcha 40); [utils/inverterStatus.js](src/
 "The inverter is locked, so it is ignoring the battery's commands", or "may ignore" before a revert has been seen, or "is not following"
 when unlocked but reverting, with what it was told and what it reads.
 
+**What makes the battery page fetch again** (2026-12-02): `battery-plan-changed` reloads the plan, `battery-pricing-changed`
+`{ date }` reloads the prices when it is the day shown, and `battery-history-replaced` the history and prices; when the
+SignalR connection drops and returns, or the tab becomes visible again, everything is reloaded (`reloadEverything`,
+[utils/liveRefresh.js](src/utils/liveRefresh.js)). Before the pricing event the prices were fetched only on a change of
+day, a history replacement or a return to the tab, so a rate override that changed stayed wrong on an open page.
+
+**The projection's line keeps half-hour detail** (2026-12-02): each hourly point may carry `socMidPercent`, the predicted
+charge at :30 (null when no slot ends there, e.g. the part-gone first hour; an older app or Functions build sends none, and
+the line is then the hourly one as before). `plannedBatteryLineForDay` ([utils/autoPlan.js](src/utils/autoPlan.js)) adds a
+point at :30 from it, so a charge that stops at 11:30 is drawn stopping there, not climbing to 12:00. Everything else reads
+only the hourly charge. **Deploy the Functions app first** or it drops the field.
+
+The planned-actions strip does the same with `actionFirstHalf`/`actionSecondHalf` (and their reasons): a point's single
+`action` is the one that held longest in the hour and a tie went to the earlier, so charge 11:00-11:30 then hold read as
+"charge" until 12:00 (seen 2026-12-02). `normaliseProjection` keeps them as `halves` only when the two differ, and
+`plannedSegmentsForDay` cuts such an hour at :30 before merging. The hour's `action` is still what the outlook colours use.
+
 **The 7-day projection and "Next 7 days"** (built 2026-12-02, backend not yet live). `GET battery-plan` also carries
 `projection`: one point per UTC hour from now to the end of the seventh day after today, from the same planner but
 **with or without an Auto zone** (then it is what the manual rules will do), over forecast solar, average use, prices,

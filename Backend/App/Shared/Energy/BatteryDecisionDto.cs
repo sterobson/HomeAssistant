@@ -104,6 +104,14 @@ public class BatteryProjectionPointDto
     /// <summary>Predicted charge at the end of the hour.</summary>
     public double SocPercent { get; set; }
 
+    /// <summary>
+    /// Predicted charge half way through the hour (at :30), when a slot ends there; null when none does (the first, part
+    /// past, hour). Only for drawing (2026-12-02): the plan's slots are half hours, so a charge that stops at 11:30 was drawn
+    /// as a straight line from 11:00 to 12:00 and looked like it ran half an hour too long. The older Functions app drops it,
+    /// so deploy that first; without it the page draws the hourly line as before.
+    /// </summary>
+    public double? SocMidPercent { get; set; }
+
     /// <summary>Forecast solar and house use in the hour, as planned (use ×1.1; the owner's expected car charging is added to the use exactly, see <see cref="CarKwh"/>).</summary>
     public double SolarKwh { get; set; }
 
@@ -130,6 +138,21 @@ public class BatteryProjectionPointDto
 
     /// <summary>Why, for the action that held for most of the hour.</summary>
     public string Reason { get; set; } = string.Empty;
+
+    /// <summary>
+    /// The action for the first and for the second half of the hour (slots that start before / at or after :30), each the one
+    /// that held longest in it, with the planner's reasons; null for a half with no slot (the first, part-gone hour).
+    /// Only for the planned-actions strip (2026-12-02): <see cref="Action"/> is one value for the whole hour, so a charge in
+    /// 11:00-11:30 then a hold read as "charge" until 12:00. The older Functions app drops them (deploy it first); the strip
+    /// then shows whole hours as before.
+    /// </summary>
+    public string? ActionFirstHalf { get; set; }
+
+    public string? ReasonFirstHalf { get; set; }
+
+    public string? ActionSecondHalf { get; set; }
+
+    public string? ReasonSecondHalf { get; set; }
 
     /// <summary>Some of the hour is inside an Axle export event.</summary>
     public bool Vpp { get; set; }
