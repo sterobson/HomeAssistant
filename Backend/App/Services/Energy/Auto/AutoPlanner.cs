@@ -36,6 +36,18 @@ public abstract record SlotRule
     public sealed record ChargeTo(double TargetKwh) : SlotRule;
 
     public sealed record ExportTo(double TargetKwh) : SlotRule;
+
+    /// <summary>The battery is stopped: it neither charges nor discharges (an owner's "hold" override).</summary>
+    public sealed record HoldOnly : SlotRule;
+
+    /// <summary>
+    /// The owner's quick override (2026-12-02): <paramref name="Inner"/> is what it asks of the battery (a charge or export target,
+    /// a hold, or the rule the zones would give when it only forbids export), <paramref name="NoExport"/> removes every action
+    /// that sends battery energy to the grid, <paramref name="Label"/> is the reason shown, and <paramref name="ByMode"/> says a charge, hold or
+    /// discharge override fixed <paramref name="Inner"/> (false: it only forbids export, over whatever rule the zones gave). Unlike a zone it beats a VPP export
+    /// event: the event's forced export is ignored in such a slot.
+    /// </summary>
+    public sealed record OwnerOverride(SlotRule Inner, bool NoExport, string Label, bool ByMode) : SlotRule;
 }
 
 /// <param name="IsVppExport">Inside an Axle export event: discharge, and every net kWh exported earns the VPP rate.</param>
@@ -253,14 +265,25 @@ public static class AutoPlanner
     /// <summary>The actions a slot allows: a battery rule outside the Auto zone decides for it; the car must never be fed from the battery; a VPP export event discharges.</summary>
     private static AutoAction[] Allowed(AutoSlot slot, double soc, AutoBattery battery)
     {
-        // A VPP export event discharges whatever the rule (as the controller does).
-        AutoAction[] actions = slot.IsVppExport ? [AutoAction.Export] : slot.Rule switch
+        AutoAction[] actions;
+        if (slot.Rule is SlotRule.OwnerOverride owner)
         {
-            SlotRule.SelfUseOnly => [AutoAction.SelfUse],
-            SlotRule.ChargeTo r => [soc < r.TargetKwh - 1e-9 ? AutoAction.Charge : AutoAction.SelfUse],
-            SlotRule.ExportTo r => [soc > r.TargetKwh + 1e-9 ? AutoAction.Export : AutoAction.SelfUse],
-            _ => Actions,
-        };
+            // The owner's override beats a VPP export event (it is their call, and the page warned them); the rule inside decides.
+            actions = ActionsFor(owner.Inner, soc);
+            if (owner.NoExport)
+            {
+                actions = [.. actions.Where(a => a is not (AutoAction.Export or AutoAction.FeedIn))];
+                if (actions.Length == 0)
+                {
+                    actions = [AutoAction.SelfUse];
+                }
+            }
+        }
+        else
+        {
+            // A VPP export event discharges whatever the rule (as the controller does).
+            actions = slot.IsVppExport ? [AutoAction.Export] : ActionsFor(slot.Rule, soc);
+        }
 
         if (slot.CarCharging)
         {
@@ -270,6 +293,15 @@ public static class AutoPlanner
 
         return actions;
     }
+
+    private static AutoAction[] ActionsFor(SlotRule rule, double soc) => rule switch
+    {
+        SlotRule.SelfUseOnly => [AutoAction.SelfUse],
+        SlotRule.HoldOnly => [AutoAction.Hold],
+        SlotRule.ChargeTo r => [soc < r.TargetKwh - 1e-9 ? AutoAction.Charge : AutoAction.SelfUse],
+        SlotRule.ExportTo r => [soc > r.TargetKwh + 1e-9 ? AutoAction.Export : AutoAction.SelfUse],
+        _ => Actions,
+    };
 
     /// <param name="CostPence">What the slot really costs, at its real prices.</param>
     /// <param name="DecisionPence">What the planner weighs: the cost, less the battery-export rule below.</param>
@@ -421,6 +453,13 @@ public static class AutoPlanner
         int? NextBoost() => NextWhere(i => slots[i].BoostKwh > 0 && slots[i].ImportPence >= slot.ImportPence - 0.01
             && slots[i].Start - slot.Start <= BoostReasonHorizon);
 
+        // The owner's override says why itself when it fixes what the battery does; one that only forbids export leaves the
+        // plan free, so its reasons are the plan's own.
+        if (slot.Rule is SlotRule.OwnerOverride { ByMode: true } fixedByOwner)
+        {
+            return fixedByOwner.Label;
+        }
+
         switch (actions[t])
         {
             case AutoAction.Export when slot.IsVppExport:
@@ -498,14 +537,16 @@ public static class AutoPlanner
             }
 
             default:
-                if (slot.Rule is SlotRule.Free)
+                if (slot.Rule is SlotRule.Free or SlotRule.OwnerOverride { Inner: SlotRule.Free })
                 {
                     if (slot.BoostKwh > 0)
                     {
                         return $"Self-use: the battery covers the house and your {BoostText(slot)}";
                     }
 
-                    return "Self-use: the battery covers the house";
+                    return slot.Rule is SlotRule.OwnerOverride { NoExport: true } noExport
+                        ? $"Self-use with no battery export: {noExport.Label[(noExport.Label.IndexOf(':') + 2)..]}"
+                        : "Self-use: the battery covers the house";
                 }
 
                 return "Following the battery rule for this time";

@@ -8,6 +8,30 @@ public class DeviceSettingsDto
     public CarChargerSettingsDto? CarCharger { get; set; }
     public RealtimePowerSettingsDto? RealtimePower { get; set; }
     public HeatingSettingsDto? Heating { get; set; }
+
+    /// <summary>House-wide push notification settings (owner, 2026-12-02). Keep in step with the copy in the Functions project.</summary>
+    public NotificationSettingsDto? Notifications { get; set; }
+}
+
+/// <summary>
+/// What the NetDaemon app needs to know to decide when to notify: quiet hours and the evening import cost threshold.
+/// Which types each device receives is stored per device in the Functions app (push subscriptions), not here.
+/// <c>null</c> (never saved) means the defaults: quiet hours on from 23:00 to 07:00, threshold 200p. Keep in step with
+/// the copy in the Functions project, or a save drops it.
+/// </summary>
+public class NotificationSettingsDto
+{
+    /// <summary>Whether notifications wait while it is quiet. Default true.</summary>
+    public bool? QuietHoursEnabled { get; set; }
+
+    /// <summary>Local time, "HH:mm". May be later than the end (quiet across midnight). Default "23:00".</summary>
+    public string? QuietHoursStart { get; set; }
+
+    /// <summary>Local time, "HH:mm". Default "07:00".</summary>
+    public string? QuietHoursEnd { get; set; }
+
+    /// <summary>Notify when tonight's predicted grid import costs at least this many pence. Default 200.</summary>
+    public double? ImportCostThresholdPence { get; set; }
 }
 
 public class RealtimePowerSettingsDto
@@ -71,6 +95,26 @@ public class BatterySettingsDto
     public string? ElectricityRateSensorId { get; set; }
     public string? ExportRateSensorId { get; set; }
     public double? BatteryCapacityKwh { get; set; }
+
+    /// <summary>
+    /// Battery health (2026-12-02), all optional and read per house. The usable capacity the maker quotes, kWh (a battery's
+    /// usable energy is a little under its nominal): full-cycle equivalents are counted against it and the capacity
+    /// estimate is compared with it. Unset means <see cref="BatteryCapacityKwh"/> is used. Keep in step with the Functions copy.
+    /// </summary>
+    public double? BatteryUsableCapacityKwh { get; set; }
+
+    /// <summary>The warranty's limit on energy through the battery, kWh (counted as energy discharged). Unset: the page shows no warranty bar.</summary>
+    public double? BatteryWarrantyThroughputKwh { get; set; }
+
+    /// <summary>
+    /// Optional entities the inverter or BMS may expose: lifetime energy into and out of the battery (kWh), and its state of
+    /// health (%). Unset means the SolaX integration's usual IDs are tried. An entity that does not exist, is disabled in
+    /// Home Assistant or has no number reads as "not there"; the health figures then come from the stored history.
+    /// </summary>
+    public string? BatteryLifetimeChargeEnergySensorId { get; set; }
+    public string? BatteryLifetimeDischargeEnergySensorId { get; set; }
+    public string? BatteryStateOfHealthSensorId { get; set; }
+
     public int? MaxChargeCurrentAmps { get; set; }
     public int? BatteryFullPercent { get; set; }
     public int? MinDischargePercent { get; set; }
@@ -81,6 +125,11 @@ public class BatterySettingsDto
     /// as house draw. One-offs: a boost that has ended is ignored by the app and the page removes it soon after. <c>null</c>
     /// or empty means none. Delivered by the existing device-settings change event. Keep in step with the copy in the
     /// Functions project, or a save drops them.
+    ///
+    /// The one list holds every kind of battery boost (owner, 2026-12-02: "these should be merged with the boosts"): the usage boost,
+    /// and the action boosts that take over the battery for a while (charge, hold, discharge, don't export). See
+    /// <see cref="UsageBoostDto.Kind"/>. The name stays from when it held only the first; entries saved before there were kinds
+    /// have none, which means usage.
     /// </summary>
     public List<UsageBoostDto>? UsageBoosts { get; set; }
 
@@ -99,13 +148,29 @@ public class BatterySettingsDto
     public bool? ForecastTuningSolar { get; set; }
 }
 
-/// <summary>One usage boost: <see cref="Kwh"/> used evenly between <see cref="Start"/> and <see cref="End"/>. Keep in step with the Functions copy.</summary>
+/// <summary>
+/// One battery boost. A <c>usage</c> boost (the default) is <see cref="Kwh"/> used evenly between <see cref="Start"/> and
+/// <see cref="End"/>. An action boost (<c>charge</c>, <c>hold</c>, <c>discharge</c>, <c>noExport</c>) takes over the battery between
+/// them and wins over the zones, Auto and a VPP event. Keep in step with the Functions copy.
+/// </summary>
 public class UsageBoostDto
 {
     public string Id { get; set; } = string.Empty;
 
-    /// <summary>Energy used over the whole window, kWh, above the house's usual use. Greater than 0.</summary>
+    /// <summary>
+    /// <c>usage</c>, <c>charge</c>, <c>hold</c>, <c>discharge</c> or <c>noExport</c>. Missing (null or empty) means <c>usage</c>, so
+    /// boosts saved before there were kinds keep working.
+    /// </summary>
+    public string? Kind { get; set; }
+
+    /// <summary>Usage only: energy used over the whole window, kWh, above the house's usual use. Greater than 0. Not used by the action kinds.</summary>
     public double Kwh { get; set; }
+
+    /// <summary>Charge: the level to charge up to (default 100). Discharge: the level to discharge down to (default the inverter's minimum). Unused by the others.</summary>
+    public double? TargetPercent { get; set; }
+
+    /// <summary>When it was made or last changed, ISO 8601. Of two action boosts that conflict in time, the newer wins. Missing means the start.</summary>
+    public string? Created { get; set; }
 
     /// <summary>When it starts, ISO 8601 (an instant; the page writes UTC).</summary>
     public string Start { get; set; } = string.Empty;

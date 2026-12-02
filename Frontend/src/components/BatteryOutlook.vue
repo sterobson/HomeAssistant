@@ -42,9 +42,11 @@ import { useFormatting } from '../composables/useFormatting.js'
 import { dailyTotalsTooltipLines, outlookTooltipLines } from '../utils/projection.js'
 import { chartSizeDiagnostics } from '../utils/chartDiagnostics.js'
 import { chartPixelRatioGuard } from '../utils/chartPixelRatioGuard.js'
+import { registerChartTooltip, sharedTooltip } from '../utils/chartTooltip.js'
 import { BOOST_WORD, BOOST_WORD_PLURAL } from '../utils/boostWord.js'
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, BarElement, Title, Tooltip, Filler, chartSizeDiagnostics, chartPixelRatioGuard)
+registerChartTooltip()
 
 // The "Next 7 days" overview (owner, 2026-12-02): the projection from now to the end of the seventh day after today on
 // one compact chart. `model` is utils/projection.js → outlookModel. Everything on it is a prediction, so the battery %
@@ -287,12 +289,7 @@ const barOptions = computed(() => {
     plugins: {
       legend: { display: false },
       tooltip: {
-        backgroundColor: themeColors.value.bgTertiary,
-        titleColor: themeColors.value.textPrimary,
-        bodyColor: themeColors.value.textSecondary,
-        borderColor: themeColors.value.borderColor,
-        borderWidth: 1,
-        padding: 10,
+        ...sharedTooltip,
         displayColors: false,
         callbacks: {
           title: items => (items.length ? dailyTotalsTooltipLines(props.days[items[0].dataIndex], props.mode)[0] || '' : ''),
@@ -336,12 +333,7 @@ const chartOptions = computed(() => {
     plugins: {
       legend: { display: false },
       tooltip: {
-        backgroundColor: themeColors.value.bgTertiary,
-        titleColor: themeColors.value.textPrimary,
-        bodyColor: themeColors.value.textSecondary,
-        borderColor: themeColors.value.borderColor,
-        borderWidth: 1,
-        padding: 10,
+        ...sharedTooltip,
         displayColors: false,
         callbacks: {
           title: items => (items.length ? outlookTooltipLines(items[0].raw, formatTimeDisplay)[0] || '' : ''),

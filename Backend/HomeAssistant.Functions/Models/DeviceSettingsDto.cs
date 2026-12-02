@@ -6,6 +6,18 @@ public class DeviceSettingsDto
     public CarChargerSettingsDto? CarCharger { get; set; }
     public RealtimePowerSettingsDto? RealtimePower { get; set; }
     public HeatingSettingsDto? Heating { get; set; }
+
+    /// <summary>House-wide push notification settings, read by the NetDaemon app. Mirrors Backend/App/Shared/DeviceSettingsDto.cs — keep the two in step.</summary>
+    public NotificationSettingsDto? Notifications { get; set; }
+}
+
+/// <summary>Quiet hours and the evening import cost threshold. Mirrors Backend/App/Shared/DeviceSettingsDto.cs.</summary>
+public class NotificationSettingsDto
+{
+    public bool? QuietHoursEnabled { get; set; }
+    public string? QuietHoursStart { get; set; }
+    public string? QuietHoursEnd { get; set; }
+    public double? ImportCostThresholdPence { get; set; }
 }
 
 public class RealtimePowerSettingsDto
@@ -58,6 +70,18 @@ public class BatterySettingsDto
     public string? ElectricityRateSensorId { get; set; }
     public string? ExportRateSensorId { get; set; }
     public double? BatteryCapacityKwh { get; set; }
+
+    /// <summary>
+    /// Battery health: usable capacity the maker quotes (kWh), warranty throughput limit (kWh) and the optional lifetime-energy
+    /// and state-of-health entities. Stored and served as-is. Mirrors Backend/App/Shared/DeviceSettingsDto.cs — a field
+    /// missing here is dropped on save, so keep the two in step.
+    /// </summary>
+    public double? BatteryUsableCapacityKwh { get; set; }
+    public double? BatteryWarrantyThroughputKwh { get; set; }
+    public string? BatteryLifetimeChargeEnergySensorId { get; set; }
+    public string? BatteryLifetimeDischargeEnergySensorId { get; set; }
+    public string? BatteryStateOfHealthSensorId { get; set; }
+
     public int? MaxChargeCurrentAmps { get; set; }
     public int? BatteryFullPercent { get; set; }
     public int? MinDischargePercent { get; set; }
@@ -76,12 +100,19 @@ public class BatterySettingsDto
     public bool? ForecastTuningSolar { get; set; }
 }
 
-/// <summary>One usage boost: Kwh used evenly between Start and End (ISO 8601). Mirrors Backend/App/Shared/DeviceSettingsDto.cs.</summary>
+/// <summary>One battery boost: a usage boost (Kwh used evenly between Start and End, ISO 8601) or an action boost. Mirrors Backend/App/Shared/DeviceSettingsDto.cs.</summary>
 public class UsageBoostDto
 {
     public string Id { get; set; } = string.Empty;
 
+    /// <summary>usage (or missing), charge, hold, discharge or noExport. The one list holds every kind of battery boost.</summary>
+    public string? Kind { get; set; }
+
     public double Kwh { get; set; }
+
+    public double? TargetPercent { get; set; }
+
+    public string? Created { get; set; }
 
     public string Start { get; set; } = string.Empty;
 

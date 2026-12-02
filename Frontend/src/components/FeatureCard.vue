@@ -1,6 +1,6 @@
 <template>
   <router-link :to="to" class="feature-card">
-    <div class="feature-icon">
+    <div class="feature-icon" :class="{ 'feature-icon--alert': alert }">
       <slot name="icon"></slot>
     </div>
     <div class="feature-info">
@@ -26,6 +26,11 @@ defineProps({
   to: {
     type: String,
     required: true
+  },
+  // A small red dot on the icon, for a card that has something needing attention (the status card).
+  alert: {
+    type: Boolean,
+    default: false
   }
 })
 </script>
@@ -65,6 +70,22 @@ defineProps({
   background: var(--bg-tertiary);
   color: var(--color-primary);
   flex-shrink: 0;
+}
+
+.feature-icon {
+  position: relative;
+}
+
+.feature-icon--alert::after {
+  content: '';
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--color-danger, #e74c3c);
+  box-shadow: 0 0 0 2px var(--bg-tertiary);
 }
 
 .feature-info {

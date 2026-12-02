@@ -11,7 +11,12 @@ import {
   findMinimaRegionBoundaries,
   findMaximaRegionBoundaries
 } from '../utils/priceAnalysis.js'
-import { hasOverlap } from '../utils/batteryZones.js'
+import {
+  hasOverlap,
+  DEFAULT_ZONE_ID,
+  outsideZonesFromApi,
+  outsideZonesToApi
+} from '../utils/batteryZones.js'
 
 // The zone rules for minutes and overlaps live in utils/batteryZones.js (tested); re-exported for existing imports.
 // A rule's action is "import", "export" or "auto" (the app plans the battery; targetPercent is the floor it keeps).
@@ -58,12 +63,30 @@ const loading = ref(false)
 const saveError = ref(null)
 const savingRuleIds = ref(new Set())
 
+// What happens at times no zone covers (owner, 2026-12-02): { behaviour: 'auto' | 'selfUse', autoMinPercent }. It is
+// saved in the same blob as the rules ({ rules, defaultBehaviour, defaultAutoMinPercent }) and every save has to carry
+// it, since a save replaces the whole blob. A missing value is Auto at 20%, as in the app.
+function loadOutsideZonesFromCache() {
+  const cached = cachedHouseId ? getCache(cachedHouseId, 'rules', 'outside') : null
+  if (cached) outsideZonesKnown = true
+  return outsideZonesFromApi(cached)
+}
+
+// Whether the two fields came from the API, the cache or the owner. Until then the state is only the default, and a save
+// leaves them out (the Functions app keeps what is stored), so a failed load cannot overwrite a saved self-use with it.
+let outsideZonesKnown = false
+
+const outsideZones = ref(loadOutsideZonesFromCache())
+
 let saveTimeout = null
 let _preChangeSnapshot = null
 
 function snapshotRules() {
   if (!_preChangeSnapshot) {
-    _preChangeSnapshot = JSON.parse(JSON.stringify(rules.value))
+    _preChangeSnapshot = {
+      rules: JSON.parse(JSON.stringify(rules.value)),
+      outsideZones: { ...outsideZones.value }
+    }
   }
 }
 
@@ -79,15 +102,19 @@ async function loadFromApi() {
     const response = await batteryApi.getRules()
     if (response && response.rules) {
       rules.value = response.rules
+      outsideZones.value = outsideZonesFromApi(response)
+      outsideZonesKnown = true
       // Update houseId-scoped cache and remove legacy key
       if (cachedHouseId) {
         setCache(cachedHouseId, 'rules', 'current', response.rules)
+        setCache(cachedHouseId, 'rules', 'outside', outsideZones.value)
       }
       localStorage.removeItem(LEGACY_STORAGE_KEY)
     }
   } catch (error) {
     console.warn('Failed to load battery rules from API, using localStorage fallback:', error)
     rules.value = loadFromLocalStorage()
+    outsideZones.value = loadOutsideZonesFromCache()
   } finally {
     loading.value = false
   }
@@ -101,17 +128,19 @@ function saveToApi() {
     _preChangeSnapshot = null
     try {
       saveError.value = null
-      await batteryApi.setRules({ rules: rules.value })
+      await batteryApi.setRules({ rules: rules.value, ...(outsideZonesKnown ? outsideZonesToApi(outsideZones.value) : {}) })
       // Update cache on successful save
       if (cachedHouseId) {
         setCache(cachedHouseId, 'rules', 'current', rules.value)
+        setCache(cachedHouseId, 'rules', 'outside', outsideZones.value)
       }
     } catch (error) {
       console.error('Failed to save battery rules to API:', error)
       saveError.value = 'Failed to save, changes reverted'
       // Revert to snapshot
       if (snapshot) {
-        rules.value = snapshot
+        rules.value = snapshot.rules
+        outsideZones.value = snapshot.outsideZones
       }
       // Fallback: save snapshot to localStorage
       try {
@@ -126,7 +155,7 @@ function saveToApi() {
 }
 
 // Auto-save on changes (skip saves triggered by API load)
-watch(rules, () => {
+watch([rules, outsideZones], () => {
   if (loading.value) return
   saveToApi()
 }, { deep: true })
@@ -306,8 +335,20 @@ export function useBatteryRules() {
     rules.value = []
   }
 
+  /** Choose what happens outside the zones: { behaviour: 'auto' | 'selfUse', autoMinPercent }. Saved with the rules. */
+  function setOutsideZones(next) {
+    const normal = outsideZonesFromApi({ defaultBehaviour: next.behaviour, defaultAutoMinPercent: next.autoMinPercent })
+    const current = outsideZones.value
+    if (normal.behaviour === current.behaviour && normal.autoMinPercent === current.autoMinPercent) return
+    markSaving(DEFAULT_ZONE_ID)
+    outsideZonesKnown = true
+    outsideZones.value = normal
+  }
+
   return {
     rules,
+    outsideZones,
+    setOutsideZones,
     loading,
     saveError,
     savingRuleIds,

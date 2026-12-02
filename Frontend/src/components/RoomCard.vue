@@ -18,7 +18,7 @@
           </button>
         </div>
         <div class="room-status">
-          <div v-if="room.heatingActive" class="heating-status active" title="Heating active">
+          <div v-if="room.heatingActive" class="heating-status active" v-tip.stop="'Heating active'">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
               <path d="M8 16c3.314 0 6-2 6-5.5 0-1.5-.5-4-2.5-6 .25 1.5-1.25 2-1.25 2C11 4 9 .5 6 0c.357 2 .5 4-2 6-1.25 1-2 2.729-2 4.5C2 14 4.686 16 8 16m0-1c-1.657 0-3-1-3-2.75 0-.75.25-2 1.25-3C6.125 10 7 10.5 7 10.5c-.375-1.25.5-3.25 2-3.5-.179 1-.25 2 1 3 .625.5 1 1.364 1 2.25C11 14 9.657 15 8 15"/>
             </svg>
@@ -27,7 +27,7 @@
           <BatteryBadge v-if="lowestBattery" :battery="lowestBattery" :others-low="lowBatteries.length - 1" />
           <ValveHealthBadge v-if="flaggedValves.length" :flagged="flaggedValves" @open="showDevices = true" />
           <!-- The zone's thermometer has stopped reporting, so the app gives it no heat (HOME-ASSISTANT.md gotcha 32). -->
-          <span v-if="thermometerSilentTitle" class="silent-badge" :title="thermometerSilentTitle" role="img" :aria-label="thermometerSilentTitle">
+          <span v-if="thermometerSilentTitle" class="silent-badge" v-tip.stop="thermometerSilentTitle" role="img" :aria-label="thermometerSilentTitle">
             <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
               <path d="M8.982 1.566a1.13 1.13 0 00-1.96 0L.165 13.233c-.457.778.091 1.767.98 1.767h13.713c.889 0 1.438-.99.98-1.767L8.982 1.566zM8 5c.535 0 .954.462.9.995l-.35 3.507a.552.552 0 01-1.1 0L7.1 5.995A.905.905 0 018 5zm.002 6a1 1 0 110 2 1 1 0 010-2z"/>
             </svg>
@@ -40,7 +40,8 @@
         <div class="icon-btn-placeholder">
           <!-- Stays available while the zone's own boost runs: boosting again changes it. Disabled while a group
                the zone sits in is boosted: only that group can change or cancel it (utils/boosts.js). -->
-          <button v-if="canSetTemperature" class="icon-btn boost-btn" :disabled="!!lockedBy" @click.stop="handleBoost" :title="boostButtonTitle" :aria-label="boostButtonTitle">
+          <!-- Locked, not disabled: a disabled button gets no taps, and a phone user could not read why (v-tip.stop shows the reason) -->
+          <button v-if="canSetTemperature" class="icon-btn boost-btn" :class="{ locked: !!lockedBy }" :aria-disabled="!!lockedBy || undefined" @click.stop="handleBoost" :title="lockedBy ? undefined : boostButtonTitle" v-tip.stop="lockedBy ? boostButtonTitle : null" :aria-label="boostButtonTitle">
             <svg width="20" height="20" viewBox="0 0 16 16" fill="currentColor">
               <path d="M11.251.068a.5.5 0 01.227.58L9.677 6.5H13a.5.5 0 01.364.843l-8 8.5a.5.5 0 01-.842-.49L6.323 9.5H3a.5.5 0 01-.364-.843l8-8.5a.5.5 0 01.615-.09z"/>
             </svg>
@@ -389,6 +390,7 @@ const handleCancel = () => {
 }
 
 const handleBoost = () => {
+  if (props.lockedBy) return
   showBoost.value = true
 }
 
@@ -555,15 +557,16 @@ const handleHistoryClose = () => {
   box-shadow: 0 2px 4px rgba(243, 156, 18, 0.2);
 }
 
-.boost-btn:hover:not(:disabled) {
+.boost-btn:hover:not(:disabled):not(.locked) {
   transform: translateY(-1px);
   box-shadow: 0 4px 8px rgba(243, 156, 18, 0.3);
 }
 
 /* Locked by a group's boost (see utils/boosts.js). */
-.boost-btn:disabled {
+.boost-btn:disabled,
+.boost-btn.locked {
   opacity: 0.35;
-  cursor: not-allowed;
+  cursor: help;
   box-shadow: none;
 }
 

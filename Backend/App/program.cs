@@ -9,8 +9,11 @@ using HomeAssistant.Services;
 using HomeAssistant.Services.Climate;
 using HomeAssistant.Services.Energy;
 using HomeAssistant.Services.Energy.Auto;
+using HomeAssistant.Services.Energy.Health;
+using HomeAssistant.Services.Energy.Tariffs;
 using HomeAssistant.Services.Energy.Vpp;
 using HomeAssistant.Services.HouseDevices;
+using HomeAssistant.Services.Notifications;
 using HomeAssistant.Services.WasteManagement;
 using HomeAssistant.Weather;
 using HomeAssistant.Weather.WeatherApi;
@@ -135,6 +138,25 @@ try
                     }
                 })
                 .Services
+                // Web Push notifications (owner, 2026-12-02): this app decides when, the Functions app sends.
+                .AddConfiguration<PushConfiguration>(context, "Push")
+                .AddSingleton<INotificationSentStore, NotificationSentStore>()
+                .AddSingleton<EpisodeLedger>()
+                .AddSingleton<IVppHourLedger, VppHourLedger>()
+                .AddSingleton<IDeviceBatteryLevels, DeviceBatteryLevelStore>()
+                .AddSingleton<IHeatingFacts, HeatingFacts>()
+                .AddScoped<IInverterHealthSource>(provider => provider.GetRequiredService<BatteryControlService>())
+                .AddScoped<IPriceHealthSource>(provider => provider.GetRequiredService<BatteryControlService>())
+                .AddScoped<PushNotificationService>()
+                .AddHttpClient<IPushNotificationApiClient, PushNotificationApiClient>((serviceProvider, client) =>
+                {
+                    WebSynchronisationConfiguration config = serviceProvider.GetRequiredService<WebSynchronisationConfiguration>();
+                    if (!string.IsNullOrEmpty(config.ScheduleApiUrl))
+                    {
+                        client.BaseAddress = new Uri(config.ScheduleApiUrl);
+                    }
+                })
+                .Services
                 .AddHttpClient<IBatteryDecisionApiClient, BatteryDecisionApiClient>((serviceProvider, client) =>
                 {
                     WebSynchronisationConfiguration config = serviceProvider.GetRequiredService<WebSynchronisationConfiguration>();
@@ -162,6 +184,8 @@ try
                 })
                 .Services
                 .AddScoped<BatteryScenarioService>()
+                // The battery page's "Tariff what-if": what a past month would have cost on another Octopus tariff (owner, 2026-12-02).
+                .AddTariffWhatIf()
                 .AddScoped<VppEventService>()
                 .AddScoped<IVppEventSource>(provider => provider.GetRequiredService<VppEventService>())
                 .AddHttpClient<IBatteryRulesApiClient, BatteryRulesApiClient>((serviceProvider, client) =>
@@ -247,6 +271,15 @@ try
                     }
                 })
                 .Services
+                .AddHttpClient<IBatteryHealthApiClient, BatteryHealthApiClient>((serviceProvider, client) =>
+                {
+                    WebSynchronisationConfiguration config = serviceProvider.GetRequiredService<WebSynchronisationConfiguration>();
+                    if (!string.IsNullOrEmpty(config.ScheduleApiUrl))
+                    {
+                        client.BaseAddress = new Uri(config.ScheduleApiUrl);
+                    }
+                })
+                .Services
                 .AddHttpClient<IAppUpdateApiClient, AppUpdateApiClient>((serviceProvider, client) =>
                 {
                     WebSynchronisationConfiguration config = serviceProvider.GetRequiredService<WebSynchronisationConfiguration>();
@@ -282,6 +315,7 @@ try
                 .AddScoped<BatteryHistoryBackfillService>()
                 .AddScoped<EnergyHistoryPushService>()
                 .AddScoped<EnergyHistoryBackfillService>()
+                .AddScoped<BatteryHealthService>()
                 .AddScoped<ElectricityRatePushService>()
                 .AddSingleton<TimeProvider>(provider => TimeProvider.System);
 

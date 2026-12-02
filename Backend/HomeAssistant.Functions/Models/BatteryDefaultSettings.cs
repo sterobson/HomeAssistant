@@ -1,0 +1,41 @@
+namespace HomeAssistant.Functions.Models;
+
+/// <summary>
+/// The "outside zones" setting stored with the battery rules (owner, 2026-12-02): what the battery does at times no zone
+/// covers. The Functions app only validates and keeps it; the NetDaemon app decides what it means.
+/// </summary>
+public static class BatteryDefaultSettings
+{
+    public static readonly string[] Behaviours = ["auto", "selfUse"];
+
+    /// <summary>A reason the setting is not acceptable, or null.</summary>
+    public static string? Validate(BatteryZoneRulesDto dto)
+    {
+        if (dto.DefaultBehaviour != null && !Behaviours.Contains(dto.DefaultBehaviour, StringComparer.OrdinalIgnoreCase))
+        {
+            return "defaultBehaviour must be \"auto\" or \"selfUse\"";
+        }
+
+        if (dto.DefaultAutoMinPercent is < 0 or > 100)
+        {
+            return "defaultAutoMinPercent must be between 0 and 100";
+        }
+
+        return null;
+    }
+
+    /// <summary>True when a save carries neither field, as one from an older page does.</summary>
+    public static bool IsOmitted(BatteryZoneRulesDto dto) => dto.DefaultBehaviour == null && dto.DefaultAutoMinPercent == null;
+
+    /// <summary>Fills the omitted fields of <paramref name="incoming"/> from what is stored (nothing stored: leaves them unset).</summary>
+    public static void CopyStored(BatteryZoneRulesDto? stored, BatteryZoneRulesDto incoming)
+    {
+        if (stored == null)
+        {
+            return;
+        }
+
+        incoming.DefaultBehaviour ??= stored.DefaultBehaviour;
+        incoming.DefaultAutoMinPercent ??= stored.DefaultAutoMinPercent;
+    }
+}

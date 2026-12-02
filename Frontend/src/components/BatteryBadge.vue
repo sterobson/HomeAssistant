@@ -4,7 +4,7 @@
   <span
     class="battery-badge"
     :class="{ critical }"
-    :title="title"
+    v-tip="title"
     role="img"
     :aria-label="title"
   >

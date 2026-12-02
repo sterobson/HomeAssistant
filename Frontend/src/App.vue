@@ -104,6 +104,9 @@
       @close="showChartDiagnostics = false"
     />
   </div>
+
+  <!-- The app's one tooltip, drawn here for every page, guests included -->
+  <TooltipHost />
 </template>
 
 <script setup>
@@ -113,10 +116,12 @@ import SettingsMenu from './components/SettingsMenu.vue'
 import HouseIdModal from './components/HouseIdModal.vue'
 import PowerMonitorModal from './components/PowerMonitorModal.vue'
 import ChartDiagnosticsPanel from './components/ChartDiagnosticsPanel.vue'
+import TooltipHost from './components/TooltipHost.vue'
 import { hasHouseId as checkHouseId, setHouseId, getHouseId, clearHouseId, addSavedHouse, removeSavedHouse, getSavedHouses } from './utils/cookies.js'
 import { clearCache } from './utils/apiCache.js'
 import { useApiErrors } from './composables/useApiErrors.js'
 import { useDeviceSettings } from './composables/useDeviceSettings.js'
+import { useHealth } from './composables/useHealth.js'
 
 const route = useRoute()
 
@@ -126,6 +131,7 @@ const guestPathAtLoad = window.location.pathname.startsWith('/r/') && window.loc
 const isGuestRoute = computed(() => (route.name ? route.name === 'guestRoom' : guestPathAtLoad))
 const { errors: apiErrors, dismissError: dismissApiError } = useApiErrors()
 const { isPowerMonitorConfigured, loadSettings } = useDeviceSettings()
+const { start: startHealth } = useHealth()
 
 const showHouseIdModal = ref(false)
 const hasHouseId = ref(false)
@@ -161,9 +167,16 @@ const pageTitle = computed(() => {
     case 'battery': return 'Battery Management'
     case 'manualImport': return 'Manual energy import'
     case 'house3d': return '3D house'
+    case 'status': return 'Status'
     default: return 'Home Assistant'
   }
 })
+
+// The menu's red dot needs the status checks running on every page, not only on /status. Never for a guest, who has
+// no house ID; it starts over if the house changed (see useHealth).
+watch(() => route.name, (name) => {
+  if (name && name !== 'guestRoom' && getHouseId()) startHealth()
+}, { immediate: true })
 
 // Load device settings when navigating to battery route (for power monitor button)
 watch(() => route.name, (name) => {

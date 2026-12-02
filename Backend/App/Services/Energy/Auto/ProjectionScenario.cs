@@ -39,10 +39,21 @@ public record ProjectionScenario(double LoadFactor, double SolarFactor, bool Exp
                 SolarKwh = s.SolarKwh * SolarFactor,
                 LoadKwh = ((s.LoadKwh - car) * LoadFactor) + car,
                 IsVppExport = ExportAllowed && s.IsVppExport,
-                Rule = !ExportAllowed && s.Rule is SlotRule.ExportTo ? new SlotRule.SelfUseOnly() : s.Rule,
+                Rule = ExportAllowed ? s.Rule : WithoutExport(s.Rule),
             };
         })
     ];
+
+    /// <summary>
+    /// A rule that cannot ask for an export: an export zone becomes self-use, and so does an owner's discharge override (its
+    /// inner rule), since the grid is closed in this what-if.
+    /// </summary>
+    internal static SlotRule WithoutExport(SlotRule rule) => rule switch
+    {
+        SlotRule.ExportTo => new SlotRule.SelfUseOnly(),
+        SlotRule.OwnerOverride { Inner: SlotRule.ExportTo } owner => owner with { Inner = new SlotRule.SelfUseOnly() },
+        _ => rule,
+    };
 
     /// <summary>The battery with the export limit taken away when export is off.</summary>
     public AutoBattery Apply(AutoBattery battery) => ExportAllowed ? battery : battery with { ExportLimitKw = 0 };

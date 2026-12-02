@@ -67,6 +67,7 @@ internal partial class HeatingControlService
         (PresenceService.LivingRoomTvSteadyFor > PresenceService.DiningDeskSteadyFor ? PresenceService.LivingRoomTvSteadyFor : PresenceService.DiningDeskSteadyFor)
         + TimeSpan.FromSeconds(1);
     private BoilerControlPath? _lastSeenBoilerControlPath = null;
+    private readonly Notifications.IHeatingFacts? _heatingFacts;
     private static readonly SemaphoreSlim _evaluationSemaphore = new(1, 1);
 
     // Set for each pass over the rooms: in relay mode, while the boiler is off, radiator valves are not moved at all,
@@ -106,6 +107,10 @@ internal partial class HeatingControlService
     // 2026-10-20). Optional so tests need not supply it. A battery changing is a reason to upload on its own.
     private readonly IBatteryOverview? _batteryOverview;
     private string? _uploadedBatteries;
+
+    // Whether the relay was available (null: not in relay mode) in the last boiler state uploaded, so the website's status
+    // page hears of an outage that began between passes (comparing the boiler before and after one pass cannot see that).
+    private bool? _uploadedRelayAvailable;
 
     // How fast each radiator valve has warmed its room (owner, 2026-10-20), which an Auto pre-heat is worked out from.
     // Optional so tests need not supply it; without it every Auto valve uses the 30-minute fallback.
@@ -157,12 +162,14 @@ internal partial class HeatingControlService
         IBatteryOverview? batteryOverview = null,
         IWarmUpRates? warmUpRates = null,
         IValveHealthMonitor? valveHealth = null,
-        IThermometerReports? thermometerReports = null)
+        IThermometerReports? thermometerReports = null,
+        Notifications.IHeatingFacts? heatingFacts = null)
     {
         _batteryOverview = batteryOverview;
         _warmUpRates = warmUpRates;
         _valveHealth = valveHealth;
         _thermometerReports = thermometerReports;
+        _heatingFacts = heatingFacts;
         _ha = ha;
         _namedEntities = namedEntities;
         _scheduler = scheduler;
@@ -363,8 +370,11 @@ internal partial class HeatingControlService
 
             // Upload to API (SignalR notification will be broadcast automatically)
             List<BatteryDeviceDto>? batteries = ReadBatteries();
-            await _statePersistence.SetStatesAsync(_roomStates, DescribeBoiler(), batteries);
+            BoilerStateDto boilerToUpload = DescribeBoiler();
+            await _statePersistence.SetStatesAsync(_roomStates, boilerToUpload, batteries);
+            _uploadedRelayAvailable = boilerToUpload.RelayAvailable;
             _uploadedBatteries = DescribeBatteries(batteries);
+            PublishHeatingFacts(schedules);
             _logger.LogDebug("Updated room states");
         }
         catch (Exception ex)
@@ -466,7 +476,8 @@ internal partial class HeatingControlService
             BoilerStateDto boilerAfter = DescribeBoiler();
             hasStateChanged |= boilerAfter.AppControlsBoiler != boilerBefore.AppControlsBoiler
                 || boilerAfter.BelievedOn != boilerBefore.BelievedOn
-                || boilerAfter.Since != boilerBefore.Since;
+                || boilerAfter.Since != boilerBefore.Since
+                || boilerAfter.RelayAvailable != _uploadedRelayAvailable;
 
             // So does a battery level, area or name changing (checked every pass; levels move slowly).
             hasStateChanged |= _batteryOverview != null && DescribeBatteries(ReadBatteries()) != _uploadedBatteries;
@@ -1860,6 +1871,49 @@ internal partial class HeatingControlService
         }
     }
 
+    /// <summary>
+    /// Tells the notification service what the heating looks like after this pass: zones whose thermometer is silent,
+    /// valves with a fault flagged, and whether the boiler relay is unavailable while the app is meant to run the boiler.
+    /// Only reads; nothing about the heating depends on it.
+    /// </summary>
+    private void PublishHeatingFacts(RoomSchedules? schedules)
+    {
+        if (_heatingFacts == null || schedules == null)
+        {
+            return;
+        }
+
+        List<Notifications.SilentThermometer> silent = [];
+        List<Notifications.ValveFinding> findings = [];
+        foreach (RoomSchedule room in schedules.Rooms)
+        {
+            if (!_roomStates.TryGetValue(room.Id, out RoomState? state))
+            {
+                continue;
+            }
+
+            string label = Notifications.RoomNaming.Label(room.Name, room.DisplayName);
+            if (state.ThermometerSilentSince is { } since)
+            {
+                silent.Add(new Notifications.SilentThermometer(Notifications.RoomNaming.Key(room.Name), label, since));
+            }
+
+            foreach (RoomDeviceDto device in state.Devices.Where(d => d.Role == RoomDeviceRoles.RadiatorValve))
+            {
+                foreach (ValveHealthIssueDto issue in device.ValveHealth ?? [])
+                {
+                    if (issue.Flagged)
+                    {
+                        findings.Add(new Notifications.ValveFinding(device.EntityId, device.Name ?? device.EntityId, label, issue.Kind));
+                    }
+                }
+            }
+        }
+
+        bool relayMode = _lastSeenBoilerControlPath == BoilerControlPath.Relay;
+        _heatingFacts.Set(new Notifications.HeatingFactsSnapshot(relayMode, relayMode && ReadRelayState() == null, silent, findings));
+    }
+
     /// <summary>The boiler relay's reported state, or null when it is unavailable or unknown.</summary>
     private bool? ReadRelayState()
     {
@@ -2078,7 +2132,8 @@ internal partial class HeatingControlService
         {
             AppControlsBoiler = appControls,
             BelievedOn = appControls && _boilerOn,
-            Since = appControls ? _boilerOnSince?.ToString("O") : null
+            Since = appControls ? _boilerOnSince?.ToString("O") : null,
+            RelayAvailable = appControls ? ReadRelayState() != null : null
         };
     }
 

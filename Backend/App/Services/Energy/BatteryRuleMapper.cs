@@ -44,11 +44,28 @@ public static class BatteryRuleMapper
         { BatteryZoneAction.Auto, "auto" }
     };
 
+    public const string AutoName = "auto";
+    public const string SelfUseName = "selfUse";
+
+    /// <summary>
+    /// "selfUse" is self-use; anything else, including a missing value, is Auto (owner, 2026-12-02: "Auto will be the
+    /// default"). So a house that never chose, or whose rules were last saved by something that did not know the setting,
+    /// runs Auto in its gaps.
+    /// </summary>
+    internal static BatteryDefaultBehaviour MapDefaultBehaviourFromDto(string? value) =>
+        string.Equals(value?.Trim(), SelfUseName, StringComparison.OrdinalIgnoreCase)
+            ? BatteryDefaultBehaviour.SelfUse
+            : BatteryDefaultBehaviour.Auto;
+
     public static BatteryZoneRules MapFromDto(BatteryZoneRulesDto dto)
     {
         ArgumentNullException.ThrowIfNull(dto);
 
-        BatteryZoneRules result = new();
+        BatteryZoneRules result = new()
+        {
+            DefaultBehaviour = MapDefaultBehaviourFromDto(dto.DefaultBehaviour),
+            DefaultAutoMinPercent = Math.Clamp(dto.DefaultAutoMinPercent ?? BatteryZoneRules.DefaultAutoMinPercentFallback, 0, 100)
+        };
 
         foreach (BatteryZoneRuleDto ruleDto in dto.Rules)
         {
@@ -72,7 +89,11 @@ public static class BatteryRuleMapper
     {
         ArgumentNullException.ThrowIfNull(rules);
 
-        BatteryZoneRulesDto result = new();
+        BatteryZoneRulesDto result = new()
+        {
+            DefaultBehaviour = rules.DefaultBehaviour == BatteryDefaultBehaviour.SelfUse ? SelfUseName : AutoName,
+            DefaultAutoMinPercent = rules.DefaultAutoMinPercent
+        };
 
         foreach (BatteryZoneRule rule in rules.Rules)
         {

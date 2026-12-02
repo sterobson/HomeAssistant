@@ -47,6 +47,28 @@ public class AppReleaseStorageService
         return await GetTableValueAsync("house", houseId);
     }
 
+    /// <summary>
+    /// The update requested for a house and not yet acknowledged, with when it was requested: the row's own storage
+    /// timestamp, which every <see cref="SetDesiredVersionAsync"/> (a replace) refreshes. Null when none is pending. The
+    /// app clears the row (<see cref="ClearDesiredVersionAsync"/>) as soon as it has unpacked an update, just before it
+    /// restarts, so a row that survives is an update the app never picked up or never got as far as unpacking.
+    /// </summary>
+    public async Task<(string Version, DateTimeOffset? RequestedAt)?> GetDesiredUpdateAsync(string houseId)
+    {
+        await _tableClient.CreateIfNotExistsAsync();
+
+        try
+        {
+            Response<TableEntity> response = await _tableClient.GetEntityAsync<TableEntity>("house", houseId);
+            string? version = response.Value.GetString("Value");
+            return string.IsNullOrWhiteSpace(version) ? null : (version, response.Value.Timestamp);
+        }
+        catch (RequestFailedException ex) when (ex.Status == 404)
+        {
+            return null;
+        }
+    }
+
     public async Task SetDesiredVersionAsync(string houseId, string version)
     {
         await SetTableValueAsync("house", houseId, version);

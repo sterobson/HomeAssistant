@@ -45,31 +45,20 @@
         v-for="notice in vppNotices"
         :key="notice.key"
         :class="['vpp-notice', `vpp-notice-${notice.direction}`, { 'vpp-notice-opted-out': notice.optedOut }]"
-        :title="notice.direction === 'export' ? VPP_ESTIMATE_NOTE : 'Axle grid event'"
+        v-tip="notice.direction === 'export' ? VPP_ESTIMATE_NOTE : 'Axle grid event'"
       >
         <span class="vpp-notice-dot" aria-hidden="true"></span>
         {{ notice.text }}
       </div>
     </div>
 
-    <div v-if="boostNotices.length > 0" class="vpp-notices boost-notices">
-      <button
-        v-for="notice in boostNotices"
-        :key="notice.key"
-        type="button"
-        class="vpp-notice boost-notice"
-        :title="`Change or cancel this usage ${BOOST_WORD}`"
-        @click="showBoostModal = true"
-      >
-        <span class="vpp-notice-dot boost-notice-dot" aria-hidden="true"></span>
-        {{ notice.text }}
-      </button>
-    </div>
+    <BatteryBoostBar v-if="!isYearlyMode && !isMonthlyMode" :vpp-events="vppEvents" @open-modal="openBoostModal" />
 
     <div class="chart-wrapper">
       <BatteryChart
         :pricing-data="pricingData"
         :zones="resolvedZones"
+        :outside-zones="outsideZones"
         :date="selectedDate"
         :month="selectedMonth"
         :year="selectedYear"
@@ -82,8 +71,10 @@
         :pending-rule-ids="savingRuleIds"
         :vpp-bands="vppBands"
         :boost-bands="boostBands"
+        :override-bands="overrideBands"
         :decision-segments="decisionSegments"
         :vpp-plan="vppPlanLines"
+        :event-marker="autoEventMarkerForDay"
         :date-key="dateString"
         :planned-segments="plannedSegments"
         :planned-battery-line="plannedBatteryLine"
@@ -100,6 +91,8 @@
       />
     </div>
 
+    <p v-if="vppPlanNote && chartMode === 'battery'" class="plan-note">{{ vppPlanNote }}</p>
+
     <ForecastRecap :active="forecastRecap.active.value" :loading="forecastRecap.loading.value" :failed="forecastRecap.failed.value" :comparison="forecastRecap.comparison.value" />
     <ForecastTuningNote v-if="forecastTuning && (chartMode === 'energy' || chartMode === 'cost-hourly')" :tuning="forecastTuning" />
 
@@ -107,12 +100,14 @@
       <button v-if="outlook" class="outlook-toggle" :aria-expanded="showOutlook" @click="showOutlook = !showOutlook">
         {{ showOutlook ? 'Hide next 7 days' : 'Show next 7 days' }}
       </button>
+      <button class="outlook-toggle" :aria-expanded="showHealth" @click="showHealth = !showHealth">{{ showHealth ? 'Hide battery health' : 'Battery health' }}</button>
       <button class="outlook-toggle" @click="showCarModal = true">Expected car charging</button>
-      <button class="outlook-toggle" @click="showBoostModal = true">Add usage {{ BOOST_WORD }}</button>
       <button class="outlook-toggle" :class="{ 'whatif-on': whatIf.active }" :aria-expanded="whatIf.panelOpen" @click="whatIf.panelOpen = !whatIf.panelOpen">
         What if?
       </button>
+      <button class="outlook-toggle" :aria-expanded="tariffWhatIf.panelOpen" @click="tariffWhatIf.panelOpen = !tariffWhatIf.panelOpen">Tariff what-if</button>
     </div>
+    <TariffWhatIf v-if="tariffWhatIf.panelOpen" :model="tariffWhatIf" @close="tariffWhatIf.panelOpen = false" />
     <ScenarioPanel
       v-if="whatIf.panelOpen && !isYearlyMode && !isMonthlyMode"
       :scenario="whatIf.scenario"
@@ -125,6 +120,7 @@
       @close="whatIf.panelOpen = false"
     />
     <BatteryOutlook v-if="showOutlook && outlook && !isYearlyMode && !isMonthlyMode" :model="outlook" :mode="outlookMode" :days="outlookDays" :date-key="dateString" @select-day="showDay" />
+    <BatteryHealth v-if="showHealth && !isYearlyMode && !isMonthlyMode" @close="showHealth = false" />
 
     <div v-if="overlapError" class="overlap-toast">
       This zone overlaps an existing zone
@@ -138,7 +134,9 @@
       v-if="showZonesList"
       :rules="rules"
       :resolved-zones="resolvedZones"
+      :outside-zones="outsideZones"
       :z-index="1000"
+      @update-outside-zones="setOutsideZones"
       @edit="handleEditZoneFromList"
       @add-auto="handleAddAutoZone"
       @cancel="showZonesList = false"
@@ -162,7 +160,7 @@
 
     <ExpectedCarChargingModal v-if="showCarModal" @save="showCarModal = false" @cancel="showCarModal = false" />
 
-    <UsageBoostModal v-if="showBoostModal" :has-auto-zone="hasAutoZone" @close="showBoostModal = false" />
+    <BatteryBoostModal v-if="showBoostModal" :has-auto-zone="hasAutoZone" :vpp-events="vppEvents" :start-adding="boostModalAdding" @close="showBoostModal = false" />
 
     <BatterySetupModal
       v-if="showSetupModal"
@@ -178,6 +176,8 @@ import { pricingEventIsForDay, reconnectDetector } from '../utils/liveRefresh.js
 import ScenarioPanel from '../components/ScenarioPanel.vue'
 import ScenarioBanner from '../components/ScenarioBanner.vue'
 import { useBatteryScenario } from '../composables/useBatteryScenario.js'
+import TariffWhatIf from '../components/TariffWhatIf.vue'
+import { useTariffWhatIf } from '../composables/useTariffWhatIf.js'
 import BatteryChart from '../components/BatteryChart.vue'
 import ZoneEditorModal from '../components/ZoneEditorModal.vue'
 import ZonesListModal from '../components/ZonesListModal.vue'
@@ -186,17 +186,19 @@ import BatteryOutlook from '../components/BatteryOutlook.vue'
 import ForecastRecap from '../components/ForecastRecap.vue'
 import ForecastTuningNote from '../components/ForecastTuningNote.vue'
 import { normaliseTuning } from '../utils/forecastTuning.js'
+import BatteryHealth from '../components/BatteryHealth.vue'
 import { useForecastRecap } from '../composables/useForecastRecap.js'
 import ExpectedCarChargingModal from '../components/ExpectedCarChargingModal.vue'
-import UsageBoostModal from '../components/UsageBoostModal.vue'
+import BatteryBoostBar from '../components/BatteryBoostBar.vue'
+import BatteryBoostModal from '../components/BatteryBoostModal.vue'
 import { useDeviceSettings } from '../composables/useDeviceSettings.js'
-import { BOOST_WORD } from '../utils/boostWord.js'
-import { boostBandsForDay, boostNoticeText, currentBoosts } from '../utils/usageBoosts.js'
+import { boostBandsForDay, currentBoosts } from '../utils/usageBoosts.js'
+import { currentOverrides, overrideBandsForDay } from '../utils/batteryOverrides.js'
 import Toast from '../components/Toast.vue'
 import { batteryApi } from '../services/batteryApi.js'
 import { batteryPlanApi } from '../services/batteryPlanApi.js'
 import { useBatteryRules } from '../composables/useBatteryRules.js'
-import { AUTO_DEFAULT_TARGET_PERCENT } from '../utils/batteryZones.js'
+import { AUTO_DEFAULT_TARGET_PERCENT, hasAutoAnywhere } from '../utils/batteryZones.js'
 import { useSignalR } from '../composables/useSignalR.js'
 import { getHouseId } from '../utils/cookies.js'
 import { getCache, setCache, pruneCache } from '../utils/apiCache.js'
@@ -234,6 +236,7 @@ import {
   projectionToShow
 } from '../utils/projection.js'
 import { inverterWarning } from '../utils/inverterStatus.js'
+import { autoEventMarker, planForZones, planNote, withMarkerOnLine } from '../utils/vppReserve.js'
 
 const props = defineProps({
   showEntitySettings: { type: Boolean, default: false }
@@ -881,15 +884,14 @@ const nowTimer = setInterval(() => { now.value = new Date() }, 60000)
 const { formatTimeDisplay } = useFormatting()
 
 // The owner's usage boosts (extra use they said they'd have, see utils/usageBoosts.js): the ones not yet over, marked on the
-// shown day's chart, listed above it, and drawn on the 7-day overview. Read here so they show without opening the editor.
-const { usageBoosts, loadSettings: loadDeviceSettings } = useDeviceSettings()
+// shown day's chart and drawn on the 7-day overview. Read here so they show without opening the editor.
+const { usageBoosts, batteryOverrides, loadSettings: loadDeviceSettings, reloadSettings: reloadDeviceSettings } = useDeviceSettings()
 loadDeviceSettings()
 const liveBoosts = computed(() => currentBoosts(usageBoosts.value, now.value))
 const boostBands = computed(() => boostBandsForDay(liveBoosts.value, dateString.value))
-const boostNotices = computed(() => liveBoosts.value.map(boost => ({
-  key: boost.id,
-  text: boostNoticeText(boost, formatTimeDisplay, now.value)
-})))
+// The owner's action boosts (charge, hold, discharge, don't export; utils/batteryOverrides.js): the ones not yet over, marked on the shown day's chart. The
+// banner (one for every kind of boost) and the quick actions are in BatteryBoostBar, which reads the same settings.
+const overrideBands = computed(() => overrideBandsForDay(currentOverrides(batteryOverrides.value, now.value), dateString.value))
 
 const vppNotices = computed(() => unfinishedVppEvents(vppEvents.value, now.value).map(event => ({
   key: event.start.toISOString() + event.direction,
@@ -956,7 +958,14 @@ async function loadBatteryPlan() {
   }
 }
 
-const vppPlanLines = computed(() => planLinesForDay(batteryPlan.value, dateString.value))
+// The reserve lines only where the app's overlay can act: never inside an Auto zone, which plans the event itself (the
+// app leaves those points out; this is the guard for an older app, or rules edited since the plan was made). What Auto
+// plans for the event is marked on the predicted line instead.
+const vppPlanLines = computed(() => planLinesForDay(planForZones(batteryPlan.value, resolvedZones.value), dateString.value))
+const vppPlanNote = computed(() => planNote(vppPlanLines.value))
+const autoEventMarkerForDay = computed(() =>
+  autoEventMarker(batteryPlan.value, autoPlan.value, resolvedZones.value, dateString.value, now.value)
+)
 
 // The battery's charge now, for the start of the planned battery % line: the latest live reading, else today's last.
 const liveBatteryPercent = ref(null)
@@ -970,6 +979,7 @@ const currentBatteryPercent = computed(() => {
 // The "What if?" panel (owner, 2026-12-02): while a what-if is on, the prediction below is the app's re-plan with the
 // sliders' inputs, drawn in place of the live one. `projection` itself is never touched, so going back is instant.
 const whatIf = reactive(useBatteryScenario())
+const tariffWhatIf = reactive(useTariffWhatIf())
 const shownProjection = computed(() => whatIf.projection || projection.value)
 
 // What is predicted: the projection (what is still to come, to today + 7), else the Auto plan from an older app.
@@ -977,7 +987,10 @@ const predicted = computed(() => projectionToShow(shownProjection.value, now.val
 
 const plannedSegments = computed(() => plannedSegmentsForDay(predicted.value, dateString.value, now.value))
 const plannedBatteryLine = computed(() =>
-  plannedBatteryLineForDay(predicted.value, dateString.value, currentBatteryPercent.value, now.value)
+  withMarkerOnLine(
+    plannedBatteryLineForDay(predicted.value, dateString.value, currentBatteryPercent.value, now.value),
+    autoEventMarkerForDay.value
+  )
 )
 const forecastEnergy = computed(() => forecastEnergyByHour(predicted.value, dateString.value, now.value))
 const forecastCost = computed(() => forecastCostByHour(shownProjection.value, dateString.value, now.value))
@@ -989,6 +1002,10 @@ const forecastRecap = useForecastRecap(dateString, chartMode, energyHistory, now
 // should show the way the history does, a day at a time, not all 7 days at once), and remembered.
 const showOutlook = ref(localStorage.getItem('battery-show-outlook') === '1')
 watch(showOutlook, (on) => localStorage.setItem('battery-show-outlook', on ? '1' : '0'))
+
+// The "Battery health" section (2026-12-02), remembered like the outlook
+const showHealth = ref(localStorage.getItem('battery-show-health') === '1')
+watch(showHealth, (on) => localStorage.setItem('battery-show-health', on ? '1' : '0'))
 // It follows the chart above: the battery % line, or one bar per day of the energy (hourly energy chart) or of the
 // net cost (hourly cost chart).
 const outlookMode = computed(() => (chartMode.value === 'energy' ? 'energy' : chartMode.value === 'cost-hourly' ? 'cost' : 'battery'))
@@ -1080,6 +1097,11 @@ async function initializeSignalR() {
       loadVppEvents()
     })
 
+    // The device settings changed, possibly on another device (an override set or cancelled there): read them again
+    signalR.on('device-settings-changed', () => {
+      reloadDeviceSettings()
+    })
+
     signalR.on('battery-decisions-changed', () => {
       loadBatteryDecisions()
     })
@@ -1096,6 +1118,11 @@ async function initializeSignalR() {
     // The app's answer to a "What if?" request (matched to it by requestId in useBatteryScenario)
     signalR.on('battery-scenario-result', (data) => {
       whatIf.handleResult(data)
+    })
+
+    // The app's answers to a "Tariff what-if" request: repriced first, then each tariff's planned figure (useTariffWhatIf)
+    signalR.on('tariff-whatif-result', (data) => {
+      tariffWhatIf.handleResult(data)
     })
   } catch (err) {
     console.error('Failed to connect to SignalR for battery updates:', err)
@@ -1120,6 +1147,7 @@ onUnmounted(async () => {
     signalR.off('battery-plan-changed')
     signalR.off('battery-pricing-changed')
     signalR.off('battery-scenario-result')
+    signalR.off('tariff-whatif-result')
     await signalR.disconnect()
   }
 })
@@ -1157,7 +1185,7 @@ if (signalR) {
 }
 
 // Zone rules
-const { rules, getResolvedZones, addRule, updateRule, deleteRule, getRuleById, hasOverlap, savingRuleIds, saveError } = useBatteryRules()
+const { rules, outsideZones, setOutsideZones, getResolvedZones, addRule, updateRule, deleteRule, getRuleById, hasOverlap, savingRuleIds, saveError } = useBatteryRules()
 
 const resolvedZones = getResolvedZones(pricingData)
 
@@ -1175,9 +1203,15 @@ function handleEditZoneFromList(ruleId) {
 // Setup modal state
 const showSetupModal = ref(false)
 const showCarModal = ref(false)
+// The battery boost modal (usage boosts and the action boosts, one list): opened by the bar's "Add boost…" with the add form, or from a banner with just the list
 const showBoostModal = ref(false)
-// Only Auto zones plan around a usage boost, so the editor says so when there are none
-const hasAutoZone = computed(() => (rules.value || []).some(rule => rule.action === 'auto'))
+const boostModalAdding = ref(false)
+const openBoostModal = (what) => {
+  boostModalAdding.value = what === 'add'
+  showBoostModal.value = true
+}
+// Only Auto plans around a usage boost (a drawn Auto zone, or the gaps being Auto), so the editor says so when there is none
+const hasAutoZone = computed(() => hasAutoAnywhere(rules.value, outsideZones.value))
 
 // Modal state
 const showModal = ref(false)
@@ -1425,6 +1459,13 @@ function handleDelete(ruleId) {
   padding: 0 1rem 0.25rem;
 }
 
+.plan-note {
+  margin: 0.5rem 0.75rem 0;
+  font-size: 0.8rem;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+
 .vpp-notice {
   display: inline-flex;
   align-items: center;
@@ -1451,21 +1492,6 @@ function handleDelete(ruleId) {
   color: var(--text-secondary);
 }
 
-.boost-notice {
-  background: none;
-  border: none;
-  padding: 0;
-  font-family: inherit;
-  cursor: pointer;
-}
-
-.boost-notice:hover {
-  text-decoration: underline;
-}
-
-.boost-notice-dot {
-  background: #e84393;
-}
 
 .vpp-notice-opted-out .vpp-notice-dot {
   opacity: 0.45;

@@ -4,8 +4,10 @@ import { getHouseId } from '../utils/cookies.js'
 import { getCache, setCache } from '../utils/apiCache.js'
 import { firstSaveMap } from '../utils/deviceRules.js'
 import { occupancyFirstSaveMap } from '../utils/zoneOccupancy.js'
+import { normaliseNotificationSettings } from '../utils/pushNotifications.js'
 import { carWindowsForSave, normaliseCarWindows } from '../utils/expectedCarCharging.js'
-import { normaliseUsageBoosts, usageBoostsForSave } from '../utils/usageBoosts.js'
+import { normaliseUsageBoosts } from '../utils/usageBoosts.js'
+import { boostsForSave, normaliseBoosts } from '../utils/batteryOverrides.js'
 
 // Who runs the boiler: by hand with the boiler thermostat, or the app through the boiler relay (which replaced the
 // fingerbot on 2026-10-31, keeping its value). Values match the BoilerControlPath enum in the API.
@@ -136,6 +138,31 @@ async function saveBoilerControlPath(path) {
   })
 }
 
+// House-wide notification settings the NetDaemon app reads: quiet hours and the high import cost threshold. Always
+// complete: anything not yet saved is the default, so an unsaved house reads the same as the app does.
+const notificationSettings = computed(() => normaliseNotificationSettings(settings.value?.notifications))
+
+// Saves some of the notification settings, keeping everything else in the device settings blob. Writes all four
+// values, so the app never depends on its own defaults for a house that has saved any.
+async function saveNotificationSettings(partial) {
+  await loadSettings()
+
+  requireServerSettings('notification settings')
+
+  const merged = normaliseNotificationSettings({
+    ...(settings.value.notifications || {}),
+    ...partial
+  })
+
+  await saveSettings({
+    ...settings.value,
+    notifications: {
+      ...(settings.value.notifications || {}),
+      ...merged
+    }
+  })
+}
+
 // The per-device heating rules blob: null until someone first saves, then entity ID -> rules.
 const deviceRules = computed(() => settings.value?.heating?.deviceRules ?? null)
 
@@ -224,26 +251,33 @@ async function saveExpectedCarCharging(windows) {
   })
 }
 
-// The owner's usage boosts (extra use at a known time, for the Auto plan and the prediction): a clean, start-ordered list
-// of { id, kwh, start: Date, end: Date } (utils/usageBoosts.js), empty when there are none. A boost that has ended is
-// still in it until the next save drops it, so filter with currentBoosts before showing or counting.
+// The owner's battery boosts: one list in the device settings (`battery.usageBoosts`) holding every kind (utils/batteryOverrides.js):
+// the usage boost (extra use at a known time, for the Auto plan and the prediction) and the action boosts (charge now, hold,
+// discharge, don't export, each for a while). `batteryBoosts` is all of them, start-ordered, as { id, kind, start: Date, end: Date,
+// kwh (usage), targetPercent, created }; `usageBoosts` and `batteryOverrides` are its two halves. One that has ended is still in
+// it until the next save drops it, so filter with currentBoosts / currentOverrides before showing or counting.
+const batteryBoosts = computed(() => normaliseBoosts(settings.value?.battery?.usageBoosts))
 const usageBoosts = computed(() => normaliseUsageBoosts(settings.value?.battery?.usageBoosts))
+const batteryOverrides = computed(() => batteryBoosts.value.filter(b => b.kind !== 'usage'))
 
-// Saves the whole list of boosts (the editor changes it as one), keeping everything else in the device settings blob,
-// and drops any that ended more than an hour ago. The NetDaemon app hears of it over the usual settings-changed event and
-// re-plans at once.
-async function saveUsageBoosts(boosts) {
-  await loadSettings()
+// Changes the boosts: fetches the settings afresh, hands the current list (every kind) to `change`, which returns { list, notes }
+// (see addOverride), saves what it returns as the one list, keeping everything else in the blob, and returns that result. Fetched
+// afresh, not from what this tab holds, because a boost cancelled on another device would otherwise come back when this one saves.
+// The NetDaemon app hears of it over the usual settings-changed event and re-plans at once.
+async function changeBoosts(change) {
+  await reloadSettings()
 
-  requireServerSettings('usage boosts')
+  requireServerSettings('battery boost')
 
+  const result = change(normaliseBoosts(settings.value?.battery?.usageBoosts))
   await saveSettings({
     ...settings.value,
     battery: {
       ...(settings.value.battery || {}),
-      usageBoosts: usageBoostsForSave(boosts)
+      usageBoosts: boostsForSave(result.list)
     }
   })
+  return result
 }
 
 // Whether the planner tunes its forecasts from how wrong they have been (device setting battery.forecastTuning, owner
@@ -309,6 +343,8 @@ export function useDeviceSettings() {
     isPowerMonitorConfigured,
     boilerControlPath,
     saveBoilerControlPath,
+    notificationSettings,
+    saveNotificationSettings,
     deviceRules,
     saveDeviceRules,
     zoneOccupancy,
@@ -318,11 +354,13 @@ export function useDeviceSettings() {
     expectedCarCharging,
     saveExpectedCarCharging,
     usageBoosts,
-    saveUsageBoosts,
     forecastTuningEnabled,
     saveForecastTuning,
     forecastTuningSolarEnabled,
     saveForecastTuningSolar,
+    batteryBoosts,
+    batteryOverrides,
+    changeBoosts,
     BOILER_CONTROL_PATHS
   }
 }

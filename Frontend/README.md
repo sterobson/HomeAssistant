@@ -39,6 +39,7 @@ Tests are Vitest files next to the pure helpers in `src/utils/` (`energyDistribu
 | `/heating` | `HeatingView.vue` | **The** heating UI — room cards, schedules, boost |
 | `/battery` | `BatteryView.vue` | Battery zones, pricing, energy charts and tables |
 | `/3d` | `House3DView.vue` | **3D house** (since 2026-10-22, the landing page's "3D" card): every Home Assistant device in its room, see below |
+| `/status` | `StatusView.vue` | **Status** (since 2026-12-02; the landing page's "Status" card and the first item in the settings menu): one row per thing worth checking, green, amber, red or grey (not reported), with a sentence and a link to where it is fixed. See "Status page" below |
 | `/manual-import` | `ManualImportView.vue` | Hidden recovery page, not linked from anywhere. Restores missing daily energy data by distributing a total across hours using another day's shape. |
 | `/r/:token` | `GuestRoomView.vue` | **Guest page** opened from a zone's or group's QR code (since 2026-10-19): the zone's temperatures (a group lists each zone) and an override form (16–24 °C, up to 6 h) that stays available while one runs, so it can be changed, plus cancel. `App.vue` renders it bare — no header, menus or house-ID prompt — and it never reads or writes the house-ID cookie; it talks only to the `guest/*` endpoints with the token (`services/guestApi.js`) and refreshes every 30 s. A revoked or unknown token shows "This link is no longer valid". |
 
@@ -162,7 +163,7 @@ reactive state. They persist themselves: cookies for small settings, `localStora
 structured JSON such as battery zone rules.
 
 `useApiErrors`, `useAppUpdate`, `useBatteryRules`, `useDeviceSettings`, `useFormatting`,
-`useSettings`, `useSignalR`, `useTheme`, `useToday`. (`useHeatingConfig` went with the Heating 2 page,
+`usePushNotifications`, `useSettings`, `useSignalR`, `useTheme`, `useToday`. (`useHeatingConfig` went with the Heating 2 page,
 removed 2026-10-22.)
 
 `reportApiError` (`useApiErrors`) feeds the red error bar under the header, and **shows only one error at a time**
@@ -186,12 +187,13 @@ environments, `X-Localhost-Key` when the URL is localhost. Every call is scoped 
 `houseId` read from a cookie — if it is unset the service throws, and `HouseIdModal.vue`
 prompts for it.
 
-`appReleaseApi`, `axleApi`, `batteryApi`, `batteryPlanApi`, `deviceSettingsApi`, `heatingApi`, `houseDevicesApi`.
+`appReleaseApi`, `axleApi`, `batteryApi`, `batteryPlanApi`, `deviceSettingsApi`, `heatingApi`, `houseDevicesApi`, `pushApi`.
 
 `batteryPlanApi` (since 2026-12-01) has `getDecisions(from, to)` (`GET battery-decisions`, ISO 8601 UTC, at most 40
 days: `{ decisions: [{ at, state, cause, reason, zoneRuleId, vppEventStart, batteryPercent }] }`, oldest first, the
 first possibly from before `from`) and `getPlan()` (`GET battery-plan`: `{ generatedAt, event, points: [{ at,
-reservePercent, holdPercent }] }`, or `null` on 204). A 404 from either reads as nothing, without a toast.
+reservePercent, holdPercent, reserveCapped }], eventExceedsBattery }`, or `null` on 204; `points` is empty when the event
+is in an Auto zone). A 404 from either reads as nothing, without a toast.
 
 `batteryApi.getVppEvents(from, to)` (since 2026-12-01) reads the Axle VPP grid events (`GET vpp-events`, optional
 ISO 8601 UTC `from`/`to`; the API defaults to 31 days ago → 2 days ahead). A 404 reads as no events, so a frontend
@@ -212,6 +214,111 @@ the token set from the website, and the app falls back to its config file's). Th
 modal re-reads the status just before encrypting (the key may have changed), and refetches on
 `axle-status-changed` and 5 s after a save. It only adds and removes its own SignalR handler: the connection is the
 battery page's.
+
+## Status page
+
+"Is everything OK?" (2026-12-02, after a day when the inverter locked and ignored commands all night, the house app ran
+old code after a deploy, prices went stale and an update left the app stopped). **Not yet deployed; seen only against a
+stub API in the browser.**
+
+- **The rules are one pure file, [utils/health.js](src/utils/health.js)**: `evaluateHealth(snapshot, now)` returns the
+  rows (`{ id, group, title, level, text, detail, link }`), `summariseHealth(rows)` the headline and `needsAttention`
+  (any red). Every threshold is in `HEALTH_THRESHOLDS`, with where each cadence comes from in its comment, and every
+  sentence is in that file. Tests: `health.test.js`. **The push notifications branch is C#**, so it cannot import this;
+  what is shared is the numbers (`HEALTH_THRESHOLDS`, with the C# constant's name beside each that has one, e.g.
+  `AppOfflineDecider.HeartbeatTimeout` = 30 minutes = `batteryHistory.bad`). Change one, change both. Anything on the
+  site that wants a health verdict should call `evaluateHealth`, not copy a number.
+- **Levels:** `ok` (green), `warn` (amber), `bad` (red), `unknown` (grey, "not reported"). **Grey is never red**: a
+  field an older app does not send, a 204/404, or a request that failed all read as grey. A plan with no `inverter`
+  key at all (older app) is grey; `inverter: null` (the app looked and found nothing) is green.
+- **Rows:** the house app (version, last report, matches the latest release, watchdog), the Functions app, data freshness
+  (battery history, energy history, room states, battery plan), inverter, prices (today and tomorrow, import and
+  export, missing / null / NaN / all-zero), Axle (token, last poll, next event), and for heating: silent thermometers,
+  valve faults, the boiler relay, rooms held off by rules, and low device batteries.
+- **Which cadences are real:** battery history is the app's 10-minute heartbeat, so it is the row that goes red when the
+  app dies. The app's own version report is only every 6 hours (an app with no `watchdog` field is from before that and is
+  never judged on report age). **Room states upload only when something changes**, so they can only ever be amber (a
+  quiet house can go hours). Energy history is judged by the newest `hour` against the clock (points have no timestamp),
+  falling back to yesterday's last hour early in the day. Tomorrow's prices are not expected before 17:00 house time.
+- **Data layer:** [services/healthApi.js](src/services/healthApi.js) fetches 12 endpoints in parallel and returns each as
+  `{ state: 'ok' | 'absent' | 'failed', data }`; it **never shows an error toast** (a house with no Axle would
+  otherwise complain on every refresh). [composables/useHealth.js](src/composables/useHealth.js) is a singleton that
+  holds the snapshot and re-judges it every 30 s against the clock (a dead app sends no events, so nothing else would
+  turn "4 min ago" into red), and refetches every 5 minutes. `App.vue` starts it on every page except the guest page.
+- **The menu's red dot** (on the hamburger, and beside "Status" in the menu) shows when anything is red; it wins over
+  the amber "update available" dot. The landing page's Status card shows the headline and the same red dot.
+- **Refreshing:** `StatusView` refetches on `room-states-changed`, `battery-plan-changed`, `battery-pricing-changed`,
+  `battery-state-changed`, `energy-history-changed`, `axle-status-changed`, `vpp-events-changed` and
+  `device-settings-changed`, on the tab becoming visible again (reconnecting SignalR first), and when the settings menu's
+  `version-report` handler updates the shared update state. It does **not** register `version-report` itself: the handler
+  map in `useSignalR` is keyed by event name app-wide, so a second registration would replace the menu's, and removing
+  it on leaving the page would silence the menu.
+- **"Open system settings"** links dispatch a `open-settings-menu` window event, which `SettingsMenu` answers by opening
+  at that section.
+
+## Push notifications
+
+Web Push to this device (since 2026-12-02; plan and the full list: [docs/NOTIFICATIONS-PLAN.md](../docs/NOTIFICATIONS-PLAN.md)).
+The Functions app stores each device's subscription and sends; the NetDaemon app decides when. The site holds **no send
+key and no VAPID private key**, and the VAPID **public** key is never in the bundle or an env var: it is read at run
+time from `GET push-config`.
+
+- **The service worker, [public/sw.js](public/sw.js), does push and nothing else, and caches nothing.** It handles
+  `install` and `activate` (`skipWaiting`, `clients.claim`), `push` and `notificationclick`. It has **no `fetch`
+  handler, never touches `caches` and precaches nothing**, so it is never asked about a request and can never serve an
+  old build or a stale API answer; the page loads exactly as it did before there was a worker. Do not add caching or
+  offline here without a plan of its own (the plan lists what that needs: cache keyed to the build, a reload prompt, a
+  kill switch). A push **always** shows a notification, even for a missing or non-JSON payload (title "Home Assistant",
+  body "Something changed"), because iOS revokes a subscription that receives silent pushes. Payload: JSON
+  `{ title, body, tag, url, type }`; `tag` replaces an earlier notification with the same tag; the icon is
+  `icons/home-180.png`. A tap focuses an open window and moves it to `url`, or opens one; only a path on this site
+  (`/battery`) is accepted, anything else opens the scope root. [public/staticwebapp.config.json](public/staticwebapp.config.json)
+  serves `/sw.js` with `Cache-Control: no-cache` so a changed worker is picked up; the `navigationFallback` is unchanged.
+  To remove it, ship an `sw.js` that unregisters itself. Pinned by [src/utils/serviceWorker.test.js](src/utils/serviceWorker.test.js),
+  which runs the file against a fake worker scope.
+- **Registration happens only from the Notifications section's `init()`** (`usePushNotifications`), at
+  `${BASE_URL}sw.js`: never from `main.js`, never on a guest `/r/<token>` page, never without a house ID, and only on a
+  device where push is `ready` (not blocked, not unsupported, not an iPhone tab). A person who never opens the section
+  never gets a worker.
+- **iPhone and iPad** only allow web push for the app **installed to the Home Screen**, on iOS or iPadOS 16.4 or later;
+  in a Safari tab `getPushSupport` says `needs-install`, the section shows that prominently and Enable stays off
+  (`detectEnvironment` also treats an iPad that reports itself as a Mac with a touch screen as iOS). **The permission
+  prompt must come from a tap**: `enable()` calls `Notification.requestPermission()` before anything is awaited, because
+  iOS refuses a prompt that is not directly from the tap and cannot be asked again until the app is reinstalled.
+  Blocked in the device's settings: the page cannot undo that, and says where to turn it back on.
+- **Where things are kept.** `push-device-id` (localStorage): a GUID made once with `crypto.randomUUID()` (or from
+  `crypto.getRandomValues` on an http:// address, where `randomUUID` does not exist); the server insists on a GUID.
+  `push-preferences` (localStorage): this device's switches, kept even while notifications are off and sent when they are
+  turned on. While subscribed a switch is also saved with `POST push-preferences` (one request, also for a whole group),
+  and put back if that fails. The subscription itself (endpoint and keys) lives in the browser's push manager and, for
+  sending, on the server; the page never reads it back.
+- **Settings → Notifications** ([NotificationSettings.vue](src/components/NotificationSettings.vue); an accordion in
+  `SettingsMenu.vue`, so on every page but the guest one): the status, why Enable is off if it is, **Enable on this
+  device** / **Disable** / **Send test notification** (404, 410, 429 with `retryAfterSeconds`, 502 and 503 each have their
+  own friendly text in `testResultMessage`), the switches by group (a switch per group, "mixed" while only some of its
+  types are on, a `role="checkbox"`), and the house-wide settings. A server without push (`GET push-config` 404, or
+  `configured: false`) shows "Server not set up yet", not an error.
+- **House-wide settings** are the `notifications` key of the **device-settings** blob, saved by
+  `useDeviceSettings().saveNotificationSettings` with the same load-then-guard merge as the boiler path:
+  `{ quietHoursEnabled, quietHoursStart, quietHoursEnd, importCostThresholdPence }` (defaults `true`, `"23:00"`,
+  `"07:00"`, `200`; `normaliseNotificationSettings`). Quiet hours and the threshold are for the whole house, because the
+  NetDaemon app reads them. The threshold is typed in pounds and saved on blur or Enter, not per keystroke, and is greyed
+  (still editable) while "High import cost tonight" is off for this device. **Deploy the Functions app first**: a
+  `DeviceSettingsDto` without `notifications` drops it on the next save.
+- **The fourteen types** (`NOTIFICATION_GROUPS` / `NOTIFICATION_TYPES` in
+  [utils/pushNotifications.js](src/utils/pushNotifications.js); the ids are the server's, in
+  `Backend/App/Shared/Notifications/PushNotificationDtos.cs`, and must stay in step). A type with no stored choice takes
+  its own default, so a type added later never switches itself on for a device that did not ask:
+  Energy: `vppAnnounced`, `vppCancelled`, `vppStartingSoon`, `vppResult`; Battery: `inverterIgnoringCommands`,
+  `batteryFloorBeforeCheap`, `importCostHigh` (**off**), `solarWasted` (**off**); System: `appOffline`; Heating:
+  `thermometerSilent`, `valveFault`, `boilerRelayUnavailable`; Devices: `deviceBatteryLow`. Every other type defaults
+  on. The pure logic (types, defaults, group state, support detection, subscription payload, message text) is in that
+  file with tests; the reactive part is `usePushNotifications`, the API calls `services/pushApi.js`
+  (`push-config`, `push-subscription` GET/POST/DELETE, `push-preferences`, `push-test`, all under the house ID).
+- **Checking it without a phone**: Chrome and Edge allow service workers and push on `localhost` (not tried here); the Claude desktop app's built-in
+  browser pane cannot register a service worker at all, so there the section can only be checked with the browser's
+  `navigator.serviceWorker` replaced by a fake (as the screenshots for this feature were). A real iPhone, with the app on
+  the Home Screen and the test button, is the only proof the whole chain works.
 
 ## Real-time updates
 
@@ -326,10 +433,33 @@ draws ([utils/batteryDecisionsCanvas.js](src/utils/batteryDecisionsCanvas.js), s
 **just below** the Battery % plot, in room the x axis leaves by pushing its labels down (tick marks off): charging in
 `--color-danger`, discharging in `--color-success` (the zones' red and green), holding (battery stopped) in
 `--text-secondary`, self-use a faint wash, and a decision made for the VPP hatched in `--color-warning` with "VPP" on it
-when wide enough. Hovering (or tapping) it shows an HTML tooltip (state, times, the controller's reason, "For the VPP
-event at 17:00") and clears Chart.js's own. Being outside the plot area, the zone drag and click never see it. The
-plan is drawn as a dashed "VPP reserve" and a dotted "Holds at" line in `--color-warning`, named in the legend by
+when wide enough. Hovering (or tapping) it shows the shared tooltip (state, times, the controller's reason, "For the VPP
+event at 17:00"; see **Tooltips**) and clears Chart.js's own. Being outside the plot area, the zone drag and click never see it. The
+plan is drawn as a dashed "Kept for the VPP event" (the reserve: export zones may not export below it) and a dotted
+"Event needs" line (the event's own energy: below it the battery is stopped) in `--color-warning`, named in the legend by
 point-less datasets whose point style is a small canvas of the dash. Not yet seen rendered against real data.
+
+**The reserve lines are honest about when they apply** (2026-12-02, built, not deployed; `utils/vppReserve.js`, pure,
+with tests). They were first named "VPP reserve" and "Holds at", and a house with a 15 kWh battery in an Auto zone saw the
+reserve flat at 100% all day and read it as the planner's aim. It was only the house's draw until the event (1 kW, fixed)
+added to the event's energy and cut to a full battery; Auto was not following it at all. So:
+- **No lines inside an Auto zone.** The app sends no points when the event starts in an Auto zone, and leaves out the
+  stretches before it that fall in one (`BatteryPlanDto.Points`). The page applies the same rule itself (`planForZones`,
+  by `zoneAtMinute`: a manual zone that overlaps an Auto one wins) as a guard against an older app, or rules edited since
+  the plan was made. `normaliseBatteryPlan` therefore keeps a plan with an event and no points (it was null before), and
+  `planLinesForDay` breaks the line wherever the points are more than 20 minutes apart (`gapBefore`) rather than joining
+  across a stretch the app left out, and never interpolates across one at midnight.
+- **What Auto plans is marked instead** (`autoEventMarker`, `plannedPercentAt`): a ring on the predicted line at the event's
+  start with "Planned for the event: 62%" (`drawEventMarker`, in `batteryDecisionsPlugin`, prop `eventMarker`). The charge
+  is read from the **half-hour `slots`** (the end of the slot that ends at the start, so a 19:30 start is exact), never from
+  the hourly projection, which would read it between 19:00 and 20:00. The marker's point is put into the predicted line
+  (`withMarkerOnLine`) so it sits on it. Only for an upcoming, export, not opted-out event that starts in an Auto zone, on
+  the day shown.
+- **A reserve cut to a full battery says so.** Each point carries `reserveCapped` (the backward walk wanted more than a
+  full battery) and the plan `eventExceedsBattery` (the event alone is more than the battery holds above its floor). A
+  capped stretch is drawn faint (`PLAN_CAPPED_ALPHA`), the legend entry becomes "Kept for the VPP event (cut to full)", and a
+  note under the chart explains it (`planLegendLabels`, `planNote`). Both fields are absent from an older app's plan, which
+  reads as not capped.
 
 **Auto zones and the Auto plan** (built 2026-12-01, backend not yet live). A battery rule's `action` is `import`,
 `export` or **`auto`**: inside an Auto zone the NetDaemon app plans the battery itself, and `targetPercent` is the
@@ -354,6 +484,24 @@ and house use per hour as faint outlined "Forecast solar" and "Forecast use" bar
 with no real data yet (the current hour shows the forecast for the rest of it). A future day loads prices, zones,
 VPP events and the prediction, never battery or energy history, and never asks the app to backfill. Only the zone
 editor has been seen rendered; the Auto zone on the chart has not yet been drawn against real data.
+
+**Outside zones** (owner, 2026-12-02; built, not deployed; seen rendered at 375×812 and desktop size against a stub
+API, never against a real house). What the battery does at times no zone covers: **Self-use** (the inverter's own, as
+before) or **Auto, keep at least N%** (the app's planner, default 20%). **Auto is the default**: a house whose rules
+blob has no `defaultBehaviour` reads as Auto at 20%, in the page and in the NetDaemon app alike (`outsideZonesFromApi`).
+The setting lives in the zones list (`ZonesListModal`, "Outside zones", two radio rows; the number commits on change
+or Enter and snaps into 0–100) and is saved in the same blob as the rules: `useBatteryRules` holds
+`outsideZones: { behaviour: 'auto' | 'selfUse', autoMinPercent }`, caches it beside the rules, posts it as
+`{ rules, defaultBehaviour, defaultAutoMinPercent }` on **every** save (the blob is replaced whole, so leaving it out
+would reset a saved self-use), except until they have come from the API, the cache or the owner (a failed load then
+leaves them out, and the Functions app keeps what is stored), and reverts it with the rules when a save fails. On the Battery % chart the gaps are drawn
+as Auto zones marked "Auto (default), keeps at least N%" (falling back to "Auto (default) ≥ N%" and then "Auto ≥ N%"
+as the stretch narrows): `uncoveredZones` in [utils/batteryZones.js](src/utils/batteryZones.js) (tested) is the
+complement of every zone, a drawn Auto zone included (it keeps its own minimum), as stand-in zones with `isDefault`.
+They are **drawn only**: the chart's click, hover, drag and smart-selection still read `props.zones`, so clicking a gap
+still starts a new zone, and the stand-ins carry no edge icons. Self-use draws nothing, as before. The usage boost
+modal's "Auto zones plan around boosts" note counts the default (`hasAutoAnywhere`). Back-end: see "Outside zones" in
+the root `CLAUDE.md`.
 
 **The inverter warning** (2026-12-02). `GET battery-plan` carries `inverter` while the inverter is locked or ignoring the
 battery's commands (HOME-ASSISTANT.md gotcha 40); [utils/inverterStatus.js](src/utils/inverterStatus.js) (`inverterWarning`, tested) turns the
@@ -395,14 +543,43 @@ day** (`canGoToNextDay`); on a future day the Energy view shows the forecast sol
 as the history's is) in hours with no real figure. Prices past the day Octopus has published are empty on the Battery
 chart, though the projection assumed the last known day's pattern. `GET vpp-events` is now always asked for 31 days back
 to 9 ahead (`vppEventsPageRange`; the API's default stops 2 days ahead), so a future day's bands show.
+**Battery boosts: one control for every kind** (owner, 2026-12-02: "these should be merged with the boosts"; the action kinds are built, not yet deployed or tried on a
+real inverter, checked in the browser against a stub API at 375x812 and desktop size). The usage boost described below and four **action boosts**, *charge now*
+(optionally to a %), *hold*, *discharge now* (optionally to a %) and *don't export*, are one list in the device settings, `battery.usageBoosts`, each entry with an
+optional `kind` (missing means usage, so saved boosts keep working). The app follows an action boost over the zones, Auto and VPP events, records it as cause `boost`,
+and re-plans at once (CLAUDE.md → "Battery boosts"). Usage boosts may overlap anything; action boosts replace each other, the newest winning, and the page says which.
+The page calls them "battery boosts" where they could be confused with the heating page's boosts.
+- **[BatteryBoostBar.vue](src/components/BatteryBoostBar.vue)** sits above the chart (not on the yearly or monthly views): **one banner** for each boost in force, of any kind
+  ("Charging now: your battery boost until 13:45", "Usage boost: 4 kWh until 18:00", each with **Cancel**; the text opens the list) and a dashed one for each still to come;
+  then the quick actions *Charge for 1 hour*, *Hold until…* (a time picker that opens in the same row, starting at the next whole hour, tomorrow if the time has passed),
+  *No export today* (to midnight) and *Add boost…* (the modal with the add form). One tap saves, except where it would replace an Axle export event: then it asks first
+  ("This replaces the VPP export event at 16:00–17:00, which would earn nothing while it lasts." **Go ahead** / **Keep the event**) and the banner repeats the warning.
+  A line under the actions says what was set and which boost it replaced, trimmed or split ("Hold until 16:00 pauses for this, then carries on").
+- **[BatteryBoostModal.vue](src/components/BatteryBoostModal.vue)** (`zIndex` prop, base 1000; replaces `UsageBoostModal` and the "Add usage boost" button): **one list** of every kind
+  (**Edit**, **Cancel boost**; a usage boost also says how much it has left) and one form where you choose the **kind**: usage (energy in kWh, and the Auto-zone note), charge
+  and discharge (a level, blank = 100% / the inverter's minimum), hold, don't export. *Starts* now or at a set time, *Ends* after hours and minutes or at a set time (a new
+  usage boost defaults to the next whole hour, an action boost to now; changing the kind of a new boost moves the start), with a preview, the conflict and VPP notes before
+  saving, and validation in sentence case. Same rules for every kind: cancel any time, finished ones are never listed or saved, today to today + 7.
+- **On the chart** ([BatteryChart.vue](src/components/BatteryChart.vue)): usage boosts keep their pink dotted band and kWh pill (`boostBands`); action boosts get a teal band with solid edges
+  and a pill naming them ("Hold", "Charge to 80%", "Don't export") (`overrideBands`, `batteryOverrides` plugin; draw-only, on the Battery %, Energy and hourly Cost charts). **On the
+  decision strip** ([utils/batteryDecisionsCanvas.js](src/utils/batteryDecisionsCanvas.js)): a decision with `cause: 'boost'` is outlined in teal with a heavy top edge and "Boost" on it
+  when there is room, even when the battery did nothing different; its tooltip adds "(your battery boost)" and the app's reason. (An outlined block on the one strip, not a second row.)
+- **Rules** are in [utils/batteryOverrides.js](src/utils/batteryOverrides.js) (tested; it holds the action kinds, and `normaliseBoosts` / `boostsForSave` for the whole list, building on
+  `usageBoosts.js`): reading, `effectAt` (the same rule as the app's `BatteryOverrides.At`), `addOverride` (newest wins, with the wording, usage never conflicting), `validateOverride`
+  (a usage boost is checked by `validateBoost`), the quick-action builders, form conversions on the house's clock, the words, `vppEventsInTheWay` (any action kind but discharge, export
+  events that earn) and `overrideBandsForDay`. `normaliseUsageBoosts` skips an entry with any other kind, so the outlook, bands and projection still see only usage boosts.
+- **Saving** is `changeBoosts(change)` in `useDeviceSettings` (it replaced `saveUsageBoosts`): it **fetches the settings afresh first** (`reloadSettings`), hands the current list (every
+  kind) to `change`, and saves the result merged into the blob, so a boost cancelled on another device is not brought back by a stale tab. The page also listens for
+  `device-settings-changed` and reloads the settings, so a change made elsewhere shows at once.
+
 **Usage boosts** (owner, 2026-12-02; built, not yet deployed or tried on a real house, checked in the browser against a stub API
 at 375x812 and desktop size): a one-off amount of extra use ("4 kWh between 16:00 and 18:00 today") that the planner and the
-prediction take into account. The **Add usage boost** button in the row under the chart opens
-[UsageBoostModal.vue](src/components/UsageBoostModal.vue): the boosts not yet over (each with its energy, when, whether it is under
+prediction take into account. Since the merge with the action boosts (above) it is added and edited in the one
+[BatteryBoostModal.vue](src/components/BatteryBoostModal.vue) (**Add boost…**), which used to be its own `UsageBoostModal`: the boosts not yet over (each with its energy, when, whether it is under
 way and how much is left, **Edit** and **Cancel boost**), and a form for the energy in kWh and a start and end date and time,
 defaulting to today and the next whole hour, for an hour, and allowing today to the last day the prediction covers. Moving the
 start moves the end with it. Unlike the car's list, each add, edit or cancel is **saved at once** to `battery.usageBoosts` in the
-device settings (`saveUsageBoosts` in `useDeviceSettings`, which merges into the loaded blob), because the app re-plans at
+device settings (`changeBoosts` in `useDeviceSettings`, which merges into the freshly loaded blob), because the app re-plans at
 that moment. **Cancel boost** works before a boost starts and while it runs (its remaining energy leaves the plan at once, `withoutBoost`). Many can be planned and they may overlap (their energy adds up in the shared slots, in the app). A boost that has ended disappears by itself: it is not listed, not marked and not saved (`usageBoostsForSave` leaves it out; the Functions app drops it from storage too). The date pickers offer today to today + 7 (`boostDateRange`); a boost may run past the end of that last day, and what is beyond the prediction is stored and counts once the prediction reaches it. The modal says whether an Auto zone exists: "Auto zones
 plan around boosts: the battery keeps or buys charge for them." or, with none, "Only Auto zones plan around boosts; the
 prediction still includes it." (`hasAutoZone` from the page's rules). All the rules are in
@@ -484,11 +661,28 @@ the reconnect (found while adding this; it affected the battery page's other eve
 **Testing it locally:** the browser's cookie jar is shared across `localhost` ports, so another page's house ID can
 replace yours; use a host like `scenario.localhost:3000` and `VITE_API_URL` in a git-ignored `.env.local`.
 
+**"Tariff what-if"** (owner, 2026-12-02; seen against the local Functions app and SignalR emulator with a stand-in house app that replays messages recorded from the real
+service, at 375x812 and desktop width; not against the NetDaemon app itself). A **Tariff what-if** button in the same row opens
+[TariffWhatIf.vue](src/components/TariffWhatIf.vue), an inline panel (a table needs the width, so it is not a sheet): choose a month (the last twelve that are over),
+what export is paid at (Outgoing Octopus or Outgoing Fixed) and the region (default: read from the house's tariff), then "Work it out". The table has
+what was paid, then a row per tariff with the repriced and planned cost and the saving against the house's own tariff in the same column; tap a row for the rates,
+the figures behind the total, the car's cost, a daily chart (Chart.js `Line`; a day with no data is a gap, never a zero) and the rules that are listed, not
+modelled. It says how many hours were missing (and which days), has "How these figures are made" for the caveats, and shows how close repricing comes to the bill
+on the house's own tariff, saying that this is close by construction for that row (not a measured error), with the independent export figures beside it. A tariff that cannot be priced says why and has no figures. On a phone each row becomes a card with its figures
+under their own labels.
+State is in memory only (`useTariffWhatIf`, one per page). The pricing is C# in the app, so the page only asks: `tariffWhatIfApi.request` POSTs `tariff-whatif`
+(404 reads as "The server does not have the tariff what-if yet") and the answers arrive over SignalR as **several** `tariff-whatif-result` messages with the same
+`requestId`: the first has the repriced figures, then one per tariff as its planned figure is worked out, the last with `final: true`; each replaces the last.
+The pure part, with tests, is [utils/tariffWhatIf.js](src/utils/tariffWhatIf.js): `monthOptions`, `normaliseResult` (a missing figure stays `null` and shows as "-"),
+`tariffTable` (savings against the own-tariff row, or against what was paid when it has none), `repricingCheck`, `dailyChartData`, and `createTariffRunner`: one request at a
+time, an answer that beats the POST's reply kept until the id is known, a busy app asked again 3 times 6 s apart, 90 s to the first message and 60 s between the rest
+before "The house app did not answer". Back-end: see "Tariff what-if" in the root `CLAUDE.md`. The page's SignalR handler is the one extra `signalR.on` in `BatteryView.vue`.
+
 **"Why?", tap-to-select and "This week"** (owner, 2026-12-02). *Why:* the tooltip on the dashed predicted battery % line
 (tap on a phone) says what the battery does there, the planner's reason (a plain sentence for the action when it gave
 none), the price context (buying vs the peak later, the export rate, or what importing would cost) and that hour's solar
-and house use (`predictionWhyLines`, `priceAtMinute`, `wrapLines` in `utils/autoPlan.js`; a tooltip does not wrap, so the
-reason is wrapped to 34 characters). A tap on the line no longer opens the zone editor under it (the click handler in
+and house use (`predictionWhyLines`, `priceAtMinute` in `utils/autoPlan.js`; the reason is one line, which the shared tooltip wraps
+to its own width: it used to be wrapped to 34 characters by hand, see **Tooltips**). A tap on the line no longer opens the zone editor under it (the click handler in
 `BatteryChart`'s interaction plugin skips a hit on the predicted line; the dataset has a 14 px `pointHitRadius`). *Tap a
 day:* tapping the "Next 7 days" overview (line or bars) emits `select-day` and `BatteryView.showDay` shows that day above
 and scrolls back up to it. *This week:* [WeekStrip.vue](src/components/WeekStrip.vue) on the landing page is one cell per
@@ -533,6 +727,27 @@ usage boosts; the app re-plans at once), and a "How wrong the forecast has been"
 forecast, daily error, and how often the plan came out at or above what happened; about 50% is balanced), where the factors are
 heading, and the latest changes with their reasons. Nothing shows from an older app (no `tuning`). The recap's caveat about
 the use margin no longer names a number (it was "110%"), because the factor now moves. Back-end: "Self-tuning forecasts" in the root `CLAUDE.md`.
+**Battery health** (owner request, 2026-12-02; backend not yet live, rendered only against a made-up mock API at 375×812 and
+desktop size). A **Battery health** button in the row under the chart (with "Show next 7 days") opens the
+[BatteryHealth](src/components/BatteryHealth.vue) section (remembered in `localStorage` `battery-show-health`; hidden in the
+yearly and monthly views). It loads `GET battery-health` once when it opens ([batteryHealthApi](src/services/batteryHealthApi.js);
+404 = "no figures yet", no toast) and **does none of the sums**: the Functions app works the summary out
+(`BatteryHealthSummarizer`), and [utils/batteryHealth.js](src/utils/batteryHealth.js) words and lays it out (tested: the
+sentence, the warranty bar, the chart model, months and ticks). Contents: one plain sentence ("About 98% of the usable
+capacity you entered (19.7 kWh), from 579 large charge swings; no clear change since March", or "too early to see a trend",
+or that there are too few swings, never a number it cannot back); **cycles to date**; **round-trip efficiency** for the last
+30 days and all time, saying how many of those days come from hourly history (which reads low); **throughput against the
+warranty** as a bar, which only appears once the house has set the limit (battery setup → Warranty throughput limit; until
+then it says how) and says whether the figure is the inverter's lifetime counter or a sum of stored days (a floor); and the
+**capacity estimate by month**: an SVG (not Chart.js, so the error bars are plain lines) of the stored-energy estimate with
+its middle-half range, and the charging and discharging medians behind it as thin lines, plus the usable capacity as a dashed
+reference line. Charging and discharging are shown as two series and never pooled: see CLAUDE.md → Battery health for why
+(on the owner's battery they read 20.9 and 17.7 kWh per 100%). The SVG is drawn at the width of its box (a `ResizeObserver`),
+not scaled from a fixed viewBox, because scaling made its text 6px on a phone. Months at either end with too few swings
+are left off; one in the middle is a gap. The year is on the first month only when the chart crosses a year. The battery
+setup modal's Battery tab gained **Usable capacity**, **Warranty throughput limit** and a collapsed "Battery health
+sensors" group (optional entity IDs; typed, not picked, because Home Assistant disables the entities and so they are not
+in the pushed entity list). The modal keeps every other field of the battery settings on save, as before.
 
 **VPP earnings in costs.** Energy history points (hours, and the days from `energy-history-range`) carry
 `vppExportKwh` (net export during VPP export events) and `vppEarningsPence` (an estimate: Axle pays on smart meter
@@ -540,6 +755,72 @@ readings). `loadDailyEnergy` and `loadMonthlyEnergy` in `BatteryView.vue` carry 
 (`EnergyTable.vue`, cost variant) has a **VPP** column after Export with Net = import − export − VPP, and the cost
 charts, which draw one net bar per period, take VPP off the net and say how much of it was VPP in the tooltip, marked
 estimated.
+
+## Tooltips
+
+There is **one tooltip in the whole app** (2026-12-02, after the owner found them hard to use on a phone: Chart.js's canvas
+tooltip sat on top of the decision strip's, neither had a close button, and a touch tooltip vanished as the finger lifted).
+`TooltipHost.vue` is mounted once in `App.vue` and draws it as HTML, teleported to `body`; everything that wants to show one
+goes through the singleton controller in `composables/useTooltip.js` (`tooltips.show({ owner, content, anchor, ... })`), so
+opening one replaces whatever was showing, wherever it came from. Behaviour:
+
+| | Mouse | Finger |
+|---|---|---|
+| Show | hover (no close button, never takes the pointer) | a **tap** (not the touch-down, which may be a scroll) |
+| Pin | a click: stays, with a **×** (32 × 32 px) | every tap pins |
+| Move | click another point (hovering does not move a pinned one) | tap another point |
+| Close | ×, Escape, a tap outside it, the window resizing, its point scrolling out of view, a modal opening over it | the same |
+
+A scroll (of the page or of anything the chart sits in) does not close it: it follows the chart that owns it, by that
+element's movement, and goes once its point is off screen. (A tap on the "Next 7 days" overview also scrolls the page
+back up to the chart above, so its tooltip follows the overview off the top of the screen: that tap is for picking the day.)
+
+Escape is handled in the capture phase and stops there, so it closes the tooltip and not a modal under it. Pinned, it is
+`role="dialog"` and takes focus; hovering, `role="tooltip"`. Text wraps to the tooltip's width (max 20 rem): never wrap
+lines by hand.
+
+- **Placement** is pure, in `utils/tooltipPlacement.js` (`placeTooltip`, tested): above the point, else below, else
+  beside it, never covering it when any side has room; inside the viewport less the `--safe-*` insets (read off a hidden
+  probe, because those custom properties hold `env()`, which only resolves where it is used) and inside the chart's box
+  on each axis where it fits there.
+- **z-index** follows the opener: 900 normally (over the page, under every modal) and, inside a modal, 50 over that
+  modal's own z-index (so under its child modal, which is 100 over). It is read from the anchor's ancestors; nothing is
+  passed in.
+- **One at a time and pinning** live in `utils/tooltipController.js` (tested). Every opener has an `owner` id and only the
+  owner can hide what it showed, so one chart's "the pointer left" cannot close the tooltip another just opened.
+
+**Adding a tooltip to a chart.** Put `...sharedTooltip` (from `utils/chartTooltip.js`) in the chart's `plugins.tooltip`
+options, call `registerChartTooltip()` next to the other `ChartJS.register`, and keep the `callbacks` you already have:
+the title and lines they return are what the HTML tooltip shows (`displayColors` still decides whether the first line of
+each dataset has a colour swatch). `sharedTooltip` turns Chart.js's own canvas tooltip off and hands it to `external`.
+The click and tap behaviour comes from a plugin registered once for every chart. A chart that draws a tooltip of its own,
+as `BatteryChart` does for the decision strip, keeps its own state and passes it to `bridgeStripTooltip(chart, state)`
+from a **synchronous** `watch`, so it takes part in one-at-a-time too.
+
+**Replacing a `title` attribute.** A `title` shows only on a mouse hover, so use `v-tip` (`directives/tip.js`, registered
+in `main.js`) wherever it carries information: `<span v-tip="text">`, one line per array entry, `v-tip.stop` to keep the
+tap from reaching a clickable parent. It shows on hover after 300 ms, pins on a tap, click or Enter/Space, removes the
+`title` (or the browser would show two) and makes a plain element focusable. **Do not put it on something that already
+does something when tapped** (an action button, a sortable header, a row that opens an editor): a tap cannot do both.
+Those keep their `title` as a desktop hint, or get a separate ⓘ as the energy table's columns have. For a button that is
+`disabled` because of something worth explaining (a group boost locking a zone's boost button, the 3D view's Signal
+button without a Zigbee mesh), do not use `disabled` — a disabled button gets no taps — use `aria-disabled`, a class that
+styles it the same, a guard in the handler, and `v-tip` with the reason only while it applies.
+
+**What was checked.** Rendered against a made-up harness (real `BatteryChart`, `BatteryOutlook` and `TemperatureChart`
+with stub data, not committed) at 375 × 812 and desktop size, light and dark: taps on the battery % line, the decision
+strip, the 7-day overview and the temperature chart inside a modal; hover, click, ×, Escape, tap outside, scroll, and a
+modal opening over a pinned tooltip. The browser pane's mobile preset still sends mouse clicks, so the finger path was
+driven with synthetic `touchstart` / `touchend` / `click` events, which is not a real phone. Its animation frames are
+slow, so Chart.js's throttled events arrive about a second late there. **Not seen on a real phone.**
+
+Not moved (a tap on them acts, or the text only repeats a label): the `title`s on action buttons (move up and down,
+edit, delete, history, the layout buttons), on `ValveHealthBadge` (a button that opens the Devices list, which explains
+each finding), on a greyed-out `ScheduleItem` (the row opens its editor, so its reason, "Not today" or "not running: the room is not
+occupied", stays a hover-only `title`; the days it runs on and "Due now, but not running: ..." are on the row, but the
+reason for an unmet room condition that is not due yet is not), on
+the schedule editor's detector dots (their state is also a hidden text and a colour), on the weekday buttons and theme
+swatches, and on the boiler line in `HeatingView` (a button that opens the history).
 
 ## Conventions
 
@@ -551,6 +832,7 @@ estimated.
   animations. A modal opened from another modal takes a `z-index` 100 higher, passed as
   a prop.
 - Sentence case for all UI text — "Add new room", not "Add New Room".
+- Tooltips: never a bespoke popup or a `title` that carries information; see **Tooltips** above.
 - **Never render `room.name` directly.** Rooms have two names: `name` is the canonical one
   the NetDaemon app matches on to find the room's radiator, plugs and sensors, and
   `displayName` is the UI-only one the user can edit. Always go through
@@ -655,6 +937,7 @@ estimated.
   - A refresh that is overtaken by a newer one is discarded (`loadSequence`), and a tab that was hidden refreshes
     silently, with no toast.
   - Room-state *failures* no longer reset temperatures to defaults; the last ones stay.
-  The page itself is still blank for the moment the JS bundle loads (there is no service worker).
+  The page itself is still blank for the moment the JS bundle loads (the service worker, if registered, is push-only
+  and caches nothing, so it makes no difference: see **Push notifications**).
 - **A group's header counts what sits directly inside it** as zones ("4 zones"), rooms and groups alike, not
   every room nested below.

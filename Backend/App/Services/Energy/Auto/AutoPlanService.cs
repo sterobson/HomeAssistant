@@ -1,3 +1,4 @@
+using HomeAssistant.Services.Energy.Overrides;
 using HomeAssistant.Services.Energy.Vpp;
 using HomeAssistant.Shared;
 using NetDaemon.HassModel.Entities;
@@ -11,6 +12,13 @@ namespace HomeAssistant.Services.Energy.Auto;
 
 /// <summary>What the battery controller knows on a pass, for the Auto plan.</summary>
 /// <param name="RuleAt">The battery rule in force at a local time: what a slot outside an Auto zone must do.</param>
+/// <summary>
+/// The owner's quick battery overrides that have not ended, and the level a discharge override goes down to when it names none
+/// (the inverter's minimum), for building slots. Slots are fixed by instant, not by wall-clock minute like zones, because an
+/// override happens once.
+/// </summary>
+public record OverridePlan(IReadOnlyList<BatteryOverride> Overrides, double DefaultFloorPercent);
+
 public record AutoPlanRequest(DateTimeOffset Now, double SocPercent, AutoAction? CurrentAction, double FloorPercent,
     IReadOnlyList<PricePoint> Prices, IReadOnlyList<VppEvent> Events, Func<DateTime, SlotRule> RuleAt, bool CarChargingNow,
     double CapacityKwh, double ExportLimitW, double ChargeKw, double DischargeKw);
@@ -58,6 +66,13 @@ public interface IAutoPlanService
 
     /// <summary>What really happened on a past local day, for the same; null when it could not be read.</summary>
     Task<DayActuals?> GetDayActualsAsync(DateOnly day);
+
+    /// <summary>
+    /// The battery as the controller last described it (size, floor, charge and discharge power, export limit), or null before it has made
+    /// a request or when that is more than <see cref="AutoPlanService.ScenarioMaxRequestAge"/> old. The tariff what-if replays a past
+    /// month against it; it reads this and nothing else.
+    /// </summary>
+    AutoBattery? CurrentBattery { get; }
 }
 
 /// <summary>A past day's real solar and house use per local hour (kWh; null where the history has no reading), use without the car.</summary>
@@ -130,6 +145,15 @@ internal class AutoPlanService : IAutoPlanService
     public AutoPlan? Latest { get; private set; }
 
     public AutoProjection? LatestProjection { get; private set; }
+
+    public AutoBattery? CurrentBattery
+    {
+        get
+        {
+            AutoPlanRequest? request = _lastProjectionRequest;
+            return request == null || _timeProvider.GetUtcNow() - request.Now > ScenarioMaxRequestAge ? null : BatteryFor(request, ForecastFactors.Constants);
+        }
+    }
 
     public AutoPlanService(ISunlightForecast sunlight, IEnergyHistoryApiClient history, HistoryService recorder, IHaContext ha,
         IDeviceSettingsPersistenceService settings, WebSynchronisationConfiguration configuration, TimeProvider timeProvider,
@@ -324,9 +348,10 @@ internal class AutoPlanService : IAutoPlanService
         // The owner's usage boosts (2026-12-02) go into both: they are known extra use, so the plan the controller follows
         // and the projection alike plan around them.
         List<UsageBoost> boosts = await ReadUsageBoostsAsync(request.Now);
+        OverridePlan overrides = await ReadOverridesAsync(request.Now);
         ForecastFactors factors = await CurrentFactorsAsync();
         (List<AutoSlot> slots, List<double> carKwh) = BuildSlotsWithCar(request, zone, days, _pastSolar, _pastUse, _todaySolar, sunlight,
-            ReadPlannedDispatches(), expectedCar, boosts, factors);
+            ReadPlannedDispatches(), expectedCar, boosts, overrides, factors);
         return (slots, expectedCar is { Count: > 0 } ? carKwh : null, zone, factors);
     }
 
@@ -438,6 +463,21 @@ internal class AutoPlanService : IAutoPlanService
         }
     }
 
+    /// <summary>The owner's quick battery overrides that have not ended, from the device settings; none when unset or unreadable.</summary>
+    private async Task<OverridePlan> ReadOverridesAsync(DateTimeOffset now)
+    {
+        try
+        {
+            BatterySettingsDto? battery = (await _settings.GetSettingsAsync())?.Battery;
+            return new OverridePlan(BatteryOverrides.Current(battery?.UsageBoosts, now), battery?.MinDischargePercent ?? BatteryControlService.VppDefaultFloorPercent);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not read the battery overrides; the plan leaves them out");
+            return new OverridePlan([], BatteryControlService.VppDefaultFloorPercent);
+        }
+    }
+
     /// <summary>The owner's expected car charging windows from the device settings; none when unset or unreadable.</summary>
     private async Task<IReadOnlyList<ExpectedCarChargeDto>?> ReadExpectedCarChargingAsync()
     {
@@ -490,8 +530,8 @@ internal class AutoPlanService : IAutoPlanService
         IReadOnlyDictionary<DateOnly, double?[]> pastSolar, IReadOnlyDictionary<DateOnly, double?[]> pastUse,
         IReadOnlyDictionary<DateTime, double> todaySolar, IReadOnlyDictionary<DateTime, double> sunlight,
         IReadOnlyList<(DateTimeOffset Start, DateTimeOffset End)> dispatches, IReadOnlyList<ExpectedCarChargeDto>? expectedCar = null,
-        IReadOnlyList<UsageBoost>? boosts = null, ForecastFactors? factors = null) =>
-        BuildSlotsWithCar(request, zone, days, pastSolar, pastUse, todaySolar, sunlight, dispatches, expectedCar, boosts, factors).Slots;
+        IReadOnlyList<UsageBoost>? boosts = null, OverridePlan? overrides = null, ForecastFactors? factors = null) =>
+        BuildSlotsWithCar(request, zone, days, pastSolar, pastUse, todaySolar, sunlight, dispatches, expectedCar, boosts, overrides, factors).Slots;
 
     /// <summary>
     /// <see cref="BuildSlots"/>, and with it the energy (kWh) the owner's <paramref name="expectedCar"/> windows add in each
@@ -513,7 +553,7 @@ internal class AutoPlanService : IAutoPlanService
         IReadOnlyDictionary<DateOnly, double?[]> pastSolar, IReadOnlyDictionary<DateOnly, double?[]> pastUse,
         IReadOnlyDictionary<DateTime, double> todaySolar, IReadOnlyDictionary<DateTime, double> sunlight,
         IReadOnlyList<(DateTimeOffset Start, DateTimeOffset End)> dispatches, IReadOnlyList<ExpectedCarChargeDto>? expectedCar,
-        IReadOnlyList<UsageBoost>? boosts = null, ForecastFactors? factors = null)
+        IReadOnlyList<UsageBoost>? boosts = null, OverridePlan? overrides = null, ForecastFactors? factors = null)
     {
         // The planner multiplies use by its margin, which is the use factor; the car's and a boost's energy are divided by the same
         // number first so they come back exactly. Solar is scaled here, per day, by how sunny that day is forecast to be.
@@ -545,6 +585,15 @@ internal class AutoPlanService : IAutoPlanService
         {
             DateTimeOffset boundary = new(start.Year, start.Month, start.Day, start.Hour, start.Minute >= 30 ? 30 : 0, 0, TimeSpan.Zero);
             DateTimeOffset next = boundary.AddMinutes(30);
+
+            // The owner's overrides start and end at any minute, so a slot is cut where one does: its rule is then exact for the
+            // whole slot, and a cancelled or finished override never leaves up to half an hour of planning behind.
+            DateTimeOffset? cut = BatteryOverrides.NextBoundaryAfter(overrides?.Overrides, start);
+            if (cut.HasValue && cut.Value < next)
+            {
+                next = cut.Value;
+            }
+
             double slotHours = (next - start).TotalHours;
             DateTime localStart = TimeZoneInfo.ConvertTime(start, zone).DateTime;
             DateTime hourKey = new(localStart.Year, localStart.Month, localStart.Day, localStart.Hour, 0, 0);
@@ -576,9 +625,28 @@ internal class AutoPlanService : IAutoPlanService
             double solarFactor = factors == null ? 1 : factors.SolarFor(rawSolarByDay.GetValueOrDefault(DateOnly.FromDateTime(localStart)));
 
             bool vpp = request.Events.Any(e => e.Direction == VppEventDirection.Export && !e.OptedOut && e.Start < next && e.End > start);
+
+            // The owner's quick overrides fix the slot's rule by instant, over whatever the zones say. An override that holds, charges
+            // or forbids export means a VPP export event does not happen in the slot (so it earns nothing and the page does not call it
+            // one); a discharge override still exports into the event.
+            SlotRule rule = request.RuleAt(localStart);
+            if (overrides is { Overrides.Count: > 0 })
+            {
+                BatteryOverrideEffect effect = BatteryOverrides.At(overrides.Overrides, start);
+                SlotRule? overridden = BatteryOverrides.RuleFor(effect, rule, request.CapacityKwh, overrides.DefaultFloorPercent, zone, start);
+                if (overridden != null)
+                {
+                    rule = overridden;
+                    if (effect.Mode is { Kind: BatteryOverrideKind.Hold or BatteryOverrideKind.Charge } || effect.NoExport != null)
+                    {
+                        vpp = false;
+                    }
+                }
+            }
+
             slots.Add(new AutoSlot(start, slotHours, import, export,
                 solar.GetValueOrDefault(hourKey) * solarFactor * slotHours, slotLoad,
-                vpp, car, request.RuleAt(localStart), boostKwh, boostTotalKwh));
+                vpp, car, rule, boostKwh, boostTotalKwh));
             carKwhBySlot.Add(expectedKwh);
             start = next;
         }

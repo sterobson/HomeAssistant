@@ -35,6 +35,11 @@ public record VppBatteryFacts(
     double MaxChargeKw,
     IReadOnlyList<UsageBoost>? Boosts = null);
 
+/// <summary>One step of the chart's reserve and hold levels ahead of an event (<see cref="VppEventPlanner.Forecast"/>).</summary>
+/// <param name="ReserveCapped">The reserve wanted more than a full battery: what the house draws until the event plus the
+/// event itself does not fit, so <see cref="ReservePercent"/> is cut to full and is not a target the battery could meet.</param>
+public record VppForecastPoint(DateTimeOffset At, double ReservePercent, double HoldPercent, bool ReserveCapped);
+
 public enum VppPlanAction
 {
     /// <summary>No event to prepare for: the normal zone rules run untouched.</summary>
@@ -197,10 +202,10 @@ public static class VppEventPlanner
     /// The reserve and hold levels at each step from <paramref name="from"/> to the event's start, for the chart. They do
     /// not depend on the battery's charge, so they can be worked out ahead.
     /// </summary>
-    public static List<(DateTimeOffset At, double ReservePercent, double HoldPercent)> Forecast(
+    public static List<VppForecastPoint> Forecast(
         DateTimeOffset from, VppEvent vppEvent, IReadOnlyList<PricePoint> prices, VppBatteryFacts facts, TimeSpan step)
     {
-        List<(DateTimeOffset, double, double)> points = [];
+        List<VppForecastPoint> points = [];
         if (vppEvent.OptedOut || vppEvent.Direction != VppEventDirection.Export || facts.CapacityKwh <= 0 || from >= vppEvent.Start)
         {
             return points;
@@ -210,14 +215,22 @@ public static class VppEventPlanner
         for (DateTimeOffset at = from; at < vppEvent.Start; at += step)
         {
             List<Slot> slots = BuildSlots(at, vppEvent.Start, prices);
-            points.Add((at,
-                NeededNowPercent(slots, requiredAtStart, facts, chargeInEverySlot: false, houseDraws: true),
-                NeededNowPercent(slots, requiredAtStart, facts, chargeInEverySlot: false, houseDraws: false)));
+            Need reserve = NeededNow(slots, requiredAtStart, facts, chargeInEverySlot: false, houseDraws: true);
+            Need hold = NeededNow(slots, requiredAtStart, facts, chargeInEverySlot: false, houseDraws: false);
+            points.Add(new VppForecastPoint(at, reserve.Percent, hold.Percent, reserve.Capped));
         }
 
-        points.Add((vppEvent.Start, requiredAtStart, requiredAtStart));
+        points.Add(new VppForecastPoint(vppEvent.Start, requiredAtStart, requiredAtStart, false));
         return points;
     }
+
+    /// <summary>
+    /// The event alone needs more than the battery holds above its floor, so even a full battery cannot export at the
+    /// limit for the whole event (a small battery, or a high export limit). The levels are then cut to full.
+    /// </summary>
+    public static bool EventExceedsBattery(VppEvent vppEvent, VppBatteryFacts facts) =>
+        facts.CapacityKwh > 0
+        && facts.FloorPercent + (EventEnergyKwh(vppEvent, facts) / facts.CapacityKwh * 100) > 100 + 1e-9;
 
     private sealed record Slot(DateTimeOffset From, DateTimeOffset To, bool IsCheap)
     {
@@ -252,16 +265,27 @@ public static class VppEventPlanner
     /// Works backwards from the event's start: each slot adds what the house draws over it and, where charging is
     /// allowed, takes off what can be charged in it. Kept between the floor and full.
     /// </summary>
-    private static double NeededNowPercent(List<Slot> slots, double requiredAtStartPercent, VppBatteryFacts facts, bool chargeInEverySlot, bool houseDraws)
+    private static double NeededNowPercent(List<Slot> slots, double requiredAtStartPercent, VppBatteryFacts facts, bool chargeInEverySlot, bool houseDraws) =>
+        NeededNow(slots, requiredAtStartPercent, facts, chargeInEverySlot, houseDraws).Percent;
+
+    /// <summary>
+    /// The same, and whether the figure is cut to full: only if the earliest step, the one that gives the figure, wanted more
+    /// than a full battery. A clamp further on that a cheap stretch has since brought back down does not count, or a 20%
+    /// figure the evening before would be called "cut to 100%".
+    /// </summary>
+    private static Need NeededNow(List<Slot> slots, double requiredAtStartPercent, VppBatteryFacts facts, bool chargeInEverySlot, bool houseDraws)
     {
         double needKwh = requiredAtStartPercent / 100 * facts.CapacityKwh;
+        bool capped = false;
         for (int i = slots.Count - 1; i >= 0; i--)
         {
-            needKwh = StepBack(needKwh, slots[i], facts, chargeInEverySlot || slots[i].IsCheap, houseDraws);
+            (needKwh, capped) = StepBack(needKwh, slots[i], facts, chargeInEverySlot || slots[i].IsCheap, houseDraws);
         }
 
-        return needKwh / facts.CapacityKwh * 100;
+        return new Need(needKwh / facts.CapacityKwh * 100, capped);
     }
+
+    private readonly record struct Need(double Percent, bool Capped);
 
     /// <summary>What must be in the battery when the cheap stretch that is running now ends.</summary>
     private static double NeededAtEndOfCheapStretchPercent(List<Slot> slots, double requiredAtStartPercent, VppBatteryFacts facts)
@@ -275,13 +299,14 @@ public static class VppEventPlanner
 
         for (int i = slots.Count - 1; i >= firstAfter; i--)
         {
-            needKwh = StepBack(needKwh, slots[i], facts, slots[i].IsCheap, houseDraws: true);
+            needKwh = StepBack(needKwh, slots[i], facts, slots[i].IsCheap, houseDraws: true).NeedKwh;
         }
 
         return needKwh / facts.CapacityKwh * 100;
     }
 
-    private static double StepBack(double needAfterKwh, Slot slot, VppBatteryFacts facts, bool canCharge, bool houseDraws)
+    /// <returns>What the battery must hold at the slot's start, and whether that was more than a full battery.</returns>
+    private static (double NeedKwh, bool Clamped) StepBack(double needAfterKwh, Slot slot, VppBatteryFacts facts, bool canCharge, bool houseDraws)
     {
         double floorKwh = facts.FloorPercent / 100 * facts.CapacityKwh;
 
@@ -289,7 +314,7 @@ public static class VppEventPlanner
         // then import, which takes nothing from the event, so the house's draw adds nothing here.
         if (needAfterKwh <= floorKwh + 1e-9)
         {
-            return floorKwh;
+            return (floorKwh, false);
         }
 
         double needKwh = needAfterKwh + (houseDraws ? (facts.HouseLoadKw * slot.Hours) + UsageBoosts.KwhBetween(facts.Boosts, slot.From, slot.To) : 0);
@@ -298,6 +323,6 @@ public static class VppEventPlanner
             needKwh -= facts.MaxChargeKw * slot.Hours * ChargeEfficiency;
         }
 
-        return Math.Clamp(needKwh, floorKwh, facts.CapacityKwh);
+        return (Math.Clamp(needKwh, floorKwh, facts.CapacityKwh), needKwh > facts.CapacityKwh + 1e-9);
     }
 }

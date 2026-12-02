@@ -6,7 +6,9 @@
         <path v-if="!isOpen" d="M0 3h16v2H0V3zm0 4h16v2H0V7zm0 4h16v2H0v-2z"/>
         <path v-else d="M2.146 2.854a.5.5 0 11.708-.708L8 7.293l5.146-5.147a.5.5 0 01.708.708L8.707 8l5.147 5.146a.5.5 0 01-.708.708L8 8.707l-5.146 5.147a.5.5 0 01-.708-.708L7.293 8 2.146 2.854z"/>
       </svg>
-      <span v-if="hasUpdateNotification" class="notification-dot"></span>
+      <!-- Red when anything on the status page is red (it wins over the amber update dot) -->
+      <span v-if="healthNeedsAttention" class="notification-dot notification-dot--bad" title="Something needs attention"></span>
+      <span v-else-if="hasUpdateNotification" class="notification-dot"></span>
     </button>
 
     <!-- Menu Overlay -->
@@ -27,6 +29,21 @@
         </div>
 
         <div class="menu-content">
+          <!-- Status: is everything working? -->
+          <div class="setting-group">
+            <router-link to="/status" class="action-button status-link" @click="closeMenu">
+              <svg width="20" height="20" viewBox="0 0 16 16" fill="currentColor">
+                <path d="M8 15A7 7 0 1 1 8 1a7 7 0 0 1 0 14m0 1A8 8 0 1 0 8 0a8 8 0 0 0 0 16"/>
+                <path d="m10.97 4.97-.02.022-3.473 4.425-2.093-2.094a.75.75 0 0 0-1.06 1.06L6.97 11.03a.75.75 0 0 0 1.079-.02l3.992-4.99a.75.75 0 0 0-1.071-1.05"/>
+              </svg>
+              <span>Status</span>
+              <span v-if="healthNeedsAttention" class="status-link-dot" aria-label="Something needs attention"></span>
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" class="arrow">
+                <path d="M6 12.796V3.204L11.481 8 6 12.796zm.659.753l5.48-4.796a1 1 0 000-1.506L6.66 2.451C6.011 1.885 5 2.345 5 3.204v9.592a1 1 0 001.659.753z"/>
+              </svg>
+            </router-link>
+          </div>
+
           <!-- Entity Settings (Battery page only) -->
           <div v-if="isBatteryPage" class="setting-group">
             <button class="action-button" @click="handleEntitySettingsClick">
@@ -189,6 +206,22 @@
             </transition>
           </div>
 
+          <!-- Notifications (every page). The body is only built once opened: it registers the service worker and asks
+               the server about this device, which a person who never opens it should not cost. -->
+          <div class="setting-group">
+            <button class="accordion-header" :class="{ expanded: expandedSection === 'notifications' }" @click="toggleSection('notifications')">
+              <span>Notifications</span>
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" class="chevron">
+                <path d="M4 6l4 4 4-4H4z"/>
+              </svg>
+            </button>
+            <transition name="accordion">
+              <div v-show="expandedSection === 'notifications'" class="accordion-content">
+                <NotificationSettings v-if="expandedSection === 'notifications'" />
+              </div>
+            </transition>
+          </div>
+
           <!-- System configuration -->
           <div class="setting-group">
             <button class="accordion-header" :class="{ expanded: expandedSection === 'system' }" @click="toggleSection('system')">
@@ -344,9 +377,14 @@ import { useAppUpdate } from '../composables/useAppUpdate.js'
 import { useSignalR } from '../composables/useSignalR.js'
 import { useDeviceSettings } from '../composables/useDeviceSettings.js'
 import ConfirmModal from './ConfirmModal.vue'
+import NotificationSettings from './NotificationSettings.vue'
 import { getHouseId, getSavedHouses, updateSavedHouseName } from '../utils/cookies.js'
 import { heatingApi } from '../services/heatingApi.js'
 import { watchdogLabel, watchdogHint } from '../utils/addonWatchdog.js'
+import { useHealth } from '../composables/useHealth.js'
+
+// Red when the status page has anything red (the checks run from App.vue on every page).
+const { needsAttention: healthNeedsAttention } = useHealth()
 
 const { settings, setTheme, setTemperatureUnit, setTimeFormat, THEMES, TEMP_UNITS, TIME_FORMATS } = useSettings()
 
@@ -500,6 +538,14 @@ const toggleMenu = () => {
 const closeMenu = () => {
   isOpen.value = false
 }
+
+// The status page's links can ask for the menu at a section ("Open system settings").
+const openAtSection = (event) => {
+  isOpen.value = true
+  expandedSection.value = event?.detail?.section ?? null
+}
+onMounted(() => window.addEventListener('open-settings-menu', openAtSection))
+onUnmounted(() => window.removeEventListener('open-settings-menu', openAtSection))
 
 const toggleSection = (section) => {
   if (expandedSection.value === section) {
@@ -742,6 +788,24 @@ if (typeof window !== 'undefined') {
   border-radius: 50%;
   background: var(--color-warning, #f59e0b);
   pointer-events: none;
+}
+
+.notification-dot--bad {
+  background: var(--color-danger, #e74c3c);
+  width: 10px;
+  height: 10px;
+  box-shadow: 0 0 0 2px var(--bg-header, #2196f3);
+}
+
+.status-link {
+  text-decoration: none;
+}
+
+.status-link-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--color-danger, #e74c3c);
 }
 
 .menu-overlay {

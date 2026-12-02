@@ -3,7 +3,9 @@ using HomeAssistant.Devices.Batteries;
 using HomeAssistant.Devices.CarChargers;
 using HomeAssistant.Devices.Meters;
 using HomeAssistant.Services.Energy.Auto;
+using HomeAssistant.Services.Energy.Overrides;
 using HomeAssistant.Services.Energy.Vpp;
+using HomeAssistant.Services.Notifications;
 using HomeAssistant.Shared;
 using HomeAssistant.Shared.Energy;
 using System.Collections.Generic;
@@ -15,7 +17,7 @@ using System.Threading.Tasks;
 
 namespace HomeAssistant.Services.Energy;
 
-internal class BatteryControlService
+internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
 {
     private readonly IScheduler _scheduler;
     private readonly IElectricityMeter _electricityMeter;
@@ -71,6 +73,20 @@ internal class BatteryControlService
     /// <summary>The usage boosts the plans were last told about (<see cref="UsageBoosts.Key"/>), to notice a change.</summary>
     private string _usageBoostsKey = string.Empty;
 
+    /// <summary>The forecast-tuning switches the plans were last told about (<see cref="TuningKey"/>), to notice a change.</summary>
+    private string _tuningKey = string.Empty;
+
+    // The owner's quick overrides (2026-12-02). The key of those the plans were last told about, to notice a settings change
+    // that matters; the key of what was in force when a decision was last recorded (null: no pass yet), because a decision is
+    // recorded when an override starts or ends even if the commanded state does not change; the id of the charge or
+    // discharge that has reached its level; and the wake-up at the next start or end.
+    private string _overridesKey = string.Empty;
+    private string? _overrideDecisionKey;
+    private string? _overrideReachedId;
+    private IDisposable? _overrideWake;
+    private DateTimeOffset? _overrideWakeAt;
+    private string? _overrideVppWarnedKey;
+
     private VppEvent? _lastPlanEvent;
     private VppBatteryFacts? _lastPlanFacts;
     private IReadOnlyList<PricePoint>? _lastPlanPrices;
@@ -79,6 +95,14 @@ internal class BatteryControlService
     private readonly List<BatteryDecisionDto> _pendingDecisions = [];
     private DateTimeOffset? _publishedPlanEventStart;
     private DateTimeOffset _publishedPlanAt = DateTimeOffset.MinValue;
+
+    /// <summary>The zones as last resolved, so the plan's points can leave out the stretches inside Auto zones.</summary>
+    private List<ResolvedZone>? _resolvedZones;
+    private string _publishedAutoZonesKey = string.Empty;
+
+    // The export limit, read live from the inverter; a fallback is logged once per outage, and an event's size once.
+    private bool _exportLimitFallbackLogged;
+    private (DateTimeOffset Start, double ExportLimitW, double CapacityKwh)? _loggedEventSize;
     private readonly List<IDisposable> _vppTriggers = [];
     private bool _vppHolding;
     private VppPlanAction _previousVppAction = VppPlanAction.None;
@@ -86,6 +110,7 @@ internal class BatteryControlService
 
     // Whether the inverter obeys (2026-12-02): it came back from a firmware update "Locked" and reverted every command.
     private readonly BatteryWriteGuard _writeGuard = new();
+    private readonly ChargeWatch _chargeWatch = new();
     private bool _inverterLocked;
     private string? _inverterLockText;
     private const string InverterUnpublished = "(unpublished)";
@@ -144,7 +169,7 @@ internal class BatteryControlService
         _carCharger = carCharger;
         _logger = logger;
         _timeProvider = timeProvider;
-        _usageBoostsKey = PlanInputsKey(null);
+        _tuningKey = TuningKey(null);
         _rulesPersistence = rulesPersistence;
         _ratesReader = ratesReader;
         _deviceSettingsPersistence = deviceSettingsPersistence;
@@ -174,7 +199,10 @@ internal class BatteryControlService
             {
                 _currentRules = await _rulesPersistence.GetRulesAsync();
                 _forceProjection = true;
-                _logger.LogInformation("Battery zone rules updated via SignalR, now have {Count} rules", _currentRules.Rules.Count);
+                // The outside-zones setting may have changed what Auto keeps or whether the gaps are Auto at all
+                _forceAutoPlan = true;
+                _logger.LogInformation("Battery zone rules updated via SignalR, now have {Count} rules, outside zones: {Behaviour} (at least {Min}%)",
+                    _currentRules.Rules.Count, _currentRules.DefaultBehaviour, _currentRules.DefaultAutoMinPercent);
                 await SetBatteryState("rules updated");
             }
             catch (ObjectDisposedException)
@@ -190,17 +218,28 @@ internal class BatteryControlService
         {
             try
             {
-                string key = PlanInputsKey(await _deviceSettingsPersistence.GetSettingsAsync());
-                if (key == _usageBoostsKey)
+                DateTimeOffset changedAt = _timeProvider.GetUtcNow();
+                BatterySettingsDto? battery = (await _deviceSettingsPersistence.GetSettingsAsync())?.Battery;
+                string key = UsageBoosts.Key(UsageBoosts.Current(battery?.UsageBoosts, changedAt));
+                string overrides = BatteryOverrides.Key(BatteryOverrides.Current(battery?.UsageBoosts, changedAt));
+                string tuningKey = TuningKey(battery);
+                if (key == _usageBoostsKey && overrides == _overridesKey && tuningKey == _tuningKey)
                 {
                     return;
                 }
 
+                // Which of the three changed, for the log and the reason (overrides first, then tuning, then boosts).
+                bool overridesChanged = overrides != _overridesKey;
+                bool tuningChanged = tuningKey != _tuningKey;
+                string what = overridesChanged ? "Battery overrides" : tuningChanged ? "Forecast tuning" : "Usage boosts";
+                string reason = overridesChanged ? "battery overrides changed" : tuningChanged ? "forecast tuning changed" : "usage boosts changed";
                 _usageBoostsKey = key;
+                _overridesKey = overrides;
+                _tuningKey = tuningKey;
                 _forceProjection = true;
                 _forceAutoPlan = true;
-                _logger.LogInformation("Usage boosts or forecast tuning changed via device settings, re-planning");
-                await SetBatteryState("usage boosts changed");
+                _logger.LogInformation("{What} changed via device settings, re-planning", what);
+                await SetBatteryState(reason);
             }
             catch (ObjectDisposedException)
             {
@@ -439,7 +478,59 @@ internal class BatteryControlService
     internal ResolvedZone? GetActiveZone(int currentMinutes)
     {
         List<ResolvedZone> zones = BatteryZoneResolver.ResolveAllZones(_currentRules, GetExtendedPricingSlots());
-        return FindBestZone(zones, currentMinutes);
+        return ZoneAt(zones, DefaultZone(_currentRules), currentMinutes);
+    }
+
+    /// <summary>
+    /// Whether Auto plans the battery at a local time, a drawn Auto zone or, where no zone covers it, the default
+    /// (owner, 2026-12-02). <b>The one place that question is answered</b>: anything that asks "is this time Auto?" (the
+    /// VPP reserve published for an event, say) goes through here rather than looking at the rules for Auto zones.
+    /// </summary>
+    internal bool IsAutoAt(DateTime local)
+    {
+        List<ResolvedZone> zones = BatteryZoneResolver.ResolveAllZones(_currentRules, GetExtendedPricingSlots());
+        return IsAutoAt(zones, DefaultZone(_currentRules), local.Hour * 60 + local.Minute);
+    }
+
+    internal static bool IsAutoAt(List<ResolvedZone> zones, ResolvedZone? defaultZone, int minuteOfDay) =>
+        ZoneAt(zones, defaultZone, minuteOfDay)?.Action == BatteryZoneAction.Auto;
+
+    /// <summary>
+    /// The zone in force at a minute of the day: the best drawn zone, or else the default's stand-in (null when the
+    /// default is self-use). A drawn zone of any kind beats the default, a drawn Auto zone keeping its own minimum.
+    /// </summary>
+    internal static ResolvedZone? ZoneAt(List<ResolvedZone> zones, ResolvedZone? defaultZone, int minuteOfDay) =>
+        FindBestZone(zones, minuteOfDay) ?? defaultZone;
+
+    /// <summary>
+    /// The stand-in zone for times no zone covers when the owner chose Auto for them (null for self-use). Its target is the
+    /// least charge Auto keeps, as a drawn Auto zone's is.
+    /// </summary>
+    internal static ResolvedZone? DefaultZone(BatteryZoneRules rules) =>
+        rules.DefaultBehaviour == BatteryDefaultBehaviour.Auto
+            ? new ResolvedZone
+            {
+                RuleId = string.Empty,
+                StartMinutes = 0,
+                EndMinutes = 1440,
+                Action = BatteryZoneAction.Auto,
+                TargetPercent = rules.DefaultAutoMinPercent,
+                IsDefault = true
+            }
+            : null;
+
+    /// <summary>True when some minute of the day is covered by no drawn zone, so the default applies somewhere.</summary>
+    internal static bool HasUncoveredTime(List<ResolvedZone> zones)
+    {
+        for (int minute = 0; minute < 1440; minute++)
+        {
+            if (!zones.Any(z => BatteryZoneResolver.IsMinuteInZone(minute, z.StartMinutes, z.EndMinutes)))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     internal static ResolvedZone? FindBestZone(List<ResolvedZone> zones, int currentMinutes)
@@ -508,7 +599,9 @@ internal class BatteryControlService
 
             // Resolve zones from current rules + pricing slots and find the active zone
             List<ResolvedZone> resolvedZones = BatteryZoneResolver.ResolveAllZones(_currentRules, GetExtendedPricingSlots());
-            ResolvedZone? activeZone = FindBestZone(resolvedZones, currentMinutes);
+            ResolvedZone? defaultZone = DefaultZone(_currentRules);
+            ResolvedZone? activeZone = ZoneAt(resolvedZones, defaultZone, currentMinutes);
+            _resolvedZones = resolvedZones;
             string? activeZoneRuleId = activeZone?.RuleId;
 
             // Graduated target: interpolate from initial battery % toward target over zone duration
@@ -632,7 +725,7 @@ internal class BatteryControlService
             PlannedSlot? autoSlot = null;
             if (isAuto && homeBatteryChargePct.HasValue)
             {
-                autoSlot = await GetAutoSlotAsync(activeZone!, resolvedZones, homeBatteryChargePct.Value, currentHomeBatteryState,
+                autoSlot = await GetAutoSlotAsync(activeZone!, resolvedZones, defaultZone, homeBatteryChargePct.Value, currentHomeBatteryState,
                     isCarCharging, force: _forceRePlan || _forceAutoPlan || isCarCharging != _previousIsCarCharging);
                 if (autoSlot != null)
                 {
@@ -643,9 +736,23 @@ internal class BatteryControlService
             BatteryState zoneDesiredState = desiredHomeBatteryState;
             desiredHomeBatteryState = ApplyVppPlan(vppPlan, desiredHomeBatteryState, currentHomeBatteryState, homeBatteryChargePct, isCarCharging);
 
+            // The owner's quick overrides (2026-12-02) go last, over zones, Auto and the VPP plan alike, and before the inverter
+            // guard below, so a command an override sends is judged and held back like any other.
+            DateTimeOffset overrideNow = _timeProvider.GetUtcNow();
+            (List<BatteryOverride> overrides, double overrideFloorPercent) = await ReadOverridesAsync(overrideNow);
+            BatteryOverrideEffect overrideEffect = BatteryOverrides.At(overrides, overrideNow);
+            OverrideApplication applied = BatteryOverrideRules.Apply(overrideEffect, desiredHomeBatteryState, currentHomeBatteryState,
+                homeBatteryChargePct, isCarCharging, overrideFloorPercent, ref _overrideReachedId);
+            string overrideKey = overrideEffect.Key;
+            bool overrideChanged = overrideKey != (_overrideDecisionKey ?? BatteryOverrideEffect.None.Key);
+            string? overrideReason = DescribeOverride(overrideEffect, applied, overrideChanged, vppPlan, overrideNow);
+            desiredHomeBatteryState = applied.State;
+            ScheduleOverrideWake(overrides, overrideNow);
+
             // Did the inverter keep the last command? Asked on every pass, even when nothing needs sending: a command is
             // judged only 30 s after it was sent, and nothing is sent again for the same state before then.
             DateTimeOffset passAt = _timeProvider.GetUtcNow();
+            _chargeWatch.Observe(passAt, desiredHomeBatteryState == BatteryState.ForceCharging, homeBatteryChargePct);
             WriteAssessment assessment = _writeGuard.Assess(desiredHomeBatteryState, currentHomeBatteryState, passAt);
             ReportWriteAssessment(assessment, desiredHomeBatteryState, currentHomeBatteryState);
             if (assessment.WakeAt.HasValue)
@@ -666,7 +773,8 @@ internal class BatteryControlService
                 _writeGuard.NoteSent(desiredHomeBatteryState, passAt);
                 ScheduleWriteGuardWake(passAt + BatteryWriteGuard.ReadBackAfter, passAt);
                 RecordDecision(desiredHomeBatteryState, zoneDesiredState, vppPlan, activeZone, zoneOwnTargetPercent,
-                    effectiveTargetPercent, homeBatteryChargePct, isCarCharging, autoSlot);
+                    effectiveTargetPercent, homeBatteryChargePct, isCarCharging, autoSlot, overrideReason);
+                _overrideDecisionKey = overrideKey;
 
                 _logger.LogInformation(
                     "Battery state changed:\n" +
@@ -680,7 +788,9 @@ internal class BatteryControlService
                     " * Triggered by {TriggeredBy}",
                     homeBatteryChargePct?.ToString("F0"),
                     _previousHomeBatteryChargePct?.ToString("F0"),
-                    activeZone != null
+                    activeZone is { IsDefault: true }
+                        ? $"Auto by default, keeping at least {activeZone.TargetPercent}% (no zone covers this time)"
+                    : activeZone != null
                         ? $"{activeZone.Action} to {effectiveTargetPercent:F0}% ({activeZone.StartMinutes / 60:00}:{activeZone.StartMinutes % 60:00}-{activeZone.EndMinutes % 1440 / 60:00}:{activeZone.EndMinutes % 1440 % 60:00})"
                         : "none",
                     currentHomeBatteryState,
@@ -695,8 +805,18 @@ internal class BatteryControlService
                 );
             }
 
+            else if (overrideChanged)
+            {
+                // An override started, changed or ended without the commanded state changing (a "don't export" over self-use,
+                // a hold while the car had already stopped the battery, a cancel that leaves things as they were): the strip
+                // still needs its row, so record it. Nothing is sent to the inverter.
+                RecordDecision(desiredHomeBatteryState, zoneDesiredState, vppPlan, activeZone, zoneOwnTargetPercent,
+                    effectiveTargetPercent, homeBatteryChargePct, isCarCharging, autoSlot, overrideReason);
+                _overrideDecisionKey = overrideKey;
+            }
+
             // The 7-day projection goes last, once the battery has been told what to do: it must never delay that.
-            await UpdateProjectionAsync(resolvedZones, activeZone, homeBatteryChargePct, desiredHomeBatteryState, isCarCharging,
+            await UpdateProjectionAsync(resolvedZones, defaultZone, activeZone, homeBatteryChargePct, desiredHomeBatteryState, isCarCharging,
                 force: _forceProjection || isCarCharging != _previousIsCarCharging);
             _forceProjection = false;
             _forceRePlan = false;
@@ -719,6 +839,99 @@ internal class BatteryControlService
         {
             _setBatteryStateSemaphore.Release();
         }
+    }
+
+    /// <summary>
+    /// The owner's quick overrides that have not ended, and the level a discharge goes down to when it names none. Reading
+    /// them must never stop a pass: unreadable settings mean none. Remembers which it saw, so a later settings change is compared
+    /// with what was really in use.
+    /// </summary>
+    private async Task<(List<BatteryOverride> Overrides, double FloorPercent)> ReadOverridesAsync(DateTimeOffset now)
+    {
+        try
+        {
+            BatterySettingsDto? battery = (await _deviceSettingsPersistence.GetSettingsAsync())?.Battery;
+            List<BatteryOverride> overrides = BatteryOverrides.Current(battery?.UsageBoosts, now);
+            _overridesKey = BatteryOverrides.Key(overrides);
+            return (overrides, battery?.MinDischargePercent ?? VppDefaultFloorPercent);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not read the battery overrides; treating them as none");
+            return ([], VppDefaultFloorPercent);
+        }
+    }
+
+    /// <summary>
+    /// What to say in the decision record when an override is why the battery does what it does ("Charging now: your override
+    /// until 12:00"), or null when it is not (or has nothing new to say). Over a VPP export event it says so, and warns once
+    /// per event: the owner's call wins, and the event earns less or nothing.
+    /// </summary>
+    private string? DescribeOverride(BatteryOverrideEffect effect, OverrideApplication applied, bool changed, VppPlan vppPlan, DateTimeOffset now)
+    {
+        BatteryOverride? shown = effect.Mode ?? effect.NoExport;
+        if (shown == null || !(effect.Mode != null || applied.Changed || changed))
+        {
+            return null;
+        }
+
+        TimeZoneInfo zone = _timeProvider.LocalTimeZone;
+        string reason = BatteryOverrides.Reason(shown, zone, now, live: true);
+        if (vppPlan.Action == VppPlanAction.Discharge && vppPlan.Event != null && applied.State != BatteryState.ForceDischarging)
+        {
+            string at = TimeZoneInfo.ConvertTime(vppPlan.Event.Start, zone).ToString("HH:mm", CultureInfo.InvariantCulture);
+            reason += $" (instead of the VPP export event at {at})";
+            string warnKey = $"{shown.Id}|{vppPlan.Event.Start:O}";
+            if (_overrideVppWarnedKey != warnKey)
+            {
+                _overrideVppWarnedKey = warnKey;
+                _logger.LogWarning("A battery override is in force during a VPP export event: the override wins, so the event earns less or nothing ({Reason})", reason);
+            }
+        }
+
+        if (effect.Mode is { Kind: BatteryOverrideKind.Charge or BatteryOverrideKind.Discharge } mode && applied.State is BatteryState.NormalTOU or BatteryState.Stopped
+            && _overrideReachedId == mode.Id)
+        {
+            reason += mode.Kind == BatteryOverrideKind.Charge ? " (reached its level)" : " (reached its floor)";
+        }
+
+        return reason;
+    }
+
+    /// <summary>
+    /// Asks for another pass the moment an override starts or ends, so neither waits for the 10-minute check, and with the Auto
+    /// plan and the projection re-made at once, since what they were made from has just changed.
+    /// </summary>
+    private void ScheduleOverrideWake(IReadOnlyList<BatteryOverride> overrides, DateTimeOffset now)
+    {
+        DateTimeOffset? next = BatteryOverrides.NextBoundaryAfter(overrides, now);
+        if (next == _overrideWakeAt)
+        {
+            return;
+        }
+
+        _overrideWake?.Dispose();
+        _overrideWake = null;
+        _overrideWakeAt = next;
+        if (!next.HasValue)
+        {
+            return;
+        }
+
+        _overrideWake = _scheduler.Schedule(next.Value - now + TimeSpan.FromSeconds(1), async () =>
+        {
+            if (_shutdownService.ShutdownToken.IsCancellationRequested) return;
+            try
+            {
+                _forceProjection = true;
+                _forceAutoPlan = true;
+                await SetBatteryState("a battery override started or ended");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error at a battery override boundary");
+            }
+        });
     }
 
     /// <summary>A real reading of the lock select, not a blank or HA's "unavailable" / "unknown".</summary>
@@ -812,6 +1025,20 @@ internal class BatteryControlService
         });
     }
 
+    /// <summary>The prices the controller is planning with, for the "electricity prices are missing" notification.</summary>
+    public PriceFacts GetPriceFacts() => new(
+        [.. _cachedPricingSlots.Select(s => new PriceSlot(s.TimeMinutes, s.ImportPrice, s.ExportPrice))],
+        [.. _cachedNextDayPricingSlots.Select(s => new PriceSlot(s.TimeMinutes, s.ImportPrice, s.ExportPrice))]);
+
+    /// <summary>What the inverter is doing with the battery's commands, for the "inverter ignoring the battery" notification.</summary>
+    public InverterFacts GetInverterFacts()
+    {
+        (DateTimeOffset? since, double? atStart, double? now) = _chargeWatch.Snapshot;
+        bool ignoring = _writeGuard.InOutage;
+        return new InverterFacts(ignoring, _inverterLocked, ignoring ? _writeGuard.OutageWanted?.ToString() : null,
+            ignoring ? _writeGuard.OutageRead?.ToString() : null, since, atStart, now);
+    }
+
     /// <summary>The inverter's problem for the battery page, or null while it is unlocked and obeying.</summary>
     private InverterStatusDto? BuildInverterStatus()
     {
@@ -844,7 +1071,9 @@ internal class BatteryControlService
     {
         try
         {
-            _usageBoostsKey = PlanInputsKey(await _deviceSettingsPersistence.GetSettingsAsync());
+            DeviceSettingsDto? settings = await _deviceSettingsPersistence.GetSettingsAsync();
+            _usageBoostsKey = UsageBoosts.Key(UsageBoosts.Current(settings?.Battery?.UsageBoosts, _timeProvider.GetUtcNow()));
+            _tuningKey = TuningKey(settings?.Battery);
         }
         catch (Exception ex)
         {
@@ -852,9 +1081,9 @@ internal class BatteryControlService
         }
     }
 
-    /// <summary>The device settings the plans depend on and a change of which re-plans at once: the usage boosts, and whether forecast tuning is on (2026-12-02).</summary>
-    private string PlanInputsKey(DeviceSettingsDto? settings) =>
-        UsageBoosts.Key(UsageBoosts.Current(settings?.Battery?.UsageBoosts, _timeProvider.GetUtcNow())) + "|tuning:" + (settings?.Battery?.ForecastTuning ?? true) + "|solar:" + (settings?.Battery?.ForecastTuningSolar ?? false);
+    /// <summary>The forecast-tuning switches (2026-12-02), as text: a change of either re-plans at once, like a change of the usage boosts or the overrides.</summary>
+    private static string TuningKey(BatterySettingsDto? battery) =>
+        $"tuning:{battery?.ForecastTuning ?? true}|solar:{battery?.ForecastTuningSolar ?? false}";
 
     private async Task<VppPlan> BuildVppPlanAsync(double? stateOfChargePercent)
     {
@@ -869,10 +1098,11 @@ internal class BatteryControlService
 
         DeviceSettingsDto? settings = await _deviceSettingsPersistence.GetSettingsAsync();
         double floorPercent = settings?.Battery?.MinDischargePercent ?? VppDefaultFloorPercent;
-        double exportLimitW = _homeBattery.MaximumExportRateW > 0 ? _homeBattery.MaximumExportRateW : VppDefaultExportLimitW;
+        double exportLimitW = ResolveExportLimitW();
         // The owner's usage boosts count as house draw: one over the event raises what it needs, one before it what is held back.
         List<UsageBoost> boosts = UsageBoosts.Current(settings?.Battery?.UsageBoosts, nowUtc);
         VppBatteryFacts facts = new(_homeBattery.BatteryCapacitykWh, exportLimitW, floorPercent, VppHouseLoadKw, VppMaxChargeKw, boosts);
+        LogEventSizeOnce(nextEvent, facts);
         List<PricePoint> prices = BuildPricePoints();
         (_lastPlanEvent, _lastPlanFacts, _lastPlanPrices) = (nextEvent, facts, prices);
         PublishPlanIfDue(nextEvent, facts, prices);
@@ -890,6 +1120,59 @@ internal class BatteryControlService
         }
 
         return plan;
+    }
+
+    /// <summary>
+    /// The inverter's export limit, read live from the entity named in device settings. Falls back to
+    /// <see cref="VppDefaultExportLimitW"/> (the owner's 3.68 kW) when it cannot be read: not configured, unavailable, or
+    /// zero. That fallback would size every event, and the Auto plan's export cap, for the wrong inverter without a sign,
+    /// so it is warned about once per outage, and the return to a live reading is noted.
+    /// </summary>
+    private double ResolveExportLimitW()
+    {
+        double live = _homeBattery.MaximumExportRateW;
+        if (live > 0)
+        {
+            if (_exportLimitFallbackLogged)
+            {
+                _exportLimitFallbackLogged = false;
+                _logger.LogInformation("The inverter's export limit reads {ExportLimitW:F0} W again: sizing VPP events and the Auto plan from it", live);
+            }
+
+            return live;
+        }
+
+        if (!_exportLimitFallbackLogged)
+        {
+            _exportLimitFallbackLogged = true;
+            _logger.LogWarning(
+                "The inverter's export limit cannot be read (not configured in device settings, unavailable or 0): assuming {DefaultW:F0} W for VPP events and the Auto plan, which is wrong for any other inverter setting",
+                VppDefaultExportLimitW);
+        }
+
+        return VppDefaultExportLimitW;
+    }
+
+    /// <summary>
+    /// Says how big the next event is taken to be, once per event and set of figures, so a wrong size (an export limit
+    /// from the fallback, a capacity in the wrong unit, the fixed house draw) can be seen in the log.
+    /// </summary>
+    private void LogEventSizeOnce(VppEvent vppEvent, VppBatteryFacts facts)
+    {
+        (DateTimeOffset, double, double) key = (vppEvent.Start, facts.ExportLimitW, facts.CapacityKwh);
+        if (_loggedEventSize == key || facts.CapacityKwh <= 0)
+        {
+            return;
+        }
+
+        _loggedEventSize = key;
+        double eventKwh = VppEventPlanner.EventEnergyKwh(vppEvent, facts);
+        _logger.LogInformation(
+            "VPP event {Start:u} for {Hours:F1} h is sized at {EventKwh:F1} kWh above the {Floor:F0}% floor: (export limit {ExportLimitW:F0} W{Fallback} + house {HouseKw:F1} kW assumed) x duration / {Efficiency}, in a {Capacity:F1} kWh battery, so {Required:F0}% is needed at its start{Exceeds}",
+            vppEvent.Start, vppEvent.Duration.TotalHours, eventKwh, facts.FloorPercent, facts.ExportLimitW,
+            _exportLimitFallbackLogged ? " (fallback, not read)" : string.Empty, facts.HouseLoadKw, VppEventPlanner.DischargeEfficiency,
+            facts.CapacityKwh, VppEventPlanner.RequiredAtStartPercent(vppEvent, facts),
+            VppEventPlanner.EventExceedsBattery(vppEvent, facts) ? "; that is more than the battery holds, so it is cut to full" : string.Empty);
     }
 
     /// <summary>The cached pricing slots (yesterday to tomorrow, minutes from today's local midnight) as instants.</summary>
@@ -982,13 +1265,20 @@ internal class BatteryControlService
     /// the cause when it changed the zones' decision, or kept an export zone from exporting.
     /// </summary>
     private void RecordDecision(BatteryState state, BatteryState zoneState, VppPlan plan, ResolvedZone? activeZone,
-        double zoneOwnTargetPercent, double effectiveTargetPercent, double? soc, bool isCarCharging, PlannedSlot? autoSlot)
+        double zoneOwnTargetPercent, double effectiveTargetPercent, double? soc, bool isCarCharging, PlannedSlot? autoSlot,
+        string? overrideReason = null)
     {
         bool vppHeldAnExportZone = activeZone?.Action == BatteryZoneAction.Export && effectiveTargetPercent > zoneOwnTargetPercent
             && soc > zoneOwnTargetPercent && state != BatteryState.ForceDischarging;
         string cause;
         string reason;
-        if (state != zoneState || vppHeldAnExportZone)
+        if (overrideReason != null)
+        {
+            // The owner's action boost (2026-12-02) beats everything else, so it is the cause whatever the others would have said.
+            cause = "boost";
+            reason = overrideReason;
+        }
+        else if (state != zoneState || vppHeldAnExportZone)
         {
             cause = "vpp";
             reason = plan.Reason;
@@ -1000,7 +1290,7 @@ internal class BatteryControlService
                 ? "Battery paused while the car charges"
                 : autoSlot.Reason;
         }
-        else if (activeZone != null)
+        else if (activeZone is { IsDefault: false })
         {
             cause = "zone";
             string action = activeZone.Action == BatteryZoneAction.Import ? "charge" : "export";
@@ -1014,7 +1304,10 @@ internal class BatteryControlService
         else
         {
             cause = "default";
-            reason = "No battery rule active: normal self-use";
+            // With Auto as the default, getting here means the plan could not be made (no battery capacity or charge reading).
+            reason = activeZone is { IsDefault: true }
+                ? "No zone covers this time and no Auto plan could be made: normal self-use"
+                : "No battery rule active: normal self-use";
         }
 
         BatteryDecisionDto decision = new()
@@ -1023,7 +1316,7 @@ internal class BatteryControlService
             State = state.ToString(),
             Cause = cause,
             Reason = reason,
-            ZoneRuleId = activeZone?.RuleId,
+            ZoneRuleId = activeZone is { IsDefault: false } ? activeZone.RuleId : null,
             VppEventStart = cause == "vpp" ? plan.Event?.Start.UtcDateTime.ToString("O") : null,
             BatteryPercent = soc
         };
@@ -1081,11 +1374,17 @@ internal class BatteryControlService
 
         DateTimeOffset now = _timeProvider.GetUtcNow();
         DateTimeOffset? eventStart = nextEvent?.Start;
-        AutoPlan? auto = _currentRules.Rules.Any(r => r.Action == BatteryZoneAction.Auto) ? _autoPlans.Latest : null;
+        // A plan is published when anything can be Auto: a drawn Auto zone or, with the default Auto, the gaps.
+        AutoPlan? auto = _currentRules.DefaultBehaviour == BatteryDefaultBehaviour.Auto
+            || _currentRules.Rules.Any(r => r.Action == BatteryZoneAction.Auto) ? _autoPlans.Latest : null;
         bool changed = eventStart != _publishedPlanEventStart;
         bool autoChanged = auto != _publishedAutoPlan
             && (auto == null || _publishedAutoPlan == null || now - _publishedPlanAt >= TimeSpan.FromMinutes(5));
         bool stale = eventStart != null && now - _publishedPlanAt >= TimeSpan.FromMinutes(15);
+
+        // An edit that moves an Auto zone changes which points may be drawn, so it cannot wait for the next 15 minutes.
+        string autoZonesKey = AutoZonesKey(_resolvedZones);
+        bool zonesChanged = eventStart != null && autoZonesKey != _publishedAutoZonesKey;
 
         // The projection is re-made at most every 15 minutes, so a new one is always worth publishing.
         AutoProjection? projection = _autoPlans.LatestProjection;
@@ -1095,15 +1394,16 @@ internal class BatteryControlService
         // Sent once after a start (at the end of the first pass, once the Auto plan and projection exist, so the stored plan
         // is not replaced by an empty one), so a warning left by an earlier run is cleared when the inverter is fine now.
         bool inverterChanged = _inverterPublishReady && inverterKey != _publishedInverterKey;
-        // The tuning status is a new object whenever the factors, the measured days or the switch change (rare: about once a day).
+        // The tuning status is a new object whenever the factors, the measured days or the switches change (rare: about once a day).
         ForecastTuningDto? tuning = _forecastTuning?.Status;
         bool tuningChanged = tuning != _publishedTuning;
-        if (!changed && !autoChanged && !stale && !projectionChanged && !inverterChanged && !tuningChanged)
+        if (!changed && !autoChanged && !stale && !projectionChanged && !inverterChanged && !zonesChanged && !tuningChanged)
         {
             return;
         }
 
         _publishedTuning = tuning;
+        _publishedAutoZonesKey = autoZonesKey;
         _publishedInverterKey = inverterKey;
         _publishedPlanEventStart = eventStart;
         _publishedPlanAt = now;
@@ -1142,12 +1442,14 @@ internal class BatteryControlService
                 Direction = nextEvent.Direction == VppEventDirection.Export ? "export" : "import",
                 OptedOut = nextEvent.OptedOut
             };
-            plan.Points = [.. VppEventPlanner.Forecast(now, nextEvent, prices, facts, TimeSpan.FromMinutes(15))
+            plan.EventExceedsBattery = VppEventPlanner.EventExceedsBattery(nextEvent, facts);
+            plan.Points = [.. ChartPoints(VppEventPlanner.Forecast(now, nextEvent, prices, facts, TimeSpan.FromMinutes(15)), nextEvent.Start)
                 .Select(p => new BatteryPlanPointDto
                 {
                     At = p.At.UtcDateTime.ToString("O"),
                     ReservePercent = Math.Round(p.ReservePercent, 1),
-                    HoldPercent = Math.Round(p.HoldPercent, 1)
+                    HoldPercent = Math.Round(p.HoldPercent, 1),
+                    ReserveCapped = p.ReserveCapped
                 })];
         }
 
@@ -1155,10 +1457,44 @@ internal class BatteryControlService
     }
 
     /// <summary>
-    /// The Auto plan's slot for now. Slots outside the Auto zone follow the battery rule there (no rule: self-use);
-    /// the Auto zone's target is the least charge the plan keeps.
+    /// The reserve and hold points worth drawing: only where <see cref="ApplyVppPlan"/> can act, which is outside Auto
+    /// (a drawn Auto zone, or the default Auto in the gaps: <see cref="IsAutoAt(List{ResolvedZone}, ResolvedZone?, int)"/>). Inside it, the Auto plan prepares for an event itself and the overlay only adds the discharge during it, so
+    /// a reserve line there would claim an aim the battery is not following (2026-12-02: a house in Auto saw a flat
+    /// dashed 100% all day and thought the planner was aiming for a full battery). An event that starts in an Auto zone
+    /// gets no points at all; the stretches before it that fall in a manual zone keep theirs.
     /// </summary>
-    private async Task<PlannedSlot?> GetAutoSlotAsync(ResolvedZone autoZone, List<ResolvedZone> zones, double soc, BatteryState state,
+    private List<VppForecastPoint> ChartPoints(List<VppForecastPoint> points, DateTimeOffset eventStart)
+    {
+        List<ResolvedZone>? zones = _resolvedZones;
+        if (zones == null)
+        {
+            return points;
+        }
+
+        TimeZoneInfo zone = _timeProvider.LocalTimeZone;
+        ResolvedZone? defaultZone = DefaultZone(_currentRules);
+        bool InAuto(DateTimeOffset at)
+        {
+            DateTime local = TimeZoneInfo.ConvertTime(at, zone).DateTime;
+            return IsAutoAt(zones, defaultZone, local.Hour * 60 + local.Minute);
+        }
+
+        return InAuto(eventStart) ? [] : [.. points.Where(p => !InAuto(p.At))];
+    }
+
+    /// <summary>
+    /// The Auto zones' times and the default for the gaps, to notice that the rules changed which stretches the plan's
+    /// points may cover.
+    /// </summary>
+    private string AutoZonesKey(List<ResolvedZone>? zones) =>
+        (zones == null ? string.Empty : string.Join(",", zones.Where(z => z.Action == BatteryZoneAction.Auto).Select(z => $"{z.StartMinutes}-{z.EndMinutes}")))
+        + $"|{_currentRules.DefaultBehaviour}:{_currentRules.DefaultAutoMinPercent}";
+
+    /// <summary>
+    /// The Auto plan's slot for now. Slots outside Auto follow the battery rule there (no rule: the default, which is
+    /// self-use or Auto); the Auto zone's target (or the default's) is the least charge the plan keeps.
+    /// </summary>
+    private async Task<PlannedSlot?> GetAutoSlotAsync(ResolvedZone autoZone, List<ResolvedZone> zones, ResolvedZone? defaultZone, double soc, BatteryState state,
         bool isCarCharging, bool force)
     {
         double capacity = _homeBattery.BatteryCapacitykWh;
@@ -1172,9 +1508,9 @@ internal class BatteryControlService
         double floor = autoZone.TargetPercent > 0 ? autoZone.TargetPercent : VppDefaultFloorPercent;
         AutoAction current = ToAutoAction(state);
 
-        double exportLimitW = _homeBattery.MaximumExportRateW > 0 ? _homeBattery.MaximumExportRateW : VppDefaultExportLimitW;
+        double exportLimitW = ResolveExportLimitW();
         AutoPlanRequest request = new(nowUtc, soc, current, floor, BuildPricePoints(), _vppEvents.EventsBetween(nowUtc, nowUtc.AddDays(2)),
-            local => RuleAt(zones, capacity, localMidnight, local), isCarCharging, capacity, exportLimitW, VppMaxChargeKw, AutoDischargeKw);
+            local => RuleAt(zones, capacity, localMidnight, local, defaultZone), isCarCharging, capacity, exportLimitW, VppMaxChargeKw, AutoDischargeKw);
         AutoPlan? plan = await _autoPlans.GetPlanAsync(request, force);
         PublishPlanIfDue(_lastPlanEvent, _lastPlanFacts, _lastPlanPrices);
         return plan?.First;
@@ -1182,13 +1518,15 @@ internal class BatteryControlService
 
     /// <summary>
     /// The battery rule in force at a local time, for slots the planner may not choose freely: an Auto zone is free, a
-    /// charge or export zone a target, no zone self-use. Minutes wrap at midnight, so the zones repeat every day, which is
+    /// charge or export zone a target, no zone the default: self-use, or free when the owner chose Auto for the gaps
+    /// (<paramref name="defaultZone"/>, null for self-use). Minutes wrap at midnight, so the zones repeat every day, which is
     /// how far past the days Octopus has published rates for the projection reads them.
     /// </summary>
-    internal static SlotRule RuleAt(List<ResolvedZone> zones, double capacityKwh, DateTime localMidnight, DateTime local)
+    internal static SlotRule RuleAt(List<ResolvedZone> zones, double capacityKwh, DateTime localMidnight, DateTime local,
+        ResolvedZone? defaultZone = null)
     {
         int minute = (int)Math.Floor((local - localMidnight).TotalMinutes) % 1440;
-        ResolvedZone? zone = FindBestZone(zones, minute < 0 ? minute + 1440 : minute);
+        ResolvedZone? zone = ZoneAt(zones, defaultZone, minute < 0 ? minute + 1440 : minute);
         return zone?.Action switch
         {
             BatteryZoneAction.Auto => new SlotRule.Free(),
@@ -1211,14 +1549,20 @@ internal class BatteryControlService
     /// The least charge the projection keeps: the active Auto zone's target, or else the highest of the Auto zones' (one
     /// floor serves the whole plan), or with no Auto zone the inverter's own minimum.
     /// </summary>
-    internal static double ProjectionFloorPercent(List<ResolvedZone> zones, ResolvedZone? activeZone, double? minDischargePercent)
+    internal static double ProjectionFloorPercent(List<ResolvedZone> zones, ResolvedZone? activeZone, double? minDischargePercent,
+        ResolvedZone? defaultZone = null)
     {
         if (activeZone?.Action == BatteryZoneAction.Auto && activeZone.TargetPercent > 0)
         {
             return activeZone.TargetPercent;
         }
 
+        // The default Auto counts as an Auto zone wherever it applies, which is only if some time is left uncovered.
         List<ResolvedZone> autoZones = [.. zones.Where(z => z.Action == BatteryZoneAction.Auto)];
+        if (defaultZone != null && HasUncoveredTime(zones))
+        {
+            autoZones.Add(defaultZone);
+        }
         if (autoZones.Count > 0)
         {
             double highest = autoZones.Max(z => z.TargetPercent);
@@ -1234,7 +1578,7 @@ internal class BatteryControlService
     /// zone rules as they would apply, so it shows Auto's behaviour where there is an Auto zone and what the manual rules
     /// will do elsewhere. Nothing here may stop the battery being controlled.
     /// </summary>
-    private async Task UpdateProjectionAsync(List<ResolvedZone> zones, ResolvedZone? activeZone, double? soc, BatteryState state,
+    private async Task UpdateProjectionAsync(List<ResolvedZone> zones, ResolvedZone? defaultZone, ResolvedZone? activeZone, double? soc, BatteryState state,
         bool isCarCharging, bool force)
     {
         try
@@ -1248,13 +1592,13 @@ internal class BatteryControlService
             DateTimeOffset nowUtc = _timeProvider.GetUtcNow();
             DateTime localMidnight = _timeProvider.GetLocalNow().DateTime.Date;
             DeviceSettingsDto? settings = await _deviceSettingsPersistence.GetSettingsAsync();
-            double floor = ProjectionFloorPercent(zones, activeZone, settings?.Battery?.MinDischargePercent);
-            double exportLimitW = _homeBattery.MaximumExportRateW > 0 ? _homeBattery.MaximumExportRateW : VppDefaultExportLimitW;
+            double floor = ProjectionFloorPercent(zones, activeZone, settings?.Battery?.MinDischargePercent, defaultZone);
+            double exportLimitW = ResolveExportLimitW();
 
             // The events up to the end of the projection's last day, with a day to spare for the offset.
             AutoPlanRequest request = new(nowUtc, soc.Value, ToAutoAction(state), floor, BuildPricePoints(),
                 _vppEvents.EventsBetween(nowUtc, nowUtc.AddDays(AutoPlanService.ProjectionDays + 1)),
-                local => RuleAt(zones, capacity, localMidnight, local), isCarCharging, capacity, exportLimitW, VppMaxChargeKw, AutoDischargeKw);
+                local => RuleAt(zones, capacity, localMidnight, local, defaultZone), isCarCharging, capacity, exportLimitW, VppMaxChargeKw, AutoDischargeKw);
             AutoProjection? projection = await _autoPlans.GetProjectionAsync(request, force);
             if (projection != null)
             {

@@ -29,6 +29,11 @@ export function isVppDecision(decision) {
   return !!decision && decision.cause === 'vpp'
 }
 
+/** Whether a decision (or segment) was made because of one of the owner's action boosts (charge, hold, discharge, don't export; 2026-12-02). */
+export function isBoostDecision(decision) {
+  return !!decision && decision.cause === 'boost'
+}
+
 function finiteOrNull(value) {
   if (value == null || value === '') return null
   const n = Number(value)
@@ -227,7 +232,7 @@ export function timeOnDay(instant, dateKey, formatTime = t => t, timeZone = HOUS
  */
 export function decisionTooltipLines(segment, dateKey, formatTime = t => t, timeZone = HOUSE_TIME_ZONE) {
   if (!segment) return []
-  const lines = [decisionStateLabel(segment.state) + (isVppDecision(segment) ? ' (VPP)' : '')]
+  const lines = [decisionStateLabel(segment.state) + (isVppDecision(segment) ? ' (VPP)' : isBoostDecision(segment) ? ' (your battery boost)' : '')]
 
   const start = timeOnDay(segment.start, dateKey, formatTime, timeZone)
   if (segment.running) {
@@ -259,9 +264,16 @@ export function decisionTooltipLines(segment, dateKey, formatTime = t => t, time
 }
 
 /**
- * Normalise GET battery-plan. Null when there is no plan, no readable points, or its event was cancelled.
- * An opted-out event's plan is kept: it is still what the controller says it is doing.
- * @returns {{ generatedAt: Date|null, eventStart: Date|null, points: Array<{ at: Date, reservePercent, holdPercent }> } | null}
+ * Normalise GET battery-plan. Null when there is no plan, or its event was cancelled, or it has neither readable points
+ * nor a readable event. An opted-out event's plan is kept: it is still what the controller says it is doing.
+ *
+ * A plan with an event and no points is kept too (since 2026-12-02): the app sends no reserve points when the event lies
+ * in an Auto zone, but the page still marks what Auto plans for the event from its start and direction.
+ *
+ * `reserveCapped` on a point means the reserve was cut to a full battery (false from an older app); `eventExceedsBattery`
+ * that the event alone is more than the battery holds.
+ * @returns {{ generatedAt: Date|null, eventStart: Date|null, eventDirection: string|null, eventOptedOut: boolean,
+ *   eventExceedsBattery: boolean, points: Array<{ at: Date, reservePercent, holdPercent, reserveCapped: boolean }> } | null}
  */
 export function normaliseBatteryPlan(raw) {
   if (!raw || typeof raw !== 'object') return null
@@ -273,17 +285,25 @@ export function normaliseBatteryPlan(raw) {
       const reservePercent = finiteOrNull(p.reservePercent)
       const holdPercent = finiteOrNull(p.holdPercent)
       if (!at || reservePercent == null || holdPercent == null) return null
-      return { at, reservePercent, holdPercent }
+      return { at, reservePercent, holdPercent, reserveCapped: p.reserveCapped === true }
     })
     .filter(Boolean)
     .sort((a, b) => a.at - b.at)
-  if (points.length === 0) return null
+  const eventStart = raw.event ? parseInstant(raw.event.start) : null
+  if (points.length === 0 && !eventStart) return null
   return {
     generatedAt: parseInstant(raw.generatedAt),
-    eventStart: raw.event ? parseInstant(raw.event.start) : null,
+    eventStart,
+    eventDirection: raw.event && raw.event.direction ? String(raw.event.direction) : null,
+    eventOptedOut: !!(raw.event && raw.event.optedOut),
+    eventExceedsBattery: raw.eventExceedsBattery === true,
     points
   }
 }
+
+// Plan points are 15 minutes apart; a longer step means the app left the points between out (an Auto stretch), so the
+// line breaks there instead of joining across it.
+const PLAN_GAP_MS = 20 * 60 * 1000
 
 function interpolate(a, b, atMs) {
   const span = b.atMs - a.atMs
@@ -291,7 +311,9 @@ function interpolate(a, b, atMs) {
   return {
     atMs,
     reservePercent: a.reservePercent + (b.reservePercent - a.reservePercent) * f,
-    holdPercent: a.holdPercent + (b.holdPercent - a.holdPercent) * f
+    holdPercent: a.holdPercent + (b.holdPercent - a.holdPercent) * f,
+    // A value between a cut and an uncut one is below full, so it is not itself a cut
+    reserveCapped: a.reserveCapped === true && b.reserveCapped === true
   }
 }
 
@@ -299,9 +321,13 @@ function interpolate(a, b, atMs) {
  * The plan's lines on one local day: its points from the first to the event's start (the last point's values carried
  * on to the start), clipped to the day with the values at midnight interpolated, as minutes of the day.
  *
+ * A point has `reserveCapped: true` where the reserve was cut to a full battery, and `gapBefore: true` where the app left
+ * points out before it (inside an Auto zone), so the line starts afresh there. Both are left off when false.
+ *
  * @param {object|null} plan - from normaliseBatteryPlan
  * @param {string} dateKey - 'YYYY-MM-DD' in the house's zone
- * @returns {{ points: Array<{ minutes, reservePercent, holdPercent }>, eventStartMinutes: number|null } | null}
+ * @returns {{ points: Array<{ minutes, reservePercent, holdPercent, reserveCapped?, gapBefore? }>,
+ *   eventStartMinutes: number|null, eventExceedsBattery?: true } | null}
  *   null when nothing of the plan falls on the day
  */
 export function planLinesForDay(plan, dateKey, timeZone = HOUSE_TIME_ZONE) {
@@ -311,11 +337,22 @@ export function planLinesForDay(plan, dateKey, timeZone = HOUSE_TIME_ZONE) {
   const dayStart = window.start.getTime()
   const dayEnd = window.end.getTime()
 
-  const series = plan.points.map(p => ({ atMs: p.at.getTime(), reservePercent: p.reservePercent, holdPercent: p.holdPercent }))
+  // `gap`: the app left points out before this one, so the line must not join it to the one before
+  const series = plan.points.map((p, i) => {
+    const atMs = p.at.getTime()
+    return {
+      atMs,
+      reservePercent: p.reservePercent,
+      holdPercent: p.holdPercent,
+      reserveCapped: p.reserveCapped === true,
+      gap: i > 0 && atMs - plan.points[i - 1].at.getTime() > PLAN_GAP_MS
+    }
+  })
   const last = series[series.length - 1]
   const eventStartMs = plan.eventStart instanceof Date ? plan.eventStart.getTime() : null
   if (eventStartMs != null && eventStartMs > last.atMs) {
-    series.push({ ...last, atMs: eventStartMs })
+    // The last values carried on to the start: a deliberate join, not a gap
+    series.push({ ...last, atMs: eventStartMs, gap: false })
   }
   if (series.length < 2) return null
   if (series[series.length - 1].atMs <= dayStart || series[0].atMs >= dayEnd) return null
@@ -324,19 +361,23 @@ export function planLinesForDay(plan, dateKey, timeZone = HOUSE_TIME_ZONE) {
   for (let i = 0; i < series.length; i++) {
     const p = series[i]
     const prev = series[i - 1]
-    if (prev && prev.atMs < dayStart && p.atMs > dayStart) clipped.push(interpolate(prev, p, dayStart))
+    // Nothing to interpolate across a stretch the app left out
+    const joined = prev && !p.gap
+    if (joined && prev.atMs < dayStart && p.atMs > dayStart) clipped.push(interpolate(prev, p, dayStart))
     if (p.atMs >= dayStart && p.atMs <= dayEnd) clipped.push(p)
-    if (prev && prev.atMs < dayEnd && p.atMs > dayEnd) clipped.push(interpolate(prev, p, dayEnd))
+    if (joined && prev.atMs < dayEnd && p.atMs > dayEnd) clipped.push(interpolate(prev, p, dayEnd))
   }
   if (clipped.length < 2) return null
 
   const points = clipped.map(p => ({
     minutes: minutesOfDay(new Date(p.atMs), dateKey, timeZone),
     reservePercent: p.reservePercent,
-    holdPercent: p.holdPercent
+    holdPercent: p.holdPercent,
+    ...(p.reserveCapped ? { reserveCapped: true } : {}),
+    ...(p.gap ? { gapBefore: true } : {})
   }))
   const eventStartMinutes = eventStartMs != null && eventStartMs >= dayStart && eventStartMs <= dayEnd
     ? minutesOfDay(new Date(eventStartMs), dateKey, timeZone)
     : null
-  return { points, eventStartMinutes }
+  return { points, eventStartMinutes, ...(plan.eventExceedsBattery === true ? { eventExceedsBattery: true } : {}) }
 }

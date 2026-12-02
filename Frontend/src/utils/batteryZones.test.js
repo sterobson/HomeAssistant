@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import {
   AUTO_DEFAULT_TARGET_PERCENT,
+  DEFAULT_ZONE_ID,
+  clampAutoMinPercent,
+  hasAutoAnywhere,
+  isOutsideZonesAuto,
+  outsideZonesFromApi,
+  outsideZonesLabel,
+  outsideZonesToApi,
+  uncoveredZones,
+  zoneChartLabelFallbacks,
   hasOverlap,
   isAutoZone,
   isMinuteInZone,
@@ -100,5 +109,127 @@ describe('zonesInDrawOrder', () => {
   it('draws Auto zones first, then the rest by start', () => {
     expect(zonesInDrawOrder([eveningExport, nightImport, allDayAuto]).map(z => z.ruleId))
       .toEqual(['auto', 'night', 'evening'])
+  })
+
+  it('draws the default stand-ins before everything, even an Auto zone that starts earlier', () => {
+    const standIn = zone(DEFAULT_ZONE_ID, 600, 700, 'auto', 20, { isDefault: true })
+    const earlyAuto = zone('early', 0, 100, 'auto', 10)
+    expect(zonesInDrawOrder([nightImport, earlyAuto, standIn]).map(z => z.ruleId))
+      .toEqual([DEFAULT_ZONE_ID, 'early', 'night'])
+  })
+})
+
+describe('the outside-zones setting', () => {
+  it('is Auto at 20% when missing, whatever is missing', () => {
+    const auto20 = { behaviour: 'auto', autoMinPercent: 20 }
+    expect(outsideZonesFromApi(undefined)).toEqual(auto20)
+    expect(outsideZonesFromApi(null)).toEqual(auto20)
+    expect(outsideZonesFromApi({ rules: [] })).toEqual(auto20)
+    expect(outsideZonesFromApi({ defaultBehaviour: null, defaultAutoMinPercent: null })).toEqual(auto20)
+    expect(outsideZonesFromApi({ defaultBehaviour: 'something else' })).toEqual(auto20)
+  })
+
+  it('reads self-use, in any case, and keeps the minimum for when Auto is chosen again', () => {
+    expect(outsideZonesFromApi({ defaultBehaviour: 'selfUse', defaultAutoMinPercent: 35 })).toEqual({ behaviour: 'selfUse', autoMinPercent: 35 })
+    expect(outsideZonesFromApi({ defaultBehaviour: 'SELFUSE' }).behaviour).toBe('selfUse')
+  })
+
+  it('keeps the minimum a whole percentage from 0 to 100', () => {
+    expect(clampAutoMinPercent(250)).toBe(100)
+    expect(clampAutoMinPercent(-3)).toBe(0)
+    expect(clampAutoMinPercent('42.6')).toBe(43)
+    expect(clampAutoMinPercent('')).toBe(AUTO_DEFAULT_TARGET_PERCENT)
+    expect(clampAutoMinPercent('abc')).toBe(AUTO_DEFAULT_TARGET_PERCENT)
+    expect(clampAutoMinPercent(undefined)).toBe(AUTO_DEFAULT_TARGET_PERCENT)
+    expect(clampAutoMinPercent(0)).toBe(0)
+  })
+
+  it('is posted as the two fields the app reads, and reads back the same', () => {
+    expect(outsideZonesToApi({ behaviour: 'selfUse', autoMinPercent: 35 })).toEqual({ defaultBehaviour: 'selfUse', defaultAutoMinPercent: 35 })
+    expect(outsideZonesToApi({ behaviour: 'auto', autoMinPercent: 20 })).toEqual({ defaultBehaviour: 'auto', defaultAutoMinPercent: 20 })
+    expect(outsideZonesToApi(undefined)).toEqual({ defaultBehaviour: 'auto', defaultAutoMinPercent: 20 })
+    const state = { behaviour: 'selfUse', autoMinPercent: 55 }
+    expect(outsideZonesFromApi(outsideZonesToApi(state))).toEqual(state)
+  })
+
+  it('is labelled with the zones list wording', () => {
+    expect(outsideZonesLabel({ behaviour: 'selfUse', autoMinPercent: 20 })).toBe('Self-use')
+    expect(outsideZonesLabel({ behaviour: 'auto', autoMinPercent: 20 })).toBe('Auto, keep at least 20%')
+    expect(outsideZonesLabel({ behaviour: 'auto', autoMinPercent: 45 })).toBe('Auto, keep at least 45%')
+    expect(isOutsideZonesAuto(undefined)).toBe(true)
+  })
+
+  it('marks the default on the chart label, but not a drawn Auto zone', () => {
+    const standIn = zone(DEFAULT_ZONE_ID, 0, 1440, 'auto', 20, { isDefault: true })
+    expect(zoneActionLabel(standIn)).toBe('Auto (default), keeps at least 20%')
+    expect(zoneChartLabel(standIn)).toBe('Auto (default), keeps at least 20%')
+    expect(zoneShortChartLabel(standIn)).toBe('Auto ≥ 20%')
+    expect(zoneActionLabel(allDayAuto)).toBe('Auto, keeps at least 20%')
+  })
+
+  it('keeps the default marker in the shorter chart label while it fits', () => {
+    const standIn = zone(DEFAULT_ZONE_ID, 0, 1440, 'auto', 35, { isDefault: true })
+    expect(zoneChartLabelFallbacks(standIn)).toEqual(['Auto (default) ≥ 35%', 'Auto ≥ 35%'])
+    expect(zoneChartLabelFallbacks(allDayAuto)).toEqual(['Auto ≥ 20%'])
+    expect(zoneChartLabelFallbacks(nightImport)).toEqual(['95%'])
+    expect(zoneChartLabelFallbacks(null)).toEqual([])
+  })
+
+  it('counts as Auto for the usage boost note', () => {
+    expect(hasAutoAnywhere([nightImport], { behaviour: 'auto', autoMinPercent: 20 })).toBe(true)
+    expect(hasAutoAnywhere([nightImport], { behaviour: 'selfUse', autoMinPercent: 20 })).toBe(false)
+    expect(hasAutoAnywhere([{ action: 'auto' }], { behaviour: 'selfUse', autoMinPercent: 20 })).toBe(true)
+  })
+})
+
+describe('uncoveredZones', () => {
+  const auto20 = { behaviour: 'auto', autoMinPercent: 20 }
+  const spans = zones => zones.map(z => [z.startMinutes, z.endMinutes])
+
+  it('draws nothing when the gaps are self-use, which is how they look today', () => {
+    expect(uncoveredZones([nightImport], { behaviour: 'selfUse', autoMinPercent: 20 })).toEqual([])
+  })
+
+  it('is the whole day when there are no zones', () => {
+    const [gap] = uncoveredZones([], auto20)
+    expect(gap).toMatchObject({ ruleId: DEFAULT_ZONE_ID, startMinutes: 0, endMinutes: 1440, action: 'auto', targetPercent: 20, isDefault: true })
+  })
+
+  it('is the stretches between zones, with the minimum chosen', () => {
+    const gaps = uncoveredZones([nightImport, eveningExport], { behaviour: 'auto', autoMinPercent: 35 })
+    // 00:00-00:30 and 22:00-24:00 are one gap across midnight; 05:30-16:00 and 19:00-22:00 are the others
+    expect(spans(gaps)).toEqual([[330, 960], [1140, 1440 + 30]])
+    expect(gaps.every(g => g.targetPercent === 35 && g.isDefault)).toBe(true)
+  })
+
+  it('joins the evening and the morning into one gap that wraps past midnight, like a wrapped zone', () => {
+    const [gap] = uncoveredZones([zone('day', 360, 1320, 'export', 10)], auto20)
+    expect(spans([gap])).toEqual([[1320, 1440 + 360]])
+    expect(isMinuteInZone(1400, gap.startMinutes, gap.endMinutes)).toBe(true)
+    expect(isMinuteInZone(100, gap.startMinutes, gap.endMinutes)).toBe(true)
+    expect(isMinuteInZone(600, gap.startMinutes, gap.endMinutes)).toBe(false)
+  })
+
+  it('counts a drawn Auto zone as covering, so it keeps its own minimum', () => {
+    const gaps = uncoveredZones([zone('auto-day', 360, 1320, 'auto', 10)], auto20)
+    expect(spans(gaps)).toEqual([[1320, 1440 + 360]])
+  })
+
+  it('is empty when the zones cover the whole day', () => {
+    expect(uncoveredZones([zone('all', 0, 1440, 'export', 10)], auto20)).toEqual([])
+    expect(uncoveredZones([zone('a', 0, 700, 'import', 90), zone('b', 700, 1440, 'export', 10)], auto20)).toEqual([])
+  })
+
+  it('handles a wrapped zone', () => {
+    const gaps = uncoveredZones([zone('night', 1380, 1500, 'import', 95)], auto20)
+    // 23:00 to 01:00 is the zone, so the gap is 01:00 to 23:00
+    expect(spans(gaps)).toEqual([[60, 1380]])
+  })
+
+  it('does not change the zones it is given', () => {
+    const zones = [nightImport]
+    uncoveredZones(zones, auto20)
+    expect(zones).toEqual([nightImport])
+    expect(zoneAtMinute([...zones, ...uncoveredZones(zones, auto20)], 600)?.isDefault).toBe(true)
   })
 })

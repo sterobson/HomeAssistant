@@ -4,6 +4,7 @@ import {
   decisionStateLabel,
   decisionTooltipLines,
   decisionsQueryRange,
+  isBoostDecision,
   isVppDecision,
   localDayWindow,
   normaliseBatteryPlan,
@@ -267,9 +268,9 @@ describe('normaliseBatteryPlan', () => {
     expect(result.eventStart.toISOString()).toBe('2026-12-02T17:00:00.000Z')
   })
 
-  it('is null with no plan, no points or a cancelled event', () => {
+  it('is null with no plan, no points and no event, or a cancelled event', () => {
     expect(normaliseBatteryPlan(null)).toBeNull()
-    expect(normaliseBatteryPlan(plan({ points: [] }))).toBeNull()
+    expect(normaliseBatteryPlan(plan({ points: [], event: null }))).toBeNull()
     expect(normaliseBatteryPlan(plan({ event: { start: '2026-12-02T17:00:00Z', cancelled: true } }))).toBeNull()
   })
 
@@ -299,13 +300,14 @@ describe('planLinesForDay', () => {
   })
 
   it('clips at midnight, interpolating the values there', () => {
+    // Close together, as the app's points are (15 minutes): a step over 20 minutes is read as a stretch it left out
     const points = [
-      { at: '2026-12-02T23:00:00Z', reservePercent: 20, holdPercent: 20 },
-      { at: '2026-12-03T01:00:00Z', reservePercent: 40, holdPercent: 30 }
+      { at: '2026-12-02T23:55:00Z', reservePercent: 20, holdPercent: 20 },
+      { at: '2026-12-03T00:05:00Z', reservePercent: 40, holdPercent: 30 }
     ]
     const today = planLinesForDay(plan(points, '2026-12-03T17:00:00Z'), '2026-12-02')
     expect(today.points).toEqual([
-      { minutes: 1380, reservePercent: 20, holdPercent: 20 },
+      { minutes: 1435, reservePercent: 20, holdPercent: 20 },
       { minutes: 1440, reservePercent: 30, holdPercent: 25 }
     ])
     expect(today.eventStartMinutes).toBeNull()
@@ -313,6 +315,7 @@ describe('planLinesForDay', () => {
     const tomorrow = planLinesForDay(plan(points, '2026-12-03T17:00:00Z'), '2026-12-03')
     expect(tomorrow.points[0]).toEqual({ minutes: 0, reservePercent: 30, holdPercent: 25 })
     expect(tomorrow.points[tomorrow.points.length - 1]).toEqual({ minutes: 1020, reservePercent: 40, holdPercent: 30 })
+    expect(tomorrow.points[1]).toEqual({ minutes: 5, reservePercent: 40, holdPercent: 30 })
     expect(tomorrow.eventStartMinutes).toBe(1020)
   })
 
@@ -328,5 +331,20 @@ describe('planLinesForDay', () => {
     expect(planLinesForDay(p, '2026-12-01')).toBeNull()
     expect(planLinesForDay(p, '2026-12-03')).toBeNull()
     expect(planLinesForDay(null, '2026-12-02')).toBeNull()
+  })
+})
+
+describe('battery boost decisions', () => {
+  it('are recognised and named in the strip tooltip', () => {
+    const segments = decisionSegmentsForDay(
+      decisions(decision('2026-12-02T12:00:00Z', 'Stopped', 'boost', { reason: 'Holding now: your battery boost until 16:00' })),
+      '2026-12-02', new Date('2026-12-02T13:00:00Z'))
+    expect(isBoostDecision(segments[0])).toBe(true)
+    expect(isBoostDecision({ cause: 'zone' })).toBe(false)
+    expect(decisionTooltipLines(segments[0], '2026-12-02')).toEqual([
+      'Holding (battery stopped) (your battery boost)',
+      'Since 12:00',
+      'Holding now: your battery boost until 16:00'
+    ])
   })
 })

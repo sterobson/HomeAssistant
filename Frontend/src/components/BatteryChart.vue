@@ -89,19 +89,7 @@
     <!-- The canvas gets its own box below the toggles (the chart sizes itself to its parent, so with the toggles in the
          same parent it ran as far below it as the toggles are tall, and over whatever sits under this component) -->
     <div v-else class="chart-canvas-area">
-      <Line ref="chartRef" :data="chartData" :options="chartOptions" :plugins="[vppEventPlugin, usageBoostPlugin, batteryDecisionsPlugin, zoneRenderingPlugin, zoneInteractionPlugin]" />
-      <div
-        v-if="stripTooltip"
-        class="decision-tooltip"
-        role="tooltip"
-        :style="{ left: `${stripTooltip.left}px`, top: `${stripTooltip.top}px` }"
-      >
-        <div
-          v-for="(line, index) in stripTooltip.lines"
-          :key="index"
-          :class="index === 0 ? 'decision-tooltip-title' : 'decision-tooltip-line'"
-        >{{ line }}</div>
-      </div>
+      <Line ref="chartRef" :data="chartData" :options="chartOptions" :plugins="[vppEventPlugin, usageBoostPlugin, batteryOverridePlugin, batteryDecisionsPlugin, zoneRenderingPlugin, zoneInteractionPlugin]" />
     </div>
   </div>
 </template>
@@ -119,7 +107,9 @@ import {
   zoneAtMinute,
   zoneChartLabel,
   zoneShortChartLabel,
-  zonesInDrawOrder
+  zonesInDrawOrder,
+  zoneChartLabelFallbacks,
+  uncoveredZones
 } from '../utils/batteryZones.js'
 import { drawAutoZoneArea, drawAutoZoneFloor } from '../utils/batteryZonesCanvas.js'
 import { netCostPence, vppEarningsPence, vppEventLabel, VPP_ESTIMATE_NOTE } from '../utils/vppEvents.js'
@@ -131,10 +121,12 @@ import {
   PLAN_RESERVE_DASH,
   decisionStripRect,
   drawDecisionStrip,
+  drawEventMarker,
   drawPlanLines,
   drawPlannedStrip,
   lineSwatch
 } from '../utils/batteryDecisionsCanvas.js'
+import { planLegendLabels } from '../utils/vppReserve.js'
 import {
   Chart as ChartJS,
   LinearScale,
@@ -149,6 +141,7 @@ import {
 } from 'chart.js'
 import { chartSizeDiagnostics } from '../utils/chartDiagnostics.js'
 import { chartPixelRatioGuard } from '../utils/chartPixelRatioGuard.js'
+import { bridgeStripTooltip, registerChartTooltip, sharedTooltip } from '../utils/chartTooltip.js'
 
 ChartJS.register(
   LinearScale,
@@ -163,6 +156,7 @@ ChartJS.register(
   chartSizeDiagnostics,
   chartPixelRatioGuard
 )
+registerChartTooltip()
 
 const props = defineProps({
   pricingData: {
@@ -213,6 +207,13 @@ const props = defineProps({
     type: Set,
     default: () => new Set()
   },
+  // What happens at times no zone covers: { behaviour: 'auto' | 'selfUse', autoMinPercent }. With Auto, the gaps are
+  // drawn as Auto zones marked as the default (utils/batteryZones.js → uncoveredZones); they are drawn only, so a click
+  // on a gap still starts a new zone.
+  outsideZones: {
+    type: Object,
+    default: null
+  },
   // Axle VPP events on this day, already mapped to minutes of the day (utils/vppEvents.js → vppBandsForDay):
   // [{ startMinutes, endMinutes, direction, optedOut }]
   vppBands: {
@@ -225,6 +226,12 @@ const props = defineProps({
     type: Array,
     default: () => []
   },
+  // The owner's quick battery overrides on this day (utils/batteryOverrides.js → overrideBandsForDay), as minutes of the day:
+  // [{ id, kind, label, startMinutes, endMinutes }]. Marked as a faint teal band with its name; draw-only.
+  overrideBands: {
+    type: Array,
+    default: () => []
+  },
   // What the battery controller did over the day, as minutes of the day (utils/batteryDecisions.js →
   // decisionSegmentsForDay), drawn as a strip under the Battery % plot.
   decisionSegments: {
@@ -234,6 +241,12 @@ const props = defineProps({
   // The controller's plan for the next VPP export event on this day (planLinesForDay), or null:
   // { points: [{ minutes, reservePercent, holdPercent }], eventStartMinutes }
   vppPlan: {
+    type: Object,
+    default: null
+  },
+  // What Auto plans for the next event, inside an Auto zone where there are no reserve lines (utils/vppReserve.js →
+  // autoEventMarker): { minutes, percent, label } on this day, or null. Drawn as a ring on the predicted line.
+  eventMarker: {
     type: Object,
     default: null
   },
@@ -372,8 +385,15 @@ watch(() => props.vppBands, () => {
   chartRef.value?.chart?.update('none')
 })
 
+// The zones as drawn: the gaps' stand-ins (Auto by default, first, so everything else paints over them), then the zones.
+// Clicks, hover and drags use props.zones alone.
+function zonesToDraw() {
+  const gaps = props.outsideZones ? uncoveredZones(props.zones, props.outsideZones) : []
+  return gaps.length > 0 ? [...gaps, ...props.zones] : props.zones
+}
+
 // Force chart re-render when zones change (vue-chartjs only watches data/options)
-watch(() => props.zones, () => {
+watch(() => [props.zones, props.outsideZones], () => {
   chartRef.value?.chart?.update('none')
 }, { deep: true })
 
@@ -644,6 +664,83 @@ watch(() => props.boostBands, () => {
   chartRef.value?.chart?.update('none')
 })
 
+// The owner's quick battery overrides (charge now, hold, discharge, don't export) as a faint teal band over the time they cover,
+// edged with solid lines (the usage boosts' are dotted), and named in a small pill at the top of the plot. Draw-only, like the
+// VPP and boost bands, so the zone interactions are untouched.
+const OVERRIDE_COLOUR = '#16a085'
+
+const hasVisibleOverrideBands = computed(() =>
+  MINUTE_AXIS_MODES.includes(props.chartMode) && props.overrideBands.length > 0
+)
+
+const batteryOverridePlugin = {
+  id: 'batteryOverrides',
+
+  beforeDatasetsDraw(chart) {
+    if (!hasVisibleOverrideBands.value) return
+    const { ctx, chartArea } = chart
+    if (!chartArea || !chart.scales.x) return
+    ctx.save()
+    for (const band of props.overrideBands) {
+      const { left, right } = boostBandPixels(chart, band)
+      if (right <= left) continue
+      ctx.globalAlpha = props.chartMode === 'battery' ? 0.12 : 0.07
+      ctx.fillStyle = OVERRIDE_COLOUR
+      ctx.fillRect(left, chartArea.top, right - left, chartArea.bottom - chartArea.top)
+      ctx.globalAlpha = 0.8
+      ctx.strokeStyle = OVERRIDE_COLOUR
+      ctx.lineWidth = 1.5
+      ctx.beginPath()
+      ctx.moveTo(left, chartArea.top)
+      ctx.lineTo(left, chartArea.bottom)
+      ctx.moveTo(right, chartArea.top)
+      ctx.lineTo(right, chartArea.bottom)
+      ctx.stroke()
+    }
+    ctx.restore()
+  },
+
+  afterDatasetsDraw(chart) {
+    if (!hasVisibleOverrideBands.value) return
+    const { ctx, chartArea } = chart
+    if (!chartArea || !chart.scales.x) return
+    ctx.save()
+    ctx.font = 'bold 10px sans-serif'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    for (const band of props.overrideBands) {
+      const { left, right } = boostBandPixels(chart, band)
+      if (right <= left) continue
+      const text = band.label
+      const pillW = ctx.measureText(text).width + 10
+      const pillH = 14
+      // Too narrow for its name: leave it to the band, rather than a label wider than what it names
+      if (right - left < pillW * 0.6) continue
+      const centerX = Math.max(chartArea.left + pillW / 2, Math.min(chartArea.right - pillW / 2, (left + right) / 2))
+      const pillY = chartArea.top + 26
+      ctx.globalAlpha = 1
+      ctx.fillStyle = themeColors.value.bgTertiary
+      ctx.strokeStyle = OVERRIDE_COLOUR
+      ctx.lineWidth = 1
+      ctx.beginPath()
+      if (ctx.roundRect) {
+        ctx.roundRect(centerX - pillW / 2, pillY, pillW, pillH, 4)
+      } else {
+        ctx.rect(centerX - pillW / 2, pillY, pillW, pillH)
+      }
+      ctx.fill()
+      ctx.stroke()
+      ctx.fillStyle = themeColors.value.textPrimary
+      ctx.fillText(text, centerX, pillY + pillH / 2 + 0.5)
+    }
+    ctx.restore()
+  }
+}
+
+watch(() => props.overrideBands, () => {
+  chartRef.value?.chart?.update('none')
+})
+
 // --- Battery decisions plugin ---
 // The "what the battery did" strip just below the Battery % plot (utils/batteryDecisions.js), with its own HTML
 // tooltip, and the controller's VPP plan as a dashed reserve line and a dotted hold line on the battery % axis.
@@ -658,9 +755,11 @@ const hasPlanLines = computed(() =>
   props.chartMode === 'battery' && !!props.vppPlan && Array.isArray(props.vppPlan.points) && props.vppPlan.points.length >= 2
 )
 
-// The strip's tooltip: { left, top, lines } in the container's pixels, or null. Only the template reads it.
+// The strip's tooltip: { left, top, lines } in the container's pixels, or null. It is shown by the app's shared tooltip
+// (utils/chartTooltip.js), which keeps it from overlapping the chart's own and gives it a close button.
 const stripTooltip = ref(null)
 const STRIP_TOOLTIP_HALF_WIDTH = 120
+watch(stripTooltip, value => bridgeStripTooltip(chartRef.value?.chart, value), { flush: 'sync' })
 const STRIP_EVENTS = ['mousemove', 'click', 'touchstart', 'touchmove']
 
 function decisionColours() {
@@ -671,13 +770,14 @@ function decisionColours() {
     stopped: c.textSecondary,
     selfUse: c.textSecondary,
     vpp: c.vppExport,
+    boost: OVERRIDE_COLOUR,
     labelBackground: c.bgTertiary,
     labelText: c.textPrimary
   }
 }
 
 // Repaint when the decisions or plan change: both are drawn by the plugin, not datasets.
-watch(() => [props.decisionSegments, props.plannedSegments, props.vppPlan], () => {
+watch(() => [props.decisionSegments, props.plannedSegments, props.vppPlan, props.eventMarker], () => {
   chartRef.value?.chart?.update('none')
 })
 
@@ -725,6 +825,11 @@ const batteryDecisionsPlugin = {
     if (!chartArea || !scales.x) return
     if (hasPlanLines.value && scales.yCharge) {
       drawPlanLines(ctx, chartArea, scales.x, scales.yCharge, props.vppPlan, themeColors.value.vppExport)
+    }
+    if (props.chartMode === 'battery' && props.eventMarker && scales.yCharge) {
+      const c = themeColors.value
+      drawEventMarker(ctx, chartArea, scales.x, scales.yCharge, props.eventMarker,
+        { colour: c.vppExport, labelBackground: c.bgTertiary, labelText: c.textPrimary })
     }
     if (hasDecisionStrip.value) {
       const colours = decisionColours()
@@ -794,7 +899,7 @@ const zoneRenderingPlugin = {
   beforeDatasetsDraw(chart) {
     if (props.chartMode !== 'battery') return
 
-    const zones = props.zones
+    const zones = zonesToDraw()
     const ctx = chart.ctx
     const chartArea = chart.chartArea
     const xScale = chart.scales.x
@@ -976,7 +1081,7 @@ const zoneRenderingPlugin = {
   afterDatasetsDraw(chart) {
     if (props.chartMode !== 'battery') return
 
-    const zones = props.zones
+    const zones = zonesToDraw()
     const ctx = chart.ctx
     const chartArea = chart.chartArea
     const xScale = chart.scales.x
@@ -1024,7 +1129,7 @@ const zoneRenderingPlugin = {
       if (isAuto) {
         // The floor it keeps and its label; no arrow
         drawAutoZoneFloor(ctx, chartArea, { startPx, endPx, floorY: targetY },
-          isLargest ? zoneChartLabel(zone) : null, zoneShortChartLabel(zone), {
+          isLargest ? zoneChartLabel(zone) : null, zoneChartLabelFallbacks(zone), {
             colour: themeColors.value.auto,
             labelBackground: themeColors.value.bgTertiary,
             labelText: themeColors.value.textPrimary
@@ -1155,7 +1260,8 @@ const zoneRenderingPlugin = {
       // Boundary type icons at zone edges (an Auto zone's along the bottom, like an import zone's)
       const iconSize = 14
       const iconPad = 3
-      const edges = [
+      // None for the default's gaps: their edges are the neighbouring zones' edges, which carry the icons
+      const edges = seg.isDefault ? [] : [
         { px: startPx, type: seg.startTimeType },
         { px: endPx, type: seg.endTimeType }
       ]
@@ -2363,9 +2469,10 @@ const chartData = computed(() => {
       // No points: they exist so the legend names the plan's lines, which batteryDecisionsPlugin draws.
       const colour = themeColors.value.vppExport
       const legendOnly = { data: [], borderColor: colour, backgroundColor: colour, borderWidth: 2, pointRadius: 0, yAxisID: 'yCharge' }
+      const labels = planLegendLabels(props.vppPlan)
       datasets.push(
-        { ...legendOnly, label: 'VPP reserve', borderDash: PLAN_RESERVE_DASH, pointStyle: planSwatches.value.reserve, order: 12 },
-        { ...legendOnly, label: 'Holds at', borderDash: PLAN_HOLD_DASH, pointStyle: planSwatches.value.hold, order: 13 }
+        { ...legendOnly, label: labels.reserve, borderDash: PLAN_RESERVE_DASH, pointStyle: planSwatches.value.reserve, order: 12 },
+        { ...legendOnly, label: labels.hold, borderDash: PLAN_HOLD_DASH, pointStyle: planSwatches.value.hold, order: 13 }
       )
     }
   }
@@ -2635,13 +2742,7 @@ const chartOptions = computed(() => {
       }
     },
     tooltip: {
-      enabled: true,
-      backgroundColor: themeColors.value.bgTertiary,
-      titleColor: themeColors.value.textPrimary,
-      bodyColor: themeColors.value.textSecondary,
-      borderColor: themeColors.value.borderColor,
-      borderWidth: 1,
-      padding: 12,
+      ...sharedTooltip,
       displayColors: true,
       callbacks: {
         title: function (items) {
@@ -2792,28 +2893,6 @@ const chartOptions = computed(() => {
   align-items: center;
   justify-content: center;
   transition: background 0.15s, color 0.15s, border-color 0.15s;
-}
-
-.decision-tooltip {
-  position: absolute;
-  z-index: 10;
-  transform: translate(-50%, -100%);
-  max-width: 240px;
-  width: max-content;
-  padding: 0.45rem 0.6rem;
-  background: var(--bg-tertiary);
-  color: var(--text-secondary);
-  border: 1px solid var(--border-color);
-  border-radius: 6px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
-  font-size: 0.75rem;
-  line-height: 1.35;
-  pointer-events: none;
-}
-
-.decision-tooltip-title {
-  color: var(--text-primary);
-  font-weight: 600;
 }
 
 .view-mode-btn:hover {

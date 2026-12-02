@@ -32,14 +32,20 @@
     <Compile Include="..\App\Shared\Energy\VppEventDto.cs" Link="Shared\Energy\VppEventDto.cs" />
     <Compile Include="..\App\Shared\Energy\AxleStatusDto.cs" Link="Shared\Energy\AxleStatusDto.cs" />
     <Compile Include="..\App\Shared\Energy\BatteryDecisionDto.cs" Link="Shared\Energy\BatteryDecisionDto.cs" />
+    <Compile Include="..\App\Shared\Notifications\PushNotificationDtos.cs" Link="Shared\Notifications\PushNotificationDtos.cs" />
+    <Compile Include="..\App\Shared\Notifications\NotificationSettings.cs" Link="Shared\Notifications\NotificationSettings.cs" />
     <Compile Include="..\App\Shared\Energy\BatteryScenarioDto.cs" Link="Shared\Energy\BatteryScenarioDto.cs" />
     <Compile Include="..\App\Shared\Energy\ForecastTuningDto.cs" Link="Shared\Energy\ForecastTuningDto.cs" />
+    <Compile Include="..\App\Shared\Energy\BatteryHealthDto.cs" Link="Shared\Energy\BatteryHealthDto.cs" />
+    <Compile Include="..\App\Shared\Energy\BatteryHealthSummarizer.cs" Link="Shared\Energy\BatteryHealthSummarizer.cs" />
+    <Compile Include="..\App\Shared\Energy\TariffWhatIfDto.cs" Link="Shared\Energy\TariffWhatIfDto.cs" />
   </ItemGroup>
 
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="Azure.Data.Tables" Version="12.9.1" />
     <PackageReference Include="Azure.Storage.Blobs" Version="12.26.0" />
+    <PackageReference Include="Lib.Net.Http.WebPush" Version="3.3.1" />
     <PackageReference Include="Microsoft.ApplicationInsights.WorkerService" Version="2.23.0" />
     <PackageReference Include="Microsoft.Azure.Functions.Worker" Version="2.51.0" />
     <PackageReference Include="Microsoft.Azure.Functions.Worker.ApplicationInsights" Version="2.50.0" />

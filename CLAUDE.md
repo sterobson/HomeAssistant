@@ -557,6 +557,23 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   Two thresholds, deliberately: export zones may not go below the **reserve** (event + house draw until then), but the
   battery is only **stopped** below the **hold** level (the event alone), since a stopped battery feeds the house
   nothing and stopping at the reserve would import at peak to protect energy the event can't use.
+- **The chart's reserve and hold lines only describe what the overlay does (2026-12-02, built, not deployed).** A house with a
+  15 kWh battery in an Auto zone saw the reserve flat at 100% all day and took it for the planner's aim. It was the cap:
+  `VppHouseLoadKw` (a fixed 1.0 kW for every house) × the hours until the event, added to the event's energy, passes a 15 kWh
+  battery about five hours out (66% needed at the start; 14:30 for a 19:30 event), and with Flux-like prices (import never below
+  export, so no slot counts as "cheap" to charge in) nothing takes any of it off. `VppEventPlanner.Forecast` now says when a step
+  was clamped (`VppForecastPoint.ReserveCapped`) and `EventExceedsBattery` when the event alone is more than the battery (pinned
+  by `KevinsReserve_*` in `VppTests`). Under an Auto zone the overlay only adds the discharge during the event, so
+  `PublishPlanIfDue` publishes **no points when the event starts in an Auto zone**, and leaves out the stretches before it
+  that fall in one (`ChartPoints`, using `RuleAt` on the zones cached by each pass, `_resolvedZones`; an edit to an Auto zone
+  republishes at once); the page marks the Auto plan's own charge at the event's start instead, from its half-hour slots, and
+  also hides lines inside Auto zones itself as a guard against an older app (see [Frontend/README.md](Frontend/README.md)).
+  The event's size is from the live export limit (`MaximumExportRateW`, the number entity in device settings) and the
+  configured capacity (0 = no plan at all, no default); the only fallback is 3.68 kW when the limit reads 0, unavailable or
+  unconfigured, which `ResolveExportLimitW` warns about once per outage, and `LogEventSizeOnce` logs each event's size
+  (kWh, % at the start, whether it exceeds the battery). Usage boosts (`VppBatteryFacts.Boosts`) add to the event's energy
+  and to the run-up's draw before the cap is judged, so a boost can push the reserve to the cap and flag it
+  (`ABoost*` in `VppTests`). **Still a guess for other houses: the fixed 1 kW house draw.**
 - **A rate the live sensor switches to lasts as long as Home Assistant's half hours say** (2026-12-02, HOME-ASSISTANT.md
   gotcha 41; committed, not deployed). The end is fixed when the sensor flips: a dispatch Octopus extends afterwards is not
   picked up by the override (Auto still prices it cheap through `planned_dispatches`), and if HA's rates have not caught up
@@ -613,7 +630,7 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   £467, Auto with wear £498 (45 kWh solar lost, 61 cycles). Cost = imports − exports − 100p × net export in VPP events; charge left at the end is
   worth the cheapest import price (valuing it at the last slot's price made it hoard and buy at the peak). Plans with
   use × 1.1 and solar as forecast (solar × 0.9 lost ~50 kWh more solar in the replay; owner chose none, 2026-12-01), a 0.3p cost per change of action. Slots outside the Auto zone follow their zone (none:
-  self-use). [AutoPlanService](Backend/App/Services/Energy/Auto/AutoPlanService.cs) re-plans every pass, at most once a
+  the outside-zones default: Auto unless the owner chose self-use, see "Outside zones" below). [AutoPlanService](Backend/App/Services/Energy/Auto/AutoPlanService.cs) re-plans every pass, at most once a
   minute (at once when the car starts or stops), from: the past week's solar and use from the stored energy history
   (hourly), the car's own energy (charger current × 230 V, recorder) taken out of use, Open-Meteo's sunlight (hourly,
   [OpenMeteoClient](Backend/App/Services/Energy/Auto/OpenMeteoClient.cs), `zone.home`'s location; none: last week's
@@ -626,14 +643,40 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   writes from `analysis/battery/history.json`, not that cache itself). The planner allocates its working buffers once per
   plan: a `stackalloc` inside the slot loop is never freed until return and would overflow NetDaemon's 1 MB thread stack on a
   long plan (CA2014; `ALongPlan_DoesNotOverflowAOneMegabyteStack` plans 360 slots on such a thread).
+- **Outside zones: what the battery does where no zone covers** (owner, 2026-12-02: "Auto will be the default"; built,
+  not deployed). `BatteryZoneRules.DefaultBehaviour` (`SelfUse` | `Auto`) and `DefaultAutoMinPercent` (0–100, 20) ride
+  in the battery rules blob (`defaultBehaviour: "auto" | "selfUse"`, `defaultAutoMinPercent`; `BatteryZoneRulesDto`, the
+  Functions copy, `BatteryRuleMapper`, the local cache file). **Missing means Auto at 20%**, applied in
+  `BatteryRuleMapper.MapFromDto`; a bare `new BatteryZoneRules()` is `SelfUse` (what "no rules loaded yet" and most
+  tests mean), so the mapper is where the default lives. **Deploying this changes every house's gaps to Auto** once that
+  house's app has it: that includes Kevin's, whose app updates from the website, and a house with no blob at all. A
+  house cannot opt out first through the page, since under the deploy order (Functions, the app, the website) the page
+  with the choice arrives last; its owner can only choose self-use afterwards. Opening the new page also writes the
+  explicit `auto`/20 into that house's blob (a failed load does not: until the two fields have come from the API, the
+  cache or the owner, a save omits them and the Functions app keeps what is stored). Until a house's app updates, the older app ignores both fields and keeps self-use
+  while the updated page draws Auto (default) in the gaps. **One rule everywhere**: `BatteryControlService.ZoneAt`
+  returns the best drawn zone, else `DefaultZone(rules)` (a stand-in `ResolvedZone`: Auto, all day, `IsDefault`, empty
+  `RuleId`, null for self-use), and `IsAutoAt` (static, and an instance one taking a local time) is the one answer to "is
+  this time Auto?". It is never put in the resolved zone list, because `FindBestZone`'s "higher target wins" would let a
+  default at 20% beat a drawn Auto zone at 10%: a drawn zone of any kind, a drawn Auto zone with its own minimum, always
+  wins. Used by `SetBatteryState` (so `isAuto`, the VPP overlay's "only Discharge applies in Auto", `GetAutoSlotAsync`
+  and the `auto` decision cause follow), `RuleAt` (so the Auto plan and the 7-day projection treat a gap as free), and
+  `ProjectionFloorPercent` (the default's minimum counts only if some minute is uncovered, `HasUncoveredTime`). Also:
+  `PublishPlanIfDue` publishes the plan slots when the default is Auto, a rules update forces the Auto plan to be re-made,
+  and with the default Auto and no plan to follow (no capacity or charge reading) a decision is cause `default` with
+  its own reason, never `zone`, and `ZoneRuleId` is null for the default. **A session changing how the VPP reserve is
+  published "when the event lies in an Auto zone" must ask `IsAutoAt`**, not look for Auto rules. The page: see
+  [Frontend/README.md](Frontend/README.md) ("Outside zones"). Tests: `DefaultBehaviourTests`, `batteryZones.test.js`.
+  The Functions app validates the two fields and, when a save omits both (an older page), keeps the stored ones
+  (`BatteryDefaultSettings`; no tests: `Backend/Tests` covers the NetDaemon app only).
 - **The 7-day projection** (owner, 2026-12-02): the battery page predicts the rest of today and the next 7 days
   ("use the model and incorporate average usage, expected solar, expected behaviour if we're in auto mode, and
   account for any VPP events"). `AutoPlanService.GetProjectionAsync` runs the same `AutoPlanner` from the real charge
   over half-hour slots to the end of the local day +7 (`ProjectionDays` = 8; `BuildSlots` is shared with the Auto plan,
   which still runs to the end of tomorrow and is what controls the battery), **whether or not there is an Auto
-  zone**: the slot rules come from `BatteryControlService.RuleAt` (Auto zone free, manual zones fixed, none self-use;
+  zone**: the slot rules come from `BatteryControlService.RuleAt` (Auto zone free, manual zones fixed, no zone the outside-zones default: free if Auto, else self-use;
   the zones repeat daily because their minutes wrap), so with no Auto zone it shows what the manual rules do, and its
-  floor is the Auto zone's target or else the inverter's `MinDischargePercent`. Inputs: `SolarForecaster` on Open-Meteo's
+  floor is the Auto zone's target (the default's minimum counts too, where some time is uncovered) or else the inverter's `MinDischargePercent`. Inputs: `SolarForecaster` on Open-Meteo's
   now 8 forecast days (an hour without a sunlight forecast falls back to last week's average), `LoadForecaster`,
   `PriceAt` (now repeats the last known day's local pattern however far past; it used to stop after 3 days and would
   have held the last price flat), Octopus planned dispatches, and VPP export events. **The car is not forecast on its own**: only
@@ -675,7 +718,7 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   `AutoPlanner.LoadMargin` as the car's is so the planned use holds exactly the boost's kWh, and records it in
   `AutoSlot.BoostKwh` (and the boost's whole size in `BoostTotalKwh`). **Both** the plan the controller follows and the
   projection include it (unlike the expected car charging, which is the projection's alone), whether or not there is an Auto
-  zone; but only an Auto zone can act on it: outside one the slot's rule fixes the action, so the boost changes the
+  zone; but only Auto (a drawn zone, or the gaps under the outside-zones default) can act on it: elsewhere the slot's rule fixes the action, so the boost changes the
   predicted use and nothing else (the modal says so). Unlike the car it does not hold the battery. The planner's reasons name it
   where it is why charge is bought or kept ("Charging at 7.6p for your 6 kWh boost at 16:00, when power costs 35.6p",
   "Keeping charge for your 6 kWh boost at 16:00, when power costs 35.6p", "Self-use: the battery covers the house and your 6
@@ -695,6 +738,60 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   `BatteryProjectionPointDto`). Tests: `UsageBoostTests` (including the controller re-planning). The frontend is in
   [Frontend/README.md](Frontend/README.md) ("Usage boosts"). Not seen with a real inverter or house; replayed only against a
   stub API in the browser.
+- **Battery boosts: the usage boost and the action boosts are one feature** (owner, 2026-12-02: "these should be merged with the boosts"; the action
+  kinds are built, **not yet deployed or tried on a real inverter**: tested with fakes only, and the page seen against a stub API at 375x812 and
+  desktop size). The one list `battery.usageBoosts` (above) holds every kind, each entry with an optional **`kind`**: `usage` (the default: **a
+  missing kind is usage, so every boost saved before kinds keeps working**) or one of the **action kinds** `charge`, `hold`, `discharge`, `noExport`, which
+  take over the battery between `start` and `end`. Action entries add `targetPercent?` and `created`; they use no `kwh`. The setting's name stays
+  `usageBoosts` (renaming would have broken the deploy order for no gain): no migration, no second read path. The Functions app drops finished ones of
+  **any** kind in the same `UsageBoostRetention` call; its `UsageBoostDto` copy must know `kind`, `targetPercent` and `created` or a save drops them.
+  The code calls the action kinds "overrides" (their first name): [Overrides/BatteryOverrides.cs](Backend/App/Services/Energy/Overrides/BatteryOverrides.cs)
+  (pure: reading the list's action entries, which is in force, reasons) and [BatteryOverrideRules.cs](Backend/App/Services/Energy/Overrides/BatteryOverrideRules.cs)
+  (what each kind asks of the battery). `UsageBoosts.Current` reads only the usage entries, `BatteryOverrides.Current` only the action ones. **Wording:**
+  the page and the app's reasons say "battery boost" ("Charging now: your battery boost until 12:00"), so it is not confused with the heating page's
+  boosts; the decision cause is `boost`.
+  - **Overlaps.** *Usage boosts may overlap anything* (each other, any action boost) and add up in the slots they share, as before. *Action boosts cannot conflict
+    with each other in the same time, and the **newest wins**, it is not refused* (decision, 2026-12-02: a quick tap should just work, and the page says what it
+    did): charge, hold and discharge are alternatives; "don't export" goes with charge and hold but not with discharge; two of a kind conflict. When one is
+    added the page trims, splits or drops the older one and says so (`addOverride`: "Hold until 16:00 pauses for this, then carries on", "… ends when this
+    starts", "… is replaced") and stamps the new one `created` now (an edit counts as new). The app resolves any leftover conflict itself by `created`
+    (`BatteryOverrides.At`), so two devices cannot leave it ambiguous.
+  - **What each action kind does.** *Charge now*: force charge up to `targetPercent` (default 100); at the level it falls back to self-use (or the car stop),
+    and is not started again until 2% below it, as a zone is not. With no charge reading it never starts a charge (as a zone does not) but keeps one
+    already running. *Hold*: `Stopped`. *Discharge now*: force discharge down to `targetPercent` (default the inverter's `minDischargePercent`, else 20); never
+    blind and never into the car. *Don't export*: whatever else decided stands, minus `ForceDischarging` and `FeedInPriority` (both become self-use, or
+    `Stopped` while the car charges): no battery energy to the grid and no feed-in first. Solar surplus the battery cannot take still exports.
+  - **Priority.** `SetBatteryState` applies an action boost *after* the zone, Auto and VPP decisions and *before* `BatteryWriteGuard.Assess`, so it beats all three
+    (and the "default behaviour" outside zones, which is a zone-layer decision), and the inverter guard judges its command like any other
+    (`AnInverterThatRevertsAnOverridesCommand_IsStillHeldBack_ByTheWriteGuard`). The **car-charging stop** yields only to *Charge now* below its level (as a
+    zone charge already did); *Hold*, *Discharge* and *Don't export* keep it. `SetMaxChargeCurrentHeadroom` is untouched.
+  - **Decision for a VPP export event: the action boost wins** (the owner's suggestion, taken). A hold, charge or "don't export" over an event means the
+    battery does not export into it and the event earns nothing for that time (the plan does not count it either: `IsVppExport` is cleared in those slots, so
+    the projection's hour is not marked VPP); a *discharge* boost still exports into it. The decision record says what it replaced ("Holding now: your battery
+    boost until 18:00 (instead of the VPP export event at 16:00)"), the app logs a warning once per event and boost, and the page warns **before** saving (a
+    confirm on the quick actions, a note in the editor) and in the banner. A *usage* boost never conflicts with an event: it is extra use, counted as house draw.
+  - **Decisions.** Recorded with cause `boost`, and when an action boost **starts, changes or ends**, not only when the commanded state changes
+    (`_overrideDecisionKey`; the key holds the kind, end and level, so editing a running one records the new reason), so a "don't export" over self-use, or a
+    cancel that changes nothing, still gets its row on the strip, with no write to the inverter.
+  - **The plan follows.** `AutoPlanService.BuildSlotsWithCar` reads the action entries from the settings (`ReadOverridesAsync`, beside the usage boosts) and fixes each
+    slot's rule by *instant*, not by wall-clock minute like zones: `SlotRule.OwnerOverride(inner, noExport, label, byMode)` (`HoldOnly` is new; charge and discharge
+    reuse `ChargeTo` and `ExportTo`), which `AutoPlanner.Allowed` honours over a VPP export slot, and `Explain` names. Slots are **cut at each boost's start and
+    end**, so a 12:37-14:07 hold is exact in the plan and the projection. `RuleAt` and the zone branches are not touched. The what-if's "no export" rewrites a
+    discharge boost to self-use (`ProjectionScenario.WithoutExport`). Known imprecision: like a charge zone, the plan can run one slot's charge past a charge
+    boost's level (the controller itself stops at it).
+  - **Re-planning at once.** The `SettingsUpdated` handler compares the usage-boost key *and* the action-boost key (`BatteryOverrides.Key`), forces the Auto plan and the
+    projection, and runs a pass; a wake-up is scheduled at the next start or end of any action boost (`ScheduleOverrideWake`, 1 s after) and forces both plans too.
+    Unreadable settings mean no boosts, never an exception out of the pass. Pinned through the real `AutoPlanService` for the live plan, the projection and the what-if.
+  - **Page.** One control: [BatteryBoostBar.vue](Frontend/src/components/BatteryBoostBar.vue) (one banner for whatever is active, of any kind, the quick actions, and
+    "Add boost…") and one modal, [BatteryBoostModal.vue](Frontend/src/components/BatteryBoostModal.vue) (one list of every kind with edit and cancel, and a form where
+    you choose the kind). The old "Add usage boost" button, `UsageBoostModal` and the separate usage notices are gone. See [Frontend/README.md](Frontend/README.md).
+  - **Known limit: a stale tab can undo a boost.** `changeBoosts` fetches the settings afresh before it merges, so adding, editing or cancelling a boost is safe; but every
+    *other* save in `useDeviceSettings` (boiler path, car windows, device rules...) merges into the copy that tab holds and does not refetch, so a tab left open since
+    before a boost was set or cancelled can bring a cancelled one back, or drop a new one, the next time it saves something else. Action boosts move the inverter,
+    so a follow-up should make every `save*` refetch first (or the Functions app merge the list itself). The page reloads the settings on `device-settings-changed`,
+    which narrows the window a lot.
+  - **Not built / not done:** no "Discharge now" quick action (it is in the editor: exporting is a deliberate choice); not seen on a real inverter; an action boost
+    ending at a boundary is acted on up to ~1 s late (the wake-up delay).
 - **"What if?" scenarios** (owner, 2026-12-02; built, not yet deployed; **run end to end on 2026-12-02 in LocalEnv**: a
   slider in the web page, the local Functions app on Azurite and the SignalR emulator, and the real NetDaemon app on the
   real devices behind the guard, which planned the week with the changed inputs in 10–16 ms in a Release build and answered
@@ -723,6 +820,59 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   VPP bands and the planned-VPP lines still come from the real events while a no-export what-if is shown. Tests:
   `BatteryScenarioTests`, `scenario.test.js`. The DTO is [BatteryScenarioDto.cs](Backend/App/Shared/Energy/BatteryScenarioDto.cs),
   linked into Functions (it re-checks the ranges). Frontend: see [Frontend/README.md](Frontend/README.md) ("What if?").
+- **Tariff what-if** (owner, 2026-12-02; built, not deployed; the real NetDaemon host was **not** run: see "How it was checked" below):
+  the battery page's "Tariff what-if" panel prices a past month on other Octopus tariffs with the same use, next to what the house paid. Same
+  route as the What if? sliders: `POST tariff-whatif` (Functions checks it, relays `tariff-whatif-request`),
+  [TariffWhatIfService](Backend/App/Services/Energy/Tariffs/TariffWhatIfService.cs) answers with several `tariff-whatif-result` messages through
+  `POST tariff-whatif/result` (the first as soon as the repriced figures are known, then one per tariff as its battery plan finishes, the last with
+  `final`; each carries everything so far), and nothing is stored. It reads only: the month's stored hourly history, Octopus's **public** product
+  and rate endpoints (never the account API or the owner's key), and Home Assistant's Octopus entities for the house's tariff code. It sends nothing to
+  Home Assistant or the inverter. One at a time, at least 5 s apart. Planning runs on a thread of its own, one tariff at a time (one core at most); it asks for the lowest
+    priority, which Linux, where the add-on runs, may ignore, and its effect on the controller on the house's host has not been measured.
+  - **Region** is the last letter of the house's tariff code (`TariffRegion`), read from the `tariff_code`/`tariff` attribute of the Octopus
+    integration's entities (`DetectTariffCodes`); the page can override it. The code also marks which row is "Your tariff" (`TariffCatalog.FamilyOf`).
+  - **Tariffs** are seven rows (`TariffCatalog`): Intelligent Go, Go, Flux (paired with Flux export), Agile (with Agile Outgoing), Cosy, Tracker, Flexible, the
+    rest with Outgoing Octopus (the flat variable export the house is on, 12p; the owner asked for "Outgoing Fixed", the current 12-month SEG product, which pays 4.1p, so it is a toggle) or, if asked, Outgoing Fixed. The products are those **available at the
+    start of the month** (`/v1/products/?available_at=`), by code prefix and direction, variable before fixed, newest first; asking for today's versions
+    priced November on tariffs that did not exist yet. A tariff with no product, no region, or rates that do not cover the whole month (or no standing
+    charge) is shown **unavailable with the reason, never priced at 0p** (Tracker has no listed product at all as of 2026-12-02).
+  - **Two figures per tariff.** *Repriced*: each half hour's **net** grid energy at that tariff's rates (the history is hourly and net: gross import and export
+    are not stored, only costs integrated from them, so this is close, not exact), plus the standing charge for every day. *Planned*: the real solar and
+    house use run through `AutoPlanner` for that tariff ([TariffReplay](Backend/App/Services/Energy/Tariffs/TariffReplay.cs)), re-planning every 6 hours with
+    perfect knowledge of the next 48 hours (so it flatters the battery by a few percent), from 50% charge on every tariff, with the charge left at the end
+    valued at the cheapest import price. Savings are measured **against the house's own tariff in the same column**, so a planned saving is the tariff's,
+    not the planner's against the owner's manual rules.
+  - **Intelligent Go dispatches.** Octopus bills the whole house at the night rate whenever it smart-charges the car, and published rates do not contain
+    those. When the house really is on Intelligent Go the repriced figure infers it from each hour's stored cost per kWh (`DispatchBilling.Observed`); without
+    that it prices the hours the car charged in at the night rate. It assumes the house was on Intelligent Go all month (the page says so). Without the inference the
+    repriced own-tariff row was £71.44 against £54.34 paid (+31%); with it £57.03 (+5%). **That +5% is not an independent error bar**: the row is partly derived from the bill it is
+    compared with. What it does show is netting inside each hour plus the product version (7.9p night against the 7.6p paid). The independent figure is export, priced flat on both
+    sides and untouched by the inference: £18.85 repriced against £20.39 paid, the netting alone (about 8%). The planned Intelligent Go row gets no dispatch benefit (the car is
+    re-timed into the night window instead), which for this house comes to about the same cost.
+  - **The car** is not stored. An hour over 3 kWh is taken to be the car (house use less 0.6 kWh); the page says the figure is estimated. Planned keeps its energy and
+    charges it in each tariff's cheapest half hours of the same noon-to-noon window, at up to 7 kW, the battery held while it does, on every tariff; repriced
+    leaves it where it was. Its cost is shown apart.
+  - **Data quality** (`TariffMonth`): rows are keyed by local date and hour and placed in real time, so a clock change neither loses nor invents hours: 25 October 2026
+    is 25 hours with 24 stored rows, so one real hour is reported missing; 29 March has 23 and none missing. Missing hours are counted, listed by day and left out of
+    every figure alike (the replay keeps the battery's charge across a gap); never filled.
+  - **Rates are cached** for months that are over, in `tariff-rates/` in the app's cache folder; a month still running is always fetched fresh. Octopus's API often
+    answers **410** for a request that works a moment later (seen on ~1 in 5 calls, 2026-12-02), so 410, 429 and 5xx are retried. Some records have `valid_from: null`
+    (Agile Outgoing's standing charge) and Flexible lists a rate per `payment_method` (direct debit is used).
+  - **November 2026 for the house** (region F, Intelligent Go, the real service on the stored history and Octopus's live rates, run 2026-12-02): paid £54.34 (stored
+    costs £36.05 plus £18.29 standing). Repriced on Intelligent Go £57.03 (+5%, see above). Agile's November rates (read from the API) were 25p to 95p with a median of 36.8p, so even
+    its cheapest half hours for the car average about 31p: that row is real, not a fault. Planned: Intelligent Go £53.99, Go £70.82,
+    Cosy £93.22, Flux £91.43, Flexible £153.74, Agile £190.14; Tracker unavailable. Whole run 18 s in Release on a dev PC (1.4-2.4 s per tariff after the first).
+  - **How it was checked:** unit tests (`TariffRegionAndCatalogTests`, `TariffMonthPricingTests`, `TariffWhatIfServiceTests`: region lookup, clock changes, standing
+    charges, a hand-checked replay day, client retries and paging, the service end to end with fakes); the opt-in `TariffReplayRun` (set `TARIFF_REPLAY_INPUT` from
+    `tools/ha/energy-month.cjs`) runs the real service on a saved month against Octopus's live rates. The page was driven through the **local Functions app, the SignalR
+    emulator and the Vite page** with `LocalEnv/tariff-whatif-standin.mjs` standing in for the house app (replaying messages recorded from the real service). That found
+    that a `JsonElement` payload never reaches the page (SignalR does not write it as JSON): the Functions relay writes every field out by hand, like the others. The NetDaemon host
+    itself was not run, because the Home Assistant token could not be copied into the worktree; run it on `LocalEnv/` before relying on this. What is proven instead of the host:
+    `HandleAsync` against the SignalR message shape (answers, refusals when busy or too soon, a malformed message ignored) and `TariffWhatIfRegistration.AddTariffWhatIf` resolving the
+    service from the registrations the battery services already have (`TheRegistrations_ResolveTheService…`, which matters because `EnergyApp` takes the service in its
+    constructor, so an unresolvable one would stop the battery controller starting). `program.cs` itself was not run, so the shared registrations it supplies are assumed.
+  - **Not modelled, listed on the page:** Intelligent Go's cap on smart-charging hours, Flux's battery requirement, tariff-specific eligibility, exit fees, 12-month fixed terms.
+  - **Deploy order:** Functions first (it links `TariffWhatIfDto`), then the NetDaemon app on the house, then the frontend (a 404 reads as "The server does not have the tariff what-if yet").
 - **The battery notices an inverter that ignores its commands** (2026-12-02, after the night of 1-2 December:
   HOME-ASSISTANT.md gotcha 40). [BatteryWriteGuard](Backend/App/Services/Energy/BatteryWriteGuard.cs) is asked on **every**
   pass of `SetBatteryState` with the state wanted and the state read. A command is judged only 30 s after it was sent (the
@@ -816,7 +966,203 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   projection, `BatteryProjectionPointDto` (with `carKwh`, `boostKwh`, and `socMidPercent` for the half-hour line) and `DeviceSettingsDto`'s `carCharger.expectedCharging` and
   `battery.usageBoosts` and `battery.forecastTuning` (the Functions copy of the DTO must know all three or a save drops them), and drops
   unknown energy fields), then the NetDaemon app on each house (it then reports its public key), then the frontend,
+- **Battery health** (owner, 2026-12-02; built, committed, **not deployed**; run end to end only as a replay of the stored
+  history plus the page against a mock API; the NetDaemon service has never run against a real inverter, and the Functions
+  table has never been written). The battery page's "Battery health" section tracks wear. **Daily rows**, one per local day,
+  made by [BatteryHealthService](Backend/App/Services/Energy/Health/BatteryHealthService.cs) at 03:00 local (so a swing across
+  midnight is seen to end) and at start-up: energy charged and discharged (kWh, at the battery terminals, from
+  `RealtimePower.BatteryPowerSensorId`), full-cycle equivalents (discharged ÷ the house's usable capacity), the state of
+  charge at the start and end of the day, and the day's capacity samples. Stored indefinitely in the Functions table
+  `batteryhealthdays`; **the summary is worked out when the page asks**, by
+  [BatteryHealthSummarizer](Backend/App/Shared/Energy/BatteryHealthSummarizer.cs) (pure, linked into Functions, so a change to
+  the house's settings shows at once). Nothing is read from this repo's owner: capacity comes from the house's battery
+  settings per call (`BatteryHealthCalculator.CapacityForCycles`: `batteryUsableCapacityKwh`, else `batteryCapacityKwh`), and
+  Kevin's 15 kWh gets its own cycles and its own samples.
+  - **Where a day's energy comes from, and the bias** (`source` on every row). The last ~9 days come from **Home Assistant's
+    recorder** (15 s readings, charge and discharge separated exactly: `"recorder"`). Older days come from the **Functions
+    app's stored hourly history** (`"history"`), which is **net per hour**: energy that went in and out inside one hour
+    cancels. Checked 2026-12-02 against exact integration over 8 recorder days (204 hours): the netting hides **13.1% of
+    charge and 14.0% of discharge**, so history-source charged, discharged, cycles and throughput read about **14% low**, and
+    efficiency about **1 point low** (92.6% netted against 93.6% exact). The recorder's integrated power agrees with the
+    inverter's own `battery_input/output_energy_today` counters to about 1% (9 days, 2026-11-23 to 12-02). Rows from the
+    recorder replace history rows when the app next works the day out; each row carries its source and the page says how many
+    days of a window are approximate.
+  - **The inverter has lifetime counters and a state of health, but HA disables them** (HOME-ASSISTANT.md gotcha 43):
+    `sensor.solax_inverter_battery_input_energy_total`, `..._output_energy_total`, `..._battery_state_of_health`,
+    `..._bms_battery_capacity`, `..._remaining_battery_capacity`, `..._battery_voltage_cell_difference` all exist in the
+    registry as "disabled by integration" with no state. Enabling them is a write to HA (not done). The app reads them when
+    they have a number (IDs overridable in battery settings; they fall back to the SolaX names) and stores the day's reading;
+    throughput then **seeds from the lifetime counter** and the page shows the inverter's own state of health beside the
+    estimate. Until someone enables them, throughput is the sum of stored days **since the first day with battery energy
+    (2026-02-28 for the owner)**, and the page says it is a floor. **That date is not when the battery started.** The stored
+    `batteryKwh` is exactly 0 for every hour before 2026-02-28 (and the stored hours go back, as zeros, to December 2025)
+    although the state of charge swung 20 to 100% every day from at least 2026-02-14: the battery energy sensor was not being
+    recorded. `StoredHistoryDay.HasEnergy` (a day must move ≥ 0.05 kWh) keeps those days from becoming rows or from stopping
+    the walk-back, which would otherwise have run through December and dated "since" there. The battery is older than the
+    figures: the lifetime counter is the only way to see its true throughput.
+  - **Efficiency** is measured over a window, never a day: (energy out + the change in stored energy) ÷ energy in, where the
+    change in state of charge is valued at what a kWh of charge delivers (the discharge-side median, else the usable
+    capacity). Windows: the last 30 days, all time, and each calendar month with ≥ 10 days; a window needs ≥ 7 days and
+    ≥ 50 kWh charged (the zero-energy days before 2026-02-28 read 276% when they were counted). **First numbers for the owner:
+    91.7% over 277 days, 91.2% over the last 30, 90–91% in most months (May 94.6%, a month with a 30-point fall in charge that
+    the correction values at the discharge side's 17.7 kWh per 100%).** The planner's `AutoPlanner` assumes 0.95 each way, 90.25% round trip, so it is
+    in the right place; that is at the battery, not the meter (the inverter's own conversion comes on top). The planner is unchanged.
+  - **The capacity estimate, and why it is two numbers.** A sample is a run of whole hours in which the battery only charged
+    or only discharged, the state of charge moved the same way, trimmed to **12%–93%** (the BMS tapers above that: the last
+    few percent cost 33 kWh per 100% against 21), spanning ≥ **30 points**, and **steady** (the hours' kWh per 1% have a median
+    absolute deviation ≤ 30% of their median). A run touching the first or last hour handed in is dropped, since the data may
+    have cut it short. The state of charge is interpolated at hour boundaries between its change events (a gap over 3 h is
+    unknown). **Charging and discharging disagree on the same battery: about 20.9 and 17.7 kWh per 100% on the owner's
+    (297 and 282 swings, 2026-02-28 to 2026-12-01), and the page never mixes them as samples.** Not a measurement
+    error: battery power matches V × I at the battery, the implied house load is plausible, and daily totals match the
+    inverter's counters. The BMS percentage is not the same function of stored energy in both directions, and it is
+    non-conservative on discharge: on 2026-11-29 16:45–18:02 it fell 81→47% on 3.4 kWh (about 10 kWh/100%), at 17:00–17:12
+    3% on 0.1 kWh, then charging later that evening put 22% back on for 4.5 kWh (20 kWh/100%). Charge-side figures are tight
+    (middle half 20.0–21.8); discharge-side wide (16.1–19.6). The **stored energy** shown (19.25 kWh, middle half 17.95–20.64,
+    = 97.8% of the 19.69 usable the owner quotes) is the **geometric mean of the two medians, which assumes charging and
+    discharging lose the same share**: an assumption, not a measurement, and the page says so. Trust the **trend** more than the level.
+    **Trend so far: none.** Charge side −0.8% and discharge side +4.5% between the first and last 60 days, neither beyond noise
+    (twice the combined standard error of the two medians); monthly stored estimate 18.7–20.0 with no direction. "Known" needs
+    ≥ 120 days between the first and last samples and ≥ 15 samples in each stretch. If the inverter's state of health is ever
+    enabled, compare it with this.
+  - **Both sources pick the same swings** (checked 2026-12-02): selection is made on each hour's **net** energy whichever way
+    the hour was read, so the recorder's rows (exact charge and discharge) and the history's (net only) choose identically, and
+    one trend is one series. Run over the last 8 complete recorder days both ways (`RecorderPathAgainstStoredHistory`): 13
+    swings picked from each, the same charge ranges, kWh per 100% within about 0.6 of each other, and the netting hiding 13.3%
+    of charge and 14.3% of discharge. The recorder path has otherwise never run in the app itself.
+  - **Backfill**: on the first start-up the service walks back from the oldest stored day until 14 days in a row hold nothing.
+    The replay (`BatteryHealthReplay`, opt-in, input from `node tools/ha/battery-health-export.cjs`) ran the same code over
+    the owner's stored history: **278 days, 2026-02-28 to 2026-12-02, 579 usable capacity samples (297 charging, 282
+    discharging)**, 240.4 full cycles, 4,732 kWh discharged (history-source, so a floor; the 14% bias was measured on 8 winter
+    days, so scaling the whole year by it, about 5,400 kWh, is only a guess) = 7.4% of the 63.6 MWh warranty if throughput is
+    counted as energy discharged (the warranty text is not in the repo: confirm whether it counts discharge only).
+  - **The summary follows the settings, not the rows.** Cycles are the throughput divided by the usable capacity *in the house's
+    settings now* (a row keeps the figure it was written with, so a backfill made before the maker's usable figure was entered is
+    not stuck with the nominal one). **What the owner will see before entering anything:** "About 94% of the capacity in battery
+    setup (20.4 kWh)" (19.25 ÷ 20.4 = 94%), 232 cycles, and **no warranty bar**. After entering usable capacity 19.69 and the warranty
+    limit 63,600 kWh: "About 98% of the usable capacity you entered (19.7 kWh)", 240 cycles and a 7.4% bar.
+  - **The equal-loss assumption is not exact.** The stored estimate (geometric mean) assumes charging and discharging lose the
+    same share, but the measured per-percent ratio (17.7 ÷ 20.9 = 0.85) is below the measured energy round trip (0.92), so the
+    two are not the same loss. Treat the level as indicative and the trend as the finding.
+  - **Settings added to the battery device settings** (both copies of `BatterySettingsDto`, so deploy Functions first):
+    `batteryUsableCapacityKwh` (the maker's usable figure, e.g. 19.69), `batteryWarrantyThroughputKwh` (e.g. 63600; the page
+    shows no bar until it is set), and optional `batteryLifetimeChargeEnergySensorId`, `batteryLifetimeDischargeEnergySensorId`,
+    `batteryStateOfHealthSensorId`. None is set on the owner's house yet. **To do for the owner:** enter those two numbers in
+    battery setup, and (their decision, a write to HA) enable `battery_output_energy_total`, `battery_input_energy_total` and
+    `battery_state_of_health` in Settings → Devices → SolaX Inverter → entities → show disabled, then read them back.
+  - **How this settles the parked wear cost.** `AutoPlanner.WearPencePerKwh` stays 0 (owner, 2026-12-02: "until further
+    investigation"). The 5p estimate above came from a *replacement cost spread over rated throughput*. Real fade gives a
+    better number: wear per kWh = (the battery's replacement cost × the share of life one kWh uses) where the share comes from
+    **measured fade per kWh of throughput**: take the trend of the stored-energy estimate (or the inverter's state of health,
+    if enabled) against cumulative discharged energy, extrapolate to the 70% the warranty promises or to the owner's own
+    replacement point, and divide the replacement cost by the throughput that takes. The bounds already in use are ~£6,000 over the
+    warranty's 63.6 MWh (9.4p per kWh discharged, if the battery were replaced exactly at its limit) and over the rated 6,000
+    cycles (about 5p). With no measurable fade after ~4.7 MWh (what the data says today) the real cost is below those, but
+    the data cannot yet say by how much: that needs a significant trend. Nothing is changed until then. Cycle counts are in the
+    same unit as the 6,000-cycle rating (240 so far, 4%).
+- **Deploy order:** Functions first (it links `VppEventDto`, `AxleStatusDto`, `BatteryDecisionDto`, `InverterStatusDto`, the battery
+  health DTOs, and its `DeviceSettingsDto` copy must know the boost `kind`, `targetPercent` and `created` (`UsageBoostDto`) or a
+  save drops them, and, for the
+  projection, `BatteryProjectionPointDto` (with `carKwh`, `boostKwh`, and `socMidPercent` for the half-hour line) and `DeviceSettingsDto`'s `carCharger.expectedCharging` and
+  `battery.usageBoosts` (the Functions copy of the DTO must know both, and the five battery-health fields, or a save drops them), `BatteryPlanDto`'s
+  `eventExceedsBattery` and `BatteryPlanPointDto`'s `reserveCapped`, and drops
+  unknown energy fields; it also creates the `batteryhealthdays` table on first use), then the NetDaemon app on each house (it then reports its public key, and starts
+  filling battery health at 03:00 and after 90 s at start-up), then the frontend,
   then enter each house's token on the website.
+
+## Status page (built 2026-12-02, not yet deployed)
+
+`/status` in the web app answers "is everything OK?": one green, amber, red or grey row per check (the house app and its
+release and watchdog, the Functions app, data freshness, the inverter, prices, Axle, silent thermometers, valve faults,
+the boiler relay, rooms held off by rules, low device batteries). The menu and the landing card show a red dot when
+anything is red. **All the rules and thresholds are one pure file, `Frontend/src/utils/health.js`**, with tests; see
+[Frontend/README.md](Frontend/README.md) ("Status page"). Things that will catch you out:
+
+- **Grey is "not reported", never red.** An older app that omits a field, a 204/404 and a failed request are all grey.
+- **Room states are uploaded only when something changes** (`HeatingControlService`, `hasStateChanged`), not every pass, so
+  their age can only be amber. The 10-minute battery history is the app's real heartbeat. (The push notifications branch's
+  comments say room states upload every pass; the code does not.)
+- **One backend change:** `BoilerStateDto.RelayAvailable` (bool?; false when the relay is unavailable, null outside relay
+  mode), uploaded with the boiler and compared against what was last uploaded, since an outage that begins between passes
+  cannot be seen by comparing the boiler before and after one pass. It is in the shared DTO the Functions app links, so
+  **deploy the Functions app first**, or it drops the field on save and the relay row stays grey. Test:
+  `TheRelaysAvailability_IsUploadedWithTheBoiler_AndAChangeIsUploadedOnItsOwn`.
+- Low device batteries were already published (`batteries` on the room states), so nothing new was needed for them.
+- **Shared with the push notifications branch (C#):** only the numbers. `HEALTH_THRESHOLDS` names the C# constant beside
+  each one that has a twin; change both together.
+
+## Push notifications (built 2026-12-02, not yet deployed or tried on a real phone)
+
+The owner asked for notifications on the installed web app (PWA), each type switchable. The agreed list is
+[docs/NOTIFICATIONS-PLAN.md](docs/NOTIFICATIONS-PLAN.md) (14 types, who decides, defaults, quiet hours). Three parts:
+
+- **Frontend** ([README](Frontend/README.md)): a hand-written service worker `Frontend/public/sw.js` with only `push` and
+  `notificationclick` handlers. **It caches nothing**: no `fetch` handler, no `caches`, so a deploy can never be shadowed by an
+  old build. It always shows a notification (iOS revokes subscriptions that push silently). A "Notifications" accordion in the
+  settings menu: Enable on this device (the permission request is the first thing the tap does), Disable, Send test
+  notification, one switch per type, quiet hours, the import cost threshold. iOS only allows push for an app installed to the
+  Home Screen (16.4+); the UI says so.
+- **Functions** ([README](Backend/HomeAssistant.Functions/README.md)): subscriptions and each device's per-type choices live in
+  the `pushsubscriptions` table, delivered with `Lib.Net.Http.WebPush`. App settings (names only, values never in the repo or
+  the website): `VapidPublicKey`, `VapidPrivateKey`, `VapidSubject`, `PushSendKey` (setup in
+  [DEPLOYMENT.md](DEPLOYMENT.md#web-push-vapid-keys)). `push-send` needs the header `X-Push-Send-Key` (fails closed if the
+  setting is unset), filters by each device's choices and deletes a subscription the push service reports gone (404/410);
+  `push-test` is limited to once a minute per device; a timer every 6 hours (`AppOfflineFunctions`, pure
+  `AppOfflineDecider`) decides type 9, "the house app stopped reporting", because the NetDaemon app cannot report its own death.
+- **NetDaemon app** (`Backend/App/Services/Notifications/`): decides *when* for the other 12. `PushNotificationService` checks
+  every minute and whenever VPP events change, gathers the facts (below), and the pure `NotificationDecider` returns what to
+  send; it posts to `push-send` with `Push:SendKey` from `appsettings.secrets.*` (no key: it decides and sends nothing, and
+  says so once in the log). The app holds no VAPID keys.
+
+**The 14 types** (ids shared in `Backend/App/Shared/Notifications/PushNotificationDtos.cs` and `NOTIFICATION_TYPES` in the
+frontend; all on by default except `importCostHigh` and `solarWasted`): `vppAnnounced`, `vppCancelled`, `vppStartingSoon`,
+`vppResult`, `inverterIgnoringCommands`, `batteryFloorBeforeCheap`, `importCostHigh`, `solarWasted`, `pricesMissing`, `appOffline`,
+`thermometerSilent`, `valveFault`, `boilerRelayUnavailable`, `deviceBatteryLow`.
+
+Where each reads from:
+
+- VPP: `IVppEventSource` (`EventsBetween`, and `CancelledEventsBetween` for cancellations, only for events we announced);
+  the result sums `vppExportKwh`/`vppEarningsPence` from the hourly energy push through `VppHourLedger` (`vpp-hours.json`), and
+  waits until every hour the event touched is in.
+- Inverter: `BatteryControlService.GetInverterFacts()` (`BatteryWriteGuard` outage, lock state, and a `ChargeWatch`: told to
+  force-charge for 20 minutes and the charge has not risen a point). It is the one alert that **breaks through quiet hours**,
+  and only while a charge is wanted.
+- Heating: `HeatingControlService.PublishHeatingFacts` after each room-state upload (silent thermometers, flagged valve
+  faults, relay unavailable in relay mode); the relay must be unavailable 10 minutes. Device batteries: `DeviceBatteryPushService`
+  hands each day's readings to `DeviceBatteryLevelStore`; a cell is low when two daily readings in a row are ≤ 20%, and stays
+  listed until over 30%.
+- Prices (`pricesMissing`): `BatteryControlService.GetPriceFacts()`, its cached price slots for today and tomorrow (a fetch that finds
+  nothing leaves none; a rate missing on one side is priced **0**), judged by the pure `PriceHealth`: no slots, nothing covering now,
+  NaN/infinite/impossible (> 200p or < -100p), every price on a side ≤ 0 for the rest of the day, or an **exact** zero for 2 h or more.
+  **Negative prices are genuine** (Agile) and never flagged. Tomorrow is due from 17:00; it must last 15 minutes; an import-side problem
+  **breaks through quiet hours** (the overnight cheap-window charge cannot be planned); reminder 12 h; "Prices are back" when it clears.
+  Not covered: the HA import-rate *sensor* unavailable while Octopus REST is fine (it spoils history costs, gotcha 36, not planning).
+- Projection: `IAutoPlanService.LatestProjection` (ignored if over an hour old): `importCostHigh` (Σ import kWh × import pence for the
+  local 17:00–midnight slots, checked 12:00–23:00, against the house's threshold, default **200p**), `solarWasted` (≥ 2 kWh of
+  `clippedKwh` in today's remaining slots), `batteryFloorBeforeCheap` (a slot within 24 h at ≤ floor + 1.5% **importing at a non-cheap
+  rate**, a cheap slot after it, ≥ 0.5 kWh imported before then; the floor is `MinDischargePercent`, not an Auto zone's target).
+
+Traps worth knowing:
+
+- **Which settings live where.** Which *types* a device gets is per device (Functions table); a type never chosen takes its default
+  (`NotificationTypes.DefaultOn`). Quiet hours (default 23:00–07:00) and the import-cost threshold are per *house*, in the device-settings
+  blob under `notifications` (so the app and the Functions timer can read them); both `DeviceSettingsDto` copies carry them, and
+  `NotificationSettings` (in `Shared`, linked into Functions) holds the rules. Deploy Functions first or a save drops them.
+- **De-duplication.** Every notification has a key; once sent it is never sent again. Keys are recorded in `notifications-sent.json`
+  (key → when) only after `push-send` accepted it (any 2xx, even with no device to receive it); a failure is retried after 5 minutes.
+  Things that last are *episodes*: `type:ep:entity@start` for the alert, `:rN` for the Nth reminder after the alert (inverter every 6 h,
+  thermometer every 24 h), `:cleared` for the one "it is fine again" message (inverter, relay). The start comes from `EpisodeLedger`
+  (`notification-episodes.json`): a condition not reported for 15 minutes has ended, so the next one is a new alert, and a restart
+  in the middle of one keeps its identity. Several new alerts of one type in one check (thermometers, low batteries) become one
+  notification standing for all their keys. A lost cache folder: what is still true is sent once more.
+- **Quiet hours hold, never drop**: nothing is returned or recorded, so the same decision is made each minute and goes out when quiet
+  hours end if it still matters ("starting soon" for an event that has begun never does).
+- **A global cap**: at most 6 an hour, 2 of one type; the excess is held to a later minute rather than dropped (a deliberate change from
+  the plan's "dropped": still true later, or not sent).
+- **Verified here** (2026-12-02): the real `PushSender` against a stand-in push service that verifies the VAPID JWT (ES256) and decrypts
+  the `aes128gcm` payload as a browser would (RFC 8291), and its handling of 201, 404, 410, 403 and 500 (`tools/push-harness`, run with
+  `dotnet run --project tools/push-harness`; the unit tests cover the rest). **Not verified:** delivery through a real push service to a real phone. The
+  first proof is the Send test notification button after deploying.
 
 ## In-flight work
 

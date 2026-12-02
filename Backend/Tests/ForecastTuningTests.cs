@@ -285,8 +285,8 @@ public sealed class ForecastTuningTests
         ForecastFactors factors = new(1.3, 1, 1, 0);
         List<ExpectedCarChargeDto> windows = [new() { Id = "a", Days = Days.Everyday, Start = "13:00", End = "14:00", Kw = 7 }];
 
-        (List<AutoSlot> plain, _) = AutoPlanService.BuildSlotsWithCar(Request(Noon), TimeZoneInfo.Utc, 1, NoPast, SevenDaysOf(0.5), NoHours, NoHours, [], null, null, factors);
-        (List<AutoSlot> withCar, List<double> car) = AutoPlanService.BuildSlotsWithCar(Request(Noon), TimeZoneInfo.Utc, 1, NoPast, SevenDaysOf(0.5), NoHours, NoHours, [], windows, null, factors);
+        (List<AutoSlot> plain, _) = AutoPlanService.BuildSlotsWithCar(Request(Noon), TimeZoneInfo.Utc, 1, NoPast, SevenDaysOf(0.5), NoHours, NoHours, [], null, null, factors: factors);
+        (List<AutoSlot> withCar, List<double> car) = AutoPlanService.BuildSlotsWithCar(Request(Noon), TimeZoneInfo.Utc, 1, NoPast, SevenDaysOf(0.5), NoHours, NoHours, [], windows, null, factors: factors);
 
         for (int i = 0; i < plain.Count; i++)
         {
@@ -305,14 +305,14 @@ public sealed class ForecastTuningTests
         ForecastFactors dullIsLow = new(1.1, 0.8, 1.2, 100);
 
         List<AutoSlot> bare = AutoPlanService.BuildSlots(Request(Noon), TimeZoneInfo.Utc, 1, SevenDaysOf(1), SevenDaysOf(0.5), NoHours, NoHours, []);
-        List<AutoSlot> sunny = AutoPlanService.BuildSlots(Request(Noon), TimeZoneInfo.Utc, 1, SevenDaysOf(1), SevenDaysOf(0.5), NoHours, NoHours, [], null, null, sunnyIsLow);
-        List<AutoSlot> dull = AutoPlanService.BuildSlots(Request(Noon), TimeZoneInfo.Utc, 1, SevenDaysOf(1), SevenDaysOf(0.5), NoHours, NoHours, [], null, null, dullIsLow);
+        List<AutoSlot> sunny = AutoPlanService.BuildSlots(Request(Noon), TimeZoneInfo.Utc, 1, SevenDaysOf(1), SevenDaysOf(0.5), NoHours, NoHours, [], null, null, factors: sunnyIsLow);
+        List<AutoSlot> dull = AutoPlanService.BuildSlots(Request(Noon), TimeZoneInfo.Utc, 1, SevenDaysOf(1), SevenDaysOf(0.5), NoHours, NoHours, [], null, null, factors: dullIsLow);
 
         bare[0].SolarKwh.ShouldBeGreaterThan(0);
         sunny[0].SolarKwh.ShouldBe(bare[0].SolarKwh * 0.8, 1e-9);
         dull[0].SolarKwh.ShouldBe(bare[0].SolarKwh * 1.2, 1e-9);
         // Without factors the slots are as they always were.
-        AutoPlanService.BuildSlots(Request(Noon), TimeZoneInfo.Utc, 1, SevenDaysOf(1), SevenDaysOf(0.5), NoHours, NoHours, [], null, null, ForecastFactors.Constants)[0]
+        AutoPlanService.BuildSlots(Request(Noon), TimeZoneInfo.Utc, 1, SevenDaysOf(1), SevenDaysOf(0.5), NoHours, NoHours, [], null, null, factors: ForecastFactors.Constants)[0]
             .SolarKwh.ShouldBe(bare[0].SolarKwh, 1e-9);
     }
 

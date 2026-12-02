@@ -2,7 +2,7 @@
 // batteryDecisionsPlugin). Plain functions of the canvas context and the chart's scales, so a smoke test can run them
 // against a stub context: a throw inside a Chart.js draw hook would blank the whole chart.
 
-import { isVppDecision } from './batteryDecisions.js'
+import { isBoostDecision, isVppDecision } from './batteryDecisions.js'
 
 // The strip sits just below the plot area, in room the x axis leaves by pushing its tick labels down
 // (DECISION_STRIP_SPACE), so it never covers the zones' edge icons and a click on it never reaches the zone editor.
@@ -42,7 +42,7 @@ function segmentPixels(xScale, chartArea, segment) {
  * @param {{ left, right, top, bottom }} chartArea
  * @param {{ getPixelForValue(minutes): number }} xScale
  * @param {Array} segments - from decisionSegmentsForDay
- * @param {{ charging, discharging, stopped, selfUse, vpp, labelBackground, labelText }} colours
+ * @param {{ charging, discharging, stopped, selfUse, vpp, boost, labelBackground, labelText }} colours
  */
 export function drawDecisionStrip(ctx, chartArea, xScale, segments, colours) {
   if (!Array.isArray(segments) || segments.length === 0) return
@@ -93,6 +93,33 @@ export function drawDecisionStrip(ctx, chartArea, xScale, segments, colours) {
         ctx.fillText('VPP', centerX, strip.top + height / 2 + 0.5)
       }
     }
+
+    if (isBoostDecision(segment)) {
+      // The owner's action boost (2026-12-02): outlined in its colour with a heavy top edge, and "Boost" on it when there is room,
+      // so it reads as a row of its own on the strip even when the battery did nothing different (a "don't export" over self-use).
+      const colour = colours.boost || colours.vpp
+      ctx.globalAlpha = 1
+      ctx.strokeStyle = colour
+      ctx.lineWidth = 1
+      ctx.strokeRect(left + 0.5, strip.top + 0.5, Math.max(0, width - 1), height - 1)
+      ctx.lineWidth = 3
+      ctx.beginPath()
+      ctx.moveTo(left, strip.top + 1.5)
+      ctx.lineTo(right, strip.top + 1.5)
+      ctx.stroke()
+
+      ctx.font = 'bold 9px sans-serif'
+      const textWidth = ctx.measureText('Boost').width
+      if (width > textWidth + 10) {
+        const centerX = left + width / 2
+        ctx.fillStyle = colours.labelBackground
+        ctx.fillRect(centerX - textWidth / 2 - 2, strip.top + 3, textWidth + 4, height - 5)
+        ctx.fillStyle = colours.labelText
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.fillText('Boost', centerX, strip.top + height / 2 + 1.5)
+      }
+    }
   }
   ctx.restore()
 }
@@ -139,11 +166,15 @@ export function drawPlannedStrip(ctx, chartArea, xScale, segments, colours) {
   ctx.restore()
 }
 
+/** How faint the reserve line is where it has been cut to a full battery: it is not a target the battery could meet. */
+export const PLAN_CAPPED_ALPHA = 0.4
+
 /**
- * Draw the VPP plan on the battery % axis: a dashed "VPP reserve" line and a dotted "Holds at" line, kept inside the
- * plot area.
+ * Draw the VPP plan on the battery % axis: a dashed reserve line ("Kept for the VPP event") and a dotted line for what
+ * the event alone needs, kept inside the plot area. A point with `gapBefore` starts the line afresh (the app leaves out
+ * the stretches inside Auto zones), and a stretch of the reserve that was cut to full is drawn fainter.
  *
- * @param {object} plan - from planLinesForDay: { points: [{ minutes, reservePercent, holdPercent }] }
+ * @param {object} plan - from planLinesForDay: { points: [{ minutes, reservePercent, holdPercent, reserveCapped?, gapBefore? }] }
  * @param {{ getPixelForValue(percent): number }} yScale - the chart's yCharge scale
  */
 export function drawPlanLines(ctx, chartArea, xScale, yScale, plan, colour) {
@@ -159,16 +190,93 @@ export function drawPlanLines(ctx, chartArea, xScale, yScale, plan, colour) {
 
   for (const [key, dash] of [['reservePercent', PLAN_RESERVE_DASH], ['holdPercent', PLAN_HOLD_DASH]]) {
     ctx.setLineDash(dash)
-    ctx.beginPath()
-    plan.points.forEach((point, index) => {
+    // One path per run of steps that look alike and are not split by a gap, so the dashes run on along it instead of
+    // starting afresh at every 15-minute point. A step touching a cut point takes the cut look.
+    let previous = null
+    let runAlpha = null
+    const finishRun = () => {
+      if (runAlpha !== null) {
+        ctx.globalAlpha = runAlpha
+        ctx.stroke()
+        runAlpha = null
+      }
+    }
+    for (const point of plan.points) {
+      const faint = key === 'reservePercent' && point.reserveCapped === true
       const x = xScale.getPixelForValue(point.minutes)
       const y = yScale.getPixelForValue(point[key])
-      if (index === 0) ctx.moveTo(x, y)
-      else ctx.lineTo(x, y)
-    })
-    ctx.stroke()
+      if (previous && !point.gapBefore) {
+        const alpha = faint || previous.faint ? PLAN_CAPPED_ALPHA : 1
+        if (alpha !== runAlpha) {
+          finishRun()
+          ctx.beginPath()
+          ctx.moveTo(previous.x, previous.y)
+          runAlpha = alpha
+        }
+        ctx.lineTo(x, y)
+      } else {
+        finishRun()
+      }
+      previous = { x, y, faint }
+    }
+    finishRun()
+    ctx.globalAlpha = 1
   }
   ctx.setLineDash([])
+  ctx.restore()
+}
+
+/**
+ * What Auto plans for the next event: a ring on the predicted battery line at the event's start, with the planned charge
+ * ("Planned for the event: 62%") beside it, kept inside the plot area. The label sits to the left of the point (right
+ * of it when there is no room), above it.
+ *
+ * @param {{ minutes: number, percent: number, label: string }|null} marker - from autoEventMarker
+ * @param {{ colour, labelBackground, labelText }} colours
+ */
+export function drawEventMarker(ctx, chartArea, xScale, yScale, marker, colours) {
+  if (!marker || !Number.isFinite(marker.minutes) || !Number.isFinite(marker.percent)) return
+  const x = xScale.getPixelForValue(marker.minutes)
+  const y = yScale.getPixelForValue(marker.percent)
+  if (!(x >= chartArea.left - 1 && x <= chartArea.right + 1)) return
+
+  ctx.save()
+  ctx.beginPath()
+  ctx.rect(chartArea.left, chartArea.top, chartArea.right - chartArea.left, chartArea.bottom - chartArea.top)
+  ctx.clip()
+
+  ctx.fillStyle = colours.labelBackground
+  ctx.strokeStyle = colours.colour
+  ctx.lineWidth = 2
+  ctx.beginPath()
+  ctx.arc(x, y, 5, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.stroke()
+
+  ctx.font = 'bold 11px sans-serif'
+  const textWidth = ctx.measureText(marker.label).width
+  const padX = 5
+  const boxWidth = textWidth + padX * 2
+  const boxHeight = 18
+  const roomLeft = x - 9 - boxWidth >= chartArea.left
+  let left = roomLeft ? x - 9 - boxWidth : x + 9
+  left = Math.max(chartArea.left + 2, Math.min(left, chartArea.right - boxWidth - 2))
+  // Above the point unless that leaves the plot area
+  let top = y - boxHeight - 6
+  if (top < chartArea.top + 2) top = y + 8
+
+  ctx.fillStyle = colours.labelBackground
+  ctx.strokeStyle = colours.colour
+  ctx.lineWidth = 1
+  ctx.beginPath()
+  if (ctx.roundRect) ctx.roundRect(left, top, boxWidth, boxHeight, 4)
+  else ctx.rect(left, top, boxWidth, boxHeight)
+  ctx.fill()
+  ctx.stroke()
+  ctx.fillStyle = colours.labelText
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'middle'
+  ctx.fillText(marker.label, left + padX, top + boxHeight / 2 + 0.5)
   ctx.restore()
 }
 

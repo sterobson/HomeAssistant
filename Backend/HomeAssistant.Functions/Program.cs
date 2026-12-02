@@ -64,6 +64,7 @@ builder.Services
         string connectionString = Environment.GetEnvironmentVariable("ScheduleStorageConnectionString") ?? string.Empty;
         return new HouseDevicesStorageService(connectionString);
     })
-    .AddSingleton<SignalRService>();
+    .AddSingleton<SignalRService>()
+    .AddSingleton<PushSender>();
 
 builder.Build().Run();

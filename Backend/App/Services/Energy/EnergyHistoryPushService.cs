@@ -17,6 +17,7 @@ internal class EnergyHistoryPushService
     private readonly ILogger<EnergyHistoryPushService> _logger;
     private readonly IGracefulShutdownService _shutdownService;
     private readonly IVppEventSource _vppEvents;
+    private readonly Notifications.IVppHourLedger? _vppHours;
 
     public EnergyHistoryPushService(
         HistoryService historyService,
@@ -27,9 +28,11 @@ internal class EnergyHistoryPushService
         TimeProvider timeProvider,
         ILogger<EnergyHistoryPushService> logger,
         IGracefulShutdownService shutdownService,
-        IVppEventSource vppEvents)
+        IVppEventSource vppEvents,
+        Notifications.IVppHourLedger? vppHours = null)
     {
         _vppEvents = vppEvents;
+        _vppHours = vppHours;
         _historyService = historyService;
         _rateHistory = rateHistory;
         _deviceSettings = deviceSettings;
@@ -192,6 +195,7 @@ internal class EnergyHistoryPushService
 
             await _apiClient.PostEnergyHourAsync(_configuration.HouseId, date, hour, gridKwh, batteryKwh, solarKwh, houseKwh, importCostPence, exportCostPence,
                 Math.Round(vppExportKwh, 4), Math.Round(vppEarningsPence, 2));
+            _vppHours?.Record(new DateTimeOffset(fromUtc, TimeSpan.Zero), vppExportKwh, vppEarningsPence);
 
             _logger.LogInformation(
                 "Pushed energy hour {Hour} for {Date}: solar={Solar:F3} battery={Battery:F3} grid={Grid:F3} house={House:F3} kWh, importCost={ImportCost:F2}p exportCost={ExportCost:F2}p vpp={VppEarnings:F2}p",

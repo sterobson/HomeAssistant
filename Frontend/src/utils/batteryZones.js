@@ -94,6 +94,7 @@ export function manualZones(zones) {
 export function zoneActionLabel(zone) {
   if (!zone) return ''
   const target = zone.targetPercent
+  if (zone.action === 'auto' && zone.isDefault) return `Auto (default), keeps at least ${target}%`
   if (zone.action === 'auto') return `Auto, keeps at least ${target}%`
   if (zone.action === 'import') return `Import to ${target}%`
   if (zone.action === 'export') return `Export to ${target}%`
@@ -115,13 +116,126 @@ export function zoneShortChartLabel(zone) {
 }
 
 /**
- * Draw order on the chart: Auto zones first, so the manual zones that win over them paint on top; otherwise by start.
+ * The shorter labels to try, widest first, when the full chart label does not fit: the default's gaps keep "(default)"
+ * as long as there is room ("Auto (default) ≥ 20%"), then the plain short label.
+ */
+export function zoneChartLabelFallbacks(zone) {
+  if (!zone) return []
+  if (isAutoZone(zone) && zone.isDefault) return [`Auto (default) ≥ ${zone.targetPercent}%`, zoneShortChartLabel(zone)]
+  return [zoneShortChartLabel(zone)]
+}
+
+/**
+ * Draw order on the chart: the default's stand-ins first, then Auto zones, so the manual zones that win over them paint
+ * on top; otherwise by start.
  */
 export function zonesInDrawOrder(zones) {
   if (!Array.isArray(zones)) return []
-  return [...zones].sort((a, b) => {
-    const autoA = isAutoZone(a) ? 0 : 1
-    const autoB = isAutoZone(b) ? 0 : 1
-    return autoA - autoB || a.startMinutes - b.startMinutes
+  const rank = z => (z && z.isDefault ? 0 : isAutoZone(z) ? 1 : 2)
+  return [...zones].sort((a, b) => rank(a) - rank(b) || a.startMinutes - b.startMinutes)
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// What happens outside the zones (owner, 2026-12-02). Times no zone covers are either left to the inverter's self-use or
+// planned by Auto, which keeps at least a chosen charge. Auto is the default. The state is { behaviour: 'auto' |
+// 'selfUse', autoMinPercent } here, and { defaultBehaviour, defaultAutoMinPercent } in the rules blob next to `rules`
+// (the NetDaemon app reads the same two fields; a missing value means Auto at 20%, on both sides).
+// ---------------------------------------------------------------------------------------------------------------------
+
+export const OUTSIDE_ZONES_BEHAVIOURS = ['auto', 'selfUse']
+
+/** The id of the stand-in zones drawn for the gaps. Never a real rule's id. */
+export const DEFAULT_ZONE_ID = '__default'
+
+/** The least charge Auto may keep, as the Auto zone's slider allows. */
+export const MIN_PERCENT_RANGE = { min: 0, max: 100 }
+
+/** A whole percentage from 0 to 100; anything that is not a number is the default 20. */
+export function clampAutoMinPercent(value) {
+  const n = typeof value === 'string' && value.trim() === '' ? NaN : Number(value)
+  if (!Number.isFinite(n)) return AUTO_DEFAULT_TARGET_PERCENT
+  return Math.min(MIN_PERCENT_RANGE.max, Math.max(MIN_PERCENT_RANGE.min, Math.round(n)))
+}
+
+/** The setting as the page holds it. A missing value, or one not recognised, is Auto at 20% (as in the app). */
+export function outsideZonesFromApi(response) {
+  const raw = response && typeof response === 'object' ? response : {}
+  const selfUse = typeof raw.defaultBehaviour === 'string' && raw.defaultBehaviour.trim().toLowerCase() === 'selfuse'
+  return {
+    behaviour: selfUse ? 'selfUse' : 'auto',
+    autoMinPercent: raw.defaultAutoMinPercent == null ? AUTO_DEFAULT_TARGET_PERCENT : clampAutoMinPercent(raw.defaultAutoMinPercent)
+  }
+}
+
+/** The two fields to post with the rules. */
+export function outsideZonesToApi(state) {
+  const normal = outsideZonesFromApi({
+    defaultBehaviour: state && state.behaviour,
+    defaultAutoMinPercent: state && state.autoMinPercent
   })
+  return { defaultBehaviour: normal.behaviour, defaultAutoMinPercent: normal.autoMinPercent }
+}
+
+/** True when the gaps are planned by Auto. */
+export function isOutsideZonesAuto(state) {
+  return !state || state.behaviour !== 'selfUse'
+}
+
+/** "Self-use" or "Auto, keep at least 20%" for the zones list's "Outside zones" choice. */
+export function outsideZonesLabel(state) {
+  return isOutsideZonesAuto(state) ? `Auto, keep at least ${clampAutoMinPercent(state ? state.autoMinPercent : undefined)}%` : 'Self-use'
+}
+
+/**
+ * The stretches of the day no zone covers, as stand-in Auto zones to draw ([] when the gaps are self-use, which is how
+ * they look today). Every zone counts as covering, a drawn Auto zone too (it keeps its own minimum). A gap that runs
+ * past midnight is one zone, with an end after 1440, as a wrapped zone is.
+ *
+ * @returns {Array<{ ruleId: string, startMinutes: number, endMinutes: number, action: 'auto', targetPercent: number,
+ *   rateMode: 'fixed', isDefault: true }>}
+ */
+export function uncoveredZones(zones, state) {
+  if (!isOutsideZonesAuto(state)) return []
+
+  const covered = new Array(1440).fill(false)
+  for (const zone of Array.isArray(zones) ? zones : []) {
+    for (const seg of getZoneSegments(zone)) {
+      const from = Math.max(0, Math.floor(seg.start))
+      const to = Math.min(1440, Math.ceil(seg.end))
+      for (let m = from; m < to; m++) covered[m] = true
+    }
+  }
+
+  const gaps = []
+  let start = null
+  for (let m = 0; m <= 1440; m++) {
+    const open = m < 1440 && !covered[m]
+    if (open && start === null) start = m
+    if (!open && start !== null) {
+      gaps.push({ start, end: m })
+      start = null
+    }
+  }
+
+  // The evening gap and the morning gap are one gap across midnight
+  if (gaps.length > 1 && gaps[0].start === 0 && gaps[gaps.length - 1].end === 1440) {
+    const morning = gaps.shift()
+    gaps[gaps.length - 1].end = 1440 + morning.end
+  }
+
+  const target = clampAutoMinPercent(state ? state.autoMinPercent : undefined)
+  return gaps.map(gap => ({
+    ruleId: DEFAULT_ZONE_ID,
+    startMinutes: gap.start,
+    endMinutes: gap.end,
+    action: 'auto',
+    targetPercent: target,
+    rateMode: 'fixed',
+    isDefault: true
+  }))
+}
+
+/** True when Auto plans the battery somewhere: a drawn Auto zone, or the gaps being Auto (the usage boost modal asks). */
+export function hasAutoAnywhere(rules, state) {
+  return isOutsideZonesAuto(state) || (Array.isArray(rules) && rules.some(rule => rule && rule.action === 'auto'))
 }

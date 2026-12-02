@@ -45,7 +45,18 @@ public class BatteryPlanDto
 
     public VppEventDto? Event { get; set; }
 
+    /// <summary>
+    /// The reserve and hold levels from now to the event's start, for the chart. Empty when the event lies in an Auto zone
+    /// (Auto plans the event itself, so these would not be what the battery follows: the chart marks the Auto plan's own
+    /// charge at the event's start from <see cref="Slots"/> instead), and for the stretches inside Auto zones before it.
+    /// </summary>
     public List<BatteryPlanPointDto> Points { get; set; } = [];
+
+    /// <summary>
+    /// The event alone needs more than the battery holds above its floor (a small battery or a high export limit), so
+    /// even a full battery cannot export at the limit for all of it. False when unknown (an older app).
+    /// </summary>
+    public bool EventExceedsBattery { get; set; }
 
     /// <summary>
     /// The Auto zone's plan, half hour by half hour to the end of tomorrow (owner, 2026-12-01), when the house has an
@@ -231,4 +242,11 @@ public class BatteryPlanPointDto
 
     /// <summary>Below this the battery is stopped (or charged, if it can no longer wait).</summary>
     public double HoldPercent { get; set; }
+
+    /// <summary>
+    /// The reserve wanted more than a full battery (what the house draws until the event, plus the event itself, does not
+    /// fit), so <see cref="ReservePercent"/> is cut to 100 and is not a target the battery could meet (2026-12-02: a house
+    /// with a 15 kWh battery saw a flat 100% all day and read it as the aim). Absent from an older app's plan.
+    /// </summary>
+    public bool ReserveCapped { get; set; }
 }
