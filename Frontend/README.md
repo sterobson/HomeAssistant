@@ -233,7 +233,9 @@ stub API in the browser.**
   key at all (older app) is grey; `inverter: null` (the app looked and found nothing) is green.
 - **Rows:** the house app (version, last report, matches the latest release, watchdog), the Functions app, data freshness
   (battery history, energy history, room states, battery plan), inverter, prices (today and tomorrow, import and
-  export, missing / null / NaN / all-zero), Axle (token, last poll, next event), and for heating: silent thermometers,
+  export, missing / null / NaN / all-zero), Axle (token, last poll, next event), push notifications (whether the house app
+  has its push send key and where from: `pushKeySource` on the same `axle-status`; grey from an app that does not report it,
+  amber for `none`, green for `web` or `settings`), and for heating: silent thermometers,
   valve faults, the boiler relay, rooms held off by rules, and low device batteries.
 - **Which cadences are real:** battery history is the app's 10-minute heartbeat, so it is the row that goes red when the
   app dies. The app's own version report is only every 6 hours (an app with no `watchdog` field is from before that and is

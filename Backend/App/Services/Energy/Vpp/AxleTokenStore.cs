@@ -1,7 +1,5 @@
 using HomeAssistant.Shared.Energy;
 using System.IO;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
 namespace HomeAssistant.Services.Energy.Vpp;
@@ -40,51 +38,34 @@ public class AxleTokenStore : IAxleTokenProvider
     private readonly AxleConfiguration _configuration;
     private readonly ILogger<AxleTokenStore> _logger;
     private readonly string? _path;
-    private readonly RSA _rsa;
+    private readonly AppKeyPair _keys;
     private readonly object _lock = new();
     private StoredAxle _stored;
 
-    public AxleTokenStore(AxleConfiguration configuration, ILogger<AxleTokenStore> logger)
-        : this(configuration, logger, Path.Combine(LocalStorageFolder.Resolve(), FileName))
+    public AxleTokenStore(AxleConfiguration configuration, AppKeyPair keys, ILogger<AxleTokenStore> logger)
+        : this(configuration, logger, Path.Combine(LocalStorageFolder.Resolve(), FileName), keys)
     {
     }
 
     /// <summary>For tests: <paramref name="path"/> null keeps nothing on disk.</summary>
     internal AxleTokenStore(AxleConfiguration configuration, ILogger<AxleTokenStore> logger, string? path)
+        : this(configuration, logger, path, new AppKeyPair(logger, path))
+    {
+    }
+
+    private AxleTokenStore(AxleConfiguration configuration, ILogger<AxleTokenStore> logger, string? path, AppKeyPair keys)
     {
         _configuration = configuration;
         _logger = logger;
         _path = path;
+        _keys = keys;
+
+        // The key pair has already made or read axle.json's PrivateKey, so this reads the file after it.
         _stored = Load();
-        _rsa = RSA.Create();
-
-        if (_stored.PrivateKey != null)
-        {
-            try
-            {
-                _rsa.ImportPkcs8PrivateKey(Convert.FromBase64String(_stored.PrivateKey), out _);
-            }
-            catch (CryptographicException ex)
-            {
-                _logger.LogWarning(ex, "The Axle key in {Path} could not be read; making a new one (a token set from the website must be entered again)", _path);
-                _stored = new StoredAxle();
-            }
-        }
-
-        if (_stored.PrivateKey == null)
-        {
-            _rsa.Dispose();
-            // 4096 bits: RSA-OAEP with SHA-256 then carries up to 446 bytes, room for a long token (2048 bits takes only
-            // 190, and Axle's token format is not documented).
-            _rsa = RSA.Create(4096);
-            _stored.PrivateKey = Convert.ToBase64String(_rsa.ExportPkcs8PrivateKey());
-            Save();
-        }
-
-        PublicKey = Convert.ToBase64String(_rsa.ExportSubjectPublicKeyInfo());
+        _stored.PrivateKey = keys.PrivateKeyBase64;
     }
 
-    public string PublicKey { get; }
+    public string PublicKey => _keys.PublicKey;
 
     public string? Token
     {
@@ -106,12 +87,8 @@ public class AxleTokenStore : IAxleTokenProvider
         string? plain = null;
         if (!string.IsNullOrEmpty(token.EncryptedToken))
         {
-            try
-            {
-                byte[] decrypted = _rsa.Decrypt(Convert.FromBase64String(token.EncryptedToken), RSAEncryptionPadding.OaepSHA256);
-                plain = Encoding.UTF8.GetString(decrypted).Trim();
-            }
-            catch (Exception ex) when (ex is CryptographicException or FormatException)
+            plain = _keys.TryDecrypt(token.EncryptedToken)?.Trim();
+            if (plain == null)
             {
                 error = "The token entered on the website could not be decrypted (it may have been encrypted for an older key): enter it again";
             }

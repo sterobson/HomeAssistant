@@ -167,7 +167,8 @@ public sealed class PushNotificationFlowTests
     }
 
     private static PushNotificationApiClient Client(StubHandler handler, string key) =>
-        new(new HttpClient(handler) { BaseAddress = new Uri("https://functions.example") }, new PushConfiguration { SendKey = key },
+        new(new HttpClient(handler) { BaseAddress = new Uri("https://functions.example") },
+            new PushKeyStore(new PushConfiguration { SendKey = key }, Substitute.For<ILogger<PushKeyStore>>(), null),
             Substitute.For<ILogger<PushNotificationApiClient>>());
 
     [TestMethod]

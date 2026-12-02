@@ -23,8 +23,9 @@ App settings required in production:
   string, for both Blob and Table
 - `AzureSignalRConnectionString`
 - Optional, for push notifications: `VapidPublicKey`, `VapidPrivateKey`, `VapidSubject` (see Push notifications below;
-  without them the rest of the API works and the push endpoints answer "not set up"), and `PushSendKey` (without it
-  `push-send` answers 503 and the NetDaemon app sends nothing)
+  without them the rest of the API works and the push endpoints answer "not set up"), and `PushSendKey`, the **master
+  secret** each house's send key is derived from (without it `push-send` answers 503, `push-key` 404, and the NetDaemon app
+  sends nothing)
 
 There is a Bruno collection in `Bruno/` for manual request testing, including
 `set-schedules.bru`.
@@ -106,7 +107,7 @@ in the schedules blob are synthesized into the response with the default name
 | GET | `vpp-events` | Axle VPP grid events overlapping `from`–`to` (ISO 8601; default 31 days ago to 2 days ahead, at most 400 days): `{ events: [{ start, end, direction, optedOut, cancelled, firstSeen, updatedAt }] }` (since 2026-12-01) |
 | POST | `vpp-events` | The NetDaemon app uploads each event it sees from Axle, `{ events: [...] }`; stored by start time, so a re-upload replaces |
 | GET | `axle-status` | The house's app's Axle status: `{ publicKey, tokenSource, tokenSetAt, lastPollAt, lastPollOk, lastError, reportedAt, pendingToken }` (since 2026-12-01) |
-| POST | `axle-status` | From the NetDaemon app, after each Axle poll; broadcasts `axle-status-changed` |
+| POST | `axle-status` | From the NetDaemon app, after each Axle poll; broadcasts `axle-status-changed`, and `push-key-changed` when its `publicKey` is new or changed. Also carries `pushKeySource` (`web`, `settings`, `none`) |
 | POST | `axle-token` | From the website: `{ encryptedToken }`, the Axle token encrypted in the browser to the app's `publicKey` (RSA-OAEP SHA-256); `""` removes it. Stored only encrypted; broadcasts `axle-token-set` (no payload) |
 | GET | `axle-token` | For the app: the stored `{ encryptedToken, setAt }`, or 204 |
 | GET/POST | `battery-decisions` | What the battery controller told the inverter and why: `{ decisions: [{ at, state, cause, reason, zoneRuleId, vppEventStart, batteryPercent }] }`; GET takes `from`/`to` (≤ 40 days) and adds the decision in force at `from`. POST from the app broadcasts `battery-decisions-changed` |
@@ -140,8 +141,9 @@ in the schedules blob are synthesized into the response with the default name
 Web Push to the installed web app. The browser subscribes a device; the NetDaemon app decides when something is worth
 telling the owner and asks `push-send`, which delivers it to every device of the house that has not turned that type off.
 Like everything here the house ID keys subscribing a device and choosing what it receives, so **anyone with it can
-subscribe devices**; but it cannot *send*: `push-send` also needs the separate **send key** (below), so the house ID alone
-cannot make the owner's phones buzz. Types and their ids are the shared `Backend/App/Shared/Notifications/PushNotificationDtos.cs`
+subscribe devices**. Sending needs the house's own **send key** (below), which one house's app cannot use for another
+house; but **anyone with a house ID can still obtain that house's key** (`push-key`, below), so the house ID remains the
+credential. Types and their ids are the shared `Backend/App/Shared/Notifications/PushNotificationDtos.cs`
 (14 of them, plus `test`, which is reserved for the test button and is always delivered to the device that asked).
 `deviceId` is a GUID the web app makes up once per browser install.
 
@@ -166,20 +168,42 @@ opt-in type. (This replaces the first version, in which a type with no choice co
 | DELETE | `push-subscription?houseId&deviceId` | Forget a device (200 even if it was not subscribed) |
 | POST | `push-preferences?houseId` | `{ deviceId, preferences }`: replace a device's choices; 404 if it is not subscribed. A type with no entry takes its default (above) |
 | POST | `push-test?houseId` | `{ deviceId }`: a test notification to that one device, ignoring its choices. **At most one a minute per device**: a second inside that is 429 `{ error, retryAfterSeconds }` with a `Retry-After` header (the time of the last one is `LastTestAt` on the subscription row, written before the send, conditionally on the row being unchanged so two clicks at once cannot both pass, and carried over by a re-subscribe so subscribing again cannot dodge it). 404 not subscribed; 410 and the subscription deleted if the push service says it is gone; 503 not set up |
-| POST | `push-send?houseId` | From the NetDaemon app, **with the send key in header `X-Push-Send-Key`**: `{ type, title, body, url?, tag?, ttlSeconds?, urgency? }` → `{ sent, skipped, removed, failed }`. `skipped` = devices that turned the type off. A 404 or 410 from a push service deletes that subscription (`removed`). 503 `{ error: "push-send-key-not-configured" }` when the `PushSendKey` setting is unset or empty (it fails closed: never "open when unset"); 401 `{ error: "invalid push send key" }` when the header is missing or wrong (checked straight after `houseId`, before anything else, in constant time); 503 `{ error: "push-not-configured" }` when the VAPID keys are not set, so the app does not count it as sent; 502 if every device failed. `url` must be a path starting with `/`. 200 with `sent: 0` when no device wants it. Only this endpoint needs the key: subscribe, preferences, delete, test and config stay keyed by the house ID |
+| GET | `push-key?houseId` | `{ encryptedKey }`: **this house's** send key (below) encrypted (RSA-OAEP SHA-256, base64) to the public key the house's app last reported in `axle-status`. 404 `no-public-key` when the app has not reported a usable one (missing, malformed, too small or over 2048 characters: anyone with the house ID can post `axle-status`, so a bad key is a 404, never a 500), 404 `push-send-key-not-configured` when `PushSendKey` is unset. Never returns the key, the master or anything else in the clear; only the app holding the private key can read it |
+| POST | `push-send?houseId` | From the NetDaemon app, **with this house's send key in header `X-Push-Send-Key`**: `{ type, title, body, url?, tag?, ttlSeconds?, urgency? }` → `{ sent, skipped, removed, failed }`. `skipped` = devices that turned the type off. A 404 or 410 from a push service deletes that subscription (`removed`). 503 `{ error: "push-send-key-not-configured" }` when the `PushSendKey` setting is unset or empty (it fails closed: never "open when unset"); 401 `{ error: "invalid push send key" }` when the header is missing, **another house's key, or the master key** (checked straight after `houseId`, before anything else, in constant time); 503 `{ error: "push-not-configured" }` when the VAPID keys are not set, so the app does not count it as sent; 502 if every device failed. `url` must be a path starting with `/`. 200 with `sent: 0` when no device wants it. Only this endpoint needs the key: subscribe, preferences, delete, test and config stay keyed by the house ID |
 
-**The send key** is the app setting `PushSendKey` (32 or more random bytes, base64; never committed, never logged, never in
-the website), read from the environment on each request. The NetDaemon app has the same value as `Push` → `SendKey` in its
-`appsettings.secrets.all.json` and sends it in `X-Push-Send-Key`. Setting it is in [DEPLOYMENT.md](../../DEPLOYMENT.md#web-push-vapid-keys).
-The timer below sends from inside this app and needs no key. Until it is set, `push-send` answers 503 and the NetDaemon app
-sends nothing.
+**The send key is per house** (owner, 2026-12-02: a second user cannot edit files on his Home Assistant host, and one key
+shared by every host would let any one of them push to every house). `PushSendKey` (the app setting: 32 or more random
+bytes, base64; never committed, never logged, never in the website, read from the environment on each request) is only the
+**master secret**. A house's key is `HMAC-SHA256(PushSendKey, "push-send:" + houseId)`, base64
+(`Services/PushSendKeys.cs`: `Derive`, `Check`, `EncryptFor`, with the unit tests in `Backend/Tests/PushKeyTests.cs`), worked
+out on every request from the house ID the request names, so nothing per house is stored, and rotating `PushSendKey`
+changes every house's key at once (each house's app notices on its next send or within 30 minutes, below). The old global key
+no longer authorises sending: there was no transition period, because push was never deployed.
+
+**Delivery to the house's app** reuses the Axle token's pattern in the other direction. The app's RSA-4096 public key is in
+`axle-status`; `push-key` returns the house key encrypted to it; the app decrypts it with its private key and keeps it in
+memory and in `push-key.json` in its local cache folder. `SetAxleStatus` sends the SignalR event `push-key-changed` (no
+payload) **only when the reported public key is new or different from the stored one** (`PushSendKeys.ShouldAnnounce`): the
+app reports after every poll and every key it receives, so an event on each post would loop for ever. The app also fetches at
+start-up, when its connection returns, every 30 minutes, and (rate-limited to one in five minutes) when a send finds no key or
+is refused 401, because a `PushSendKey` set or rotated after the app started is announced by nothing. The app reports where
+its key came from (`web`, `settings`, `none`) as `pushKeySource` on `axle-status`; the status page shows it.
+
+**What this protects, and what it does not.** It protects against one house's key being used for another house: a key leaked
+from, or typed into, one host cannot make another house's phones buzz, and the master never leaves this app. It does **not**
+make the house ID any less of a credential: anyone who has a house ID can POST an `axle-status` with a public key they
+hold, then GET `push-key` and decrypt that house's key (the same exposure as the Axle token, and the same one-line fix when
+real authentication arrives). Until then "the house ID alone cannot make the phones buzz" is **not** true.
+The timer below sends from inside this app and needs no key. Until `PushSendKey` is set, `push-send` answers 503, `push-key`
+404, and the NetDaemon app sends nothing.
 
 **The app-offline timer** (`AppOfflineFunctions`, type `appOffline`) is described under Timer triggers.
 
-**Deploy order:** this Functions app first (it has the endpoints, the shared DTOs, the key check and the timer), then set
-`PushSendKey` (and the VAPID settings) on it, then the same key in the NetDaemon host's `appsettings.secrets.all.json` as
-`Push` → `SendKey` and deploy the NetDaemon app, then the frontend. A NetDaemon app deployed before the key is set
-here gets 503 from `push-send` and keeps its notifications unsent until the key exists. The timer starts working on the
+**Deploy order:** this Functions app first (it has the endpoints, the shared DTOs, the key check and the timer, and it links
+`AxleStatusDto`, whose new `pushKeySource` an older build would drop on save), then set `PushSendKey` (and the VAPID settings)
+on it, then deploy the NetDaemon app (no file on the host: it is delivered its key), then the frontend. A NetDaemon app
+deployed before `PushSendKey` is set here has no key (`pushKeySource: none`, an amber row on the status page) and fetches it
+within 30 minutes of the setting existing. The timer starts working on the
 first run after the deploy, and needs only the VAPID settings.
 
 **App settings** (none is ever committed). `PushSendKey`: the send key above. And all three of the following, or push
@@ -371,6 +395,7 @@ Events emitted by this project, in full:
 | `vpp-events-changed` | `PostVppEvents`, when an event is new or changed |
 | `axle-status-changed` | `SetAxleStatus` |
 | `axle-token-set` | `SetAxleToken` (the app then fetches `axle-token`) |
+| `push-key-changed` | `SetAxleStatus`, only when the reported public key is new or changed (the app then fetches `push-key`) |
 | `battery-decisions-changed` | `PostBatteryDecisions` |
 | `battery-plan-changed` | `SetBatteryPlan` |
 | `battery-pricing-changed` | `SetBatteryPricing` (`{ date }`, since 2026-12-02: the app pushed that day's prices, e.g. a rate override began or ended; the battery page reloads them) |

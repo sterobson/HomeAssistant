@@ -76,11 +76,20 @@ public class AxleFunctions
             }
 
             AxleRecord record = await _storage.GetAsync(houseId);
+            string? previousPublicKey = record.Status.PublicKey;
             status.PendingToken = false;
             status.ReportedAt = DateTimeOffset.UtcNow.ToString("O");
             record.Status = status;
             await _storage.SaveAsync(houseId, record);
             await TrySendAsync(houseId, "axle-status-changed");
+
+            // A new or changed public key means the app can now be given its push send key (push-key). Only on a change: the
+            // app reports after every poll, and an event each time would make it fetch, report and be told again for ever.
+            if (PushSendKeys.ShouldAnnounce(previousPublicKey, status.PublicKey))
+            {
+                await TrySendAsync(houseId, "push-key-changed");
+            }
+
             return new OkObjectResult(new { success = true });
         }
         catch (JsonException)

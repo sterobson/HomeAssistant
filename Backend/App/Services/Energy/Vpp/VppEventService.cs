@@ -50,6 +50,7 @@ internal class VppEventService : IVppEventSource
 
     private readonly IAxleClient _axle;
     private readonly IAxleTokenProvider _tokens;
+    private readonly Notifications.IPushSendKeyProvider? _pushKeys;
     private readonly ISignalRConnectionService? _signalR;
     private readonly IVppEventApiClient _api;
     private readonly WebSynchronisationConfiguration _configuration;
@@ -73,18 +74,19 @@ internal class VppEventService : IVppEventSource
 
     public VppEventService(IAxleClient axle, IAxleTokenProvider tokens, ISignalRConnectionService signalR, IVppEventApiClient api,
         WebSynchronisationConfiguration configuration, IScheduler scheduler, TimeProvider timeProvider, ILogger<VppEventService> logger,
-        IGracefulShutdownService shutdownService)
-        : this(axle, tokens, signalR, api, configuration, scheduler, timeProvider, logger, shutdownService, Path.Combine(LocalStorageFolder.Resolve(), StorageFileName))
+        IGracefulShutdownService shutdownService, Notifications.IPushSendKeyProvider? pushKeys = null)
+        : this(axle, tokens, signalR, api, configuration, scheduler, timeProvider, logger, shutdownService, Path.Combine(LocalStorageFolder.Resolve(), StorageFileName), pushKeys)
     {
     }
 
     /// <summary>For tests: <paramref name="path"/> null keeps nothing on disk.</summary>
     internal VppEventService(IAxleClient axle, IAxleTokenProvider tokens, ISignalRConnectionService? signalR, IVppEventApiClient api,
         WebSynchronisationConfiguration configuration, IScheduler scheduler, TimeProvider timeProvider, ILogger<VppEventService> logger,
-        IGracefulShutdownService shutdownService, string? path)
+        IGracefulShutdownService shutdownService, string? path, Notifications.IPushSendKeyProvider? pushKeys = null)
     {
         _axle = axle;
         _tokens = tokens;
+        _pushKeys = pushKeys;
         _signalR = signalR;
         _api = api;
         _configuration = configuration;
@@ -116,6 +118,12 @@ internal class VppEventService : IVppEventSource
         {
             // A token entered while the connection was down would otherwise wait for the next restart.
             _signalR.ConnectionRestored += FetchWebTokenAsync;
+        }
+
+        // The push send key arriving (or the override changing) changes what the status says about it; say so now, not at the next poll.
+        if (_pushKeys != null)
+        {
+            _pushKeys.Changed += ReportStatusAsync;
         }
 
         _ = Task.Run(async () =>
@@ -374,7 +382,8 @@ internal class VppEventService : IVppEventSource
             TokenSetAt = _tokens.AppliedSetAt,
             LastPollAt = _lastPollAt.HasValue ? FormatInstant(_lastPollAt.Value) : null,
             LastPollOk = _lastPollOk,
-            LastError = _tokenError ?? (_lastPollOk == false ? _lastPollError : null)
+            LastError = _tokenError ?? (_lastPollOk == false ? _lastPollError : null),
+            PushKeySource = _pushKeys?.Source
         };
 
         await _api.PostStatusAsync(_configuration.HouseId, status);

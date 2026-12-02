@@ -26,6 +26,7 @@ internal class EnergyApp
         PowerMonitorService powerMonitorService,
         VppEventService vppEventService,
         PushNotificationService pushNotificationService,
+        PushKeyService pushKeyService,
         BatteryScenarioService batteryScenarioService,
         BatteryHealthService batteryHealthService,
         TariffWhatIfService tariffWhatIfService,
@@ -41,6 +42,10 @@ internal class EnergyApp
 
         // Before the battery controller starts, so its first pass already knows any stored event.
         vppEventService.Start();
+
+        // Fetches this house's push send key from the Functions app, now and whenever it announces one (it does once this
+        // app has reported its public key, which VppEventService's first poll does).
+        pushKeyService.Start();
 
         Task.Delay(1000, shutdownToken).ContinueWith(value => batteryControlService.Start(),
             TaskContinuationOptions.NotOnCanceled);

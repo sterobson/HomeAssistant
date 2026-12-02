@@ -1105,14 +1105,28 @@ The owner asked for notifications on the installed web app (PWA), each type swit
 - **Functions** ([README](Backend/HomeAssistant.Functions/README.md)): subscriptions and each device's per-type choices live in
   the `pushsubscriptions` table, delivered with `Lib.Net.Http.WebPush`. App settings (names only, values never in the repo or
   the website): `VapidPublicKey`, `VapidPrivateKey`, `VapidSubject`, `PushSendKey` (setup in
-  [DEPLOYMENT.md](DEPLOYMENT.md#web-push-vapid-keys)). `push-send` needs the header `X-Push-Send-Key` (fails closed if the
-  setting is unset), filters by each device's choices and deletes a subscription the push service reports gone (404/410);
+  [DEPLOYMENT.md](DEPLOYMENT.md#web-push-vapid-keys)). `PushSendKey` is only the **master secret**: each house has its own send
+  key, `HMAC-SHA256(PushSendKey, "push-send:" + houseId)` base64 (`PushSendKeys`), and `push-send` needs *that* in the header
+  `X-Push-Send-Key` (fails closed if the setting is unset; another house's key and the master are refused; no transition
+  period, push was never deployed). It filters by each device's choices and deletes a subscription the push service reports gone (404/410);
   `push-test` is limited to once a minute per device; a timer every 6 hours (`AppOfflineFunctions`, pure
   `AppOfflineDecider`) decides type 9, "the house app stopped reporting", because the NetDaemon app cannot report its own death.
 - **NetDaemon app** (`Backend/App/Services/Notifications/`): decides *when* for the other 12. `PushNotificationService` checks
   every minute and whenever VPP events change, gathers the facts (below), and the pure `NotificationDecider` returns what to
-  send; it posts to `push-send` with `Push:SendKey` from `appsettings.secrets.*` (no key: it decides and sends nothing, and
-  says so once in the log). The app holds no VAPID keys.
+  send; it posts to `push-send` with its house's key (no key: it decides and sends nothing, and says so once in the log). The
+  app holds no VAPID keys and **no file on the host is needed** (owner, 2026-12-02: Kevin cannot edit his host's files). The key
+  is delivered the way the Axle token is, in the other direction: the app's RSA-4096 key pair (`AppKeyPair`, one instance, in
+  `axle.json`'s `PrivateKey`, shared with `AxleTokenStore`) reports its public key in `axle-status`, the Functions app
+  announces `push-key-changed` (only when that public key is new or changed, or the app and Functions app would ping-pong),
+  `PushKeyService` fetches `push-key` (RSA-OAEP SHA-256), decrypts it, and `PushKeyStore` keeps it in memory and in
+  `push-key.json` in the cache folder, never in a log. It also fetches at start-up, on SignalR reconnect, every 30 minutes and,
+  rate-limited to one in five minutes, when a send finds no key or a 401 (a `PushSendKey` set or rotated later is announced by
+  nothing). `Push:SendKey` in `appsettings.secrets.*` still works and **wins** as an override, but it must then be that
+  house's derived key: a host that still has the old global key there gets 401 until it is removed. The app reports
+  `pushKeySource` (`web`, `settings`, `none`) on `axle-status`; the status page's "Push notifications" row is amber for `none`.
+  **What this protects:** one house's key cannot push to another's phones, and the master never leaves the Functions app.
+  **What it does not:** anyone with a house ID can register a public key (post `axle-status`), GET `push-key` and decrypt that
+  house's key, the same exposure as the Axle token: the house ID is still the credential. Tests: `PushKeyTests`.
 
 **The 14 types** (ids shared in `Backend/App/Shared/Notifications/PushNotificationDtos.cs` and `NOTIFICATION_TYPES` in the
 frontend; all on by default except `importCostHigh` and `solarWasted`): `vppAnnounced`, `vppCancelled`, `vppStartingSoon`,

@@ -44,7 +44,7 @@ function healthy(overrides = {}) {
     plan: okSource({ generatedAt: minutesAgo(6), inverter: null }),
     pricingToday: goodPrices,
     pricingTomorrow: goodPrices,
-    axle: okSource({ tokenSource: 'website', lastPollAt: minutesAgo(3), lastPollOk: true }),
+    axle: okSource({ tokenSource: 'website', lastPollAt: minutesAgo(3), lastPollOk: true, pushKeySource: 'web' }),
     vppEvents: okSource({ events: [] }),
     ...overrides
   }
@@ -374,6 +374,20 @@ describe('Axle', () => {
   it('is grey when the Functions app has no Axle endpoint, or the fetch failed', () => {
     expect(rowOf(healthy({ axle: absentSource() }), 'axle').level).toBe(LEVEL.UNKNOWN)
     expect(rowOf(healthy({ axle: failedSource() }), 'axle').level).toBe(LEVEL.UNKNOWN)
+  })
+
+  it('is grey when the house app does not report a push send key, and when the status itself is missing', () => {
+    expect(rowOf(healthy({ axle: okSource({ tokenSource: 'none' }) }), 'push').level).toBe(LEVEL.UNKNOWN)
+    expect(rowOf(healthy({ axle: absentSource() }), 'push').level).toBe(LEVEL.UNKNOWN)
+    expect(rowOf(healthy({ axle: failedSource() }), 'push').level).toBe(LEVEL.UNKNOWN)
+  })
+
+  it('is amber with no push send key, and green when it came from the Functions app or the config file', () => {
+    const none = rowOf(healthy({ axle: okSource({ tokenSource: 'none', pushKeySource: 'none' }) }), 'push')
+    expect(none.level).toBe(LEVEL.WARN)
+    expect(none.text).toContain('No push send key')
+    expect(rowOf(healthy({ axle: okSource({ pushKeySource: 'web' }) }), 'push').level).toBe(LEVEL.OK)
+    expect(rowOf(healthy({ axle: okSource({ pushKeySource: 'settings' }) }), 'push').level).toBe(LEVEL.OK)
   })
 
   it('still shows the poll when the events could not be fetched', () => {

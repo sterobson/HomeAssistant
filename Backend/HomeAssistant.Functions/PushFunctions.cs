@@ -16,8 +16,10 @@ namespace HomeAssistant.Functions;
 /// Web Push (owner, 2026-12-02). The installed web app subscribes a device (<c>push-subscription</c>) with its choice of
 /// notification types, and the NetDaemon app asks for a notification (<c>push-send</c>), which goes to every device
 /// that wants its type. Like everything here, the house ID is the credential for subscribing devices and choosing what they
-/// receive, but not for sending: <c>push-send</c> also needs the separate send key, so the house ID alone cannot make
-/// the owner's phones buzz.
+/// receive. Sending needs the house's own send key (<see cref="PushSendKeys"/>), which one house's app cannot use for another
+/// house. The house ID is still enough to <i>obtain</i> that key (<c>push-key</c> encrypts it to the public key the house's
+/// app reported, and anyone with the house ID can report one), so this stops one house's key reaching another's phones, not
+/// someone who holds the house ID.
 /// </summary>
 public class PushFunctions
 {
@@ -26,7 +28,7 @@ public class PushFunctions
     private const int MaxTitleLength = 120;
     private const int MaxBodyLength = 600;
 
-    /// <summary>The app setting holding the send key; the caller sends it in <see cref="SendKeyHeader"/>.</summary>
+    /// <summary>The app setting holding the master secret that each house's send key is derived from; never sent anywhere.</summary>
     internal const string SendKeySetting = "PushSendKey";
 
     internal const string SendKeyHeader = "X-Push-Send-Key";
@@ -34,6 +36,7 @@ public class PushFunctions
     private readonly ILogger<PushFunctions> _logger;
     private readonly PushSubscriptionStorageService _storage;
     private readonly PushSender _sender;
+    private readonly AxleStorageService _axleStorage;
 
     public PushFunctions(ILogger<PushFunctions> logger, PushSender sender)
     {
@@ -43,6 +46,44 @@ public class PushFunctions
         string connectionString = Environment.GetEnvironmentVariable("ScheduleStorageConnectionString")
             ?? throw new InvalidOperationException("ScheduleStorageConnectionString not configured");
         _storage = new PushSubscriptionStorageService(connectionString, logger);
+        _axleStorage = new AxleStorageService(connectionString);
+    }
+
+    /// <summary>
+    /// GET /api/push-key?houseId=...: the house's push send key, encrypted (RSA-OAEP, SHA-256) to the public key the house's app
+    /// last reported in <c>axle-status</c>, as <c>{ encryptedKey }</c>. 404 when the app has not reported a usable public key, or
+    /// <c>PushSendKey</c> is not set. Never returns the key, the master secret or anything in the clear; only the app that holds
+    /// the private key can read it. The house ID is the credential, as for every endpoint here, so anyone with it can register
+    /// a public key and obtain this key (the same exposure as the Axle token).
+    /// </summary>
+    [Function("GetPushKey")]
+    public async Task<IActionResult> GetPushKey(
+        [HttpTrigger(AuthorizationLevel.Anonymous, "get", Route = "push-key")] HttpRequest req)
+    {
+        if (!TryGetHouseId(req, out string houseId))
+        {
+            return new BadRequestObjectResult(new { error = "Invalid or missing houseId query parameter" });
+        }
+
+        string? master = Environment.GetEnvironmentVariable(SendKeySetting);
+        if (string.IsNullOrWhiteSpace(master))
+        {
+            return new NotFoundObjectResult(new { error = "push-send-key-not-configured" });
+        }
+
+        try
+        {
+            AxleRecord record = await _axleStorage.GetAsync(houseId);
+            string? encrypted = PushSendKeys.EncryptFor(record.Status.PublicKey, PushSendKeys.Derive(master, houseId));
+            return encrypted == null
+                ? new NotFoundObjectResult(new { error = "no-public-key" })
+                : new OkObjectResult(new { encryptedKey = encrypted });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error getting the push key for house {HouseId}", houseId);
+            return new StatusCodeResult(StatusCodes.Status500InternalServerError);
+        }
     }
 
     /// <summary>GET /api/push-config: whether push is set up, and the public key a browser subscribes with.</summary>
@@ -285,9 +326,9 @@ public class PushFunctions
 
     /// <summary>
     /// POST /api/push-send?houseId=... with a <see cref="PushSendRequestDto"/>, from the NetDaemon app: to every device
-    /// of the house that has not turned the type off. Needs the send key (header <c>X-Push-Send-Key</c>, app setting
-    /// <c>PushSendKey</c>), so the house ID alone cannot make the owner's phones buzz: 503 <c>push-send-key-not-configured</c>
-    /// when the setting is empty (it fails closed), 401 when the header is missing or wrong. 503 if push is not set up
+    /// of the house that has not turned the type off. Needs the house's own send key in header <c>X-Push-Send-Key</c>
+    /// (<see cref="PushSendKeys.Derive"/> of the app setting <c>PushSendKey</c> and the house ID): 503 <c>push-send-key-not-configured</c>
+    /// when the setting is empty (it fails closed), 401 when the header is missing, another house's, or the master key. 503 if push is not set up
     /// (so the app does not count it as sent). A subscription the push service reports as gone (404 or 410) is deleted.
     /// </summary>
     [Function("SendPush")]
@@ -299,7 +340,7 @@ public class PushFunctions
             return new BadRequestObjectResult(new { error = "Invalid or missing houseId query parameter" });
         }
 
-        IActionResult? keyProblem = CheckSendKey(Environment.GetEnvironmentVariable(SendKeySetting), req.Headers[SendKeyHeader].ToString());
+        IActionResult? keyProblem = CheckSendKey(Environment.GetEnvironmentVariable(SendKeySetting), houseId, req.Headers[SendKeyHeader].ToString());
         if (keyProblem != null)
         {
             return keyProblem;
@@ -385,25 +426,21 @@ public class PushFunctions
     }
 
     /// <summary>
-    /// Null when <paramref name="supplied"/> is the configured send key. An unset or empty setting never lets anything
-    /// through (503, not "open when unset"). Both sides are hashed first, so the comparison takes the same time whatever
-    /// the lengths and however much of the key is right. The key is never logged.
+    /// Null when <paramref name="supplied"/> is this house's send key (<see cref="PushSendKeys.Derive"/>), derived from the master
+    /// <c>PushSendKey</c>. An unset or empty master never lets anything through (503, not "open when unset"). Another house's
+    /// key and the master itself are refused (401). The key is never logged.
     /// </summary>
-    internal static IActionResult? CheckSendKey(string? configured, string? supplied)
+    internal static IActionResult? CheckSendKey(string? master, string houseId, string? supplied)
     {
-        if (string.IsNullOrWhiteSpace(configured))
+        switch (PushSendKeys.Check(master, houseId, supplied))
         {
-            return new ObjectResult(new { error = "push-send-key-not-configured" }) { StatusCode = StatusCodes.Status503ServiceUnavailable };
+            case PushSendKeyCheck.NotConfigured:
+                return new ObjectResult(new { error = "push-send-key-not-configured" }) { StatusCode = StatusCodes.Status503ServiceUnavailable };
+            case PushSendKeyCheck.Refused:
+                return new UnauthorizedObjectResult(new { error = "invalid push send key" });
+            default:
+                return null;
         }
-
-        byte[] expected = SHA256.HashData(Encoding.UTF8.GetBytes(configured.Trim()));
-        byte[] actual = SHA256.HashData(Encoding.UTF8.GetBytes((supplied ?? string.Empty).Trim()));
-        if (string.IsNullOrWhiteSpace(supplied) || !CryptographicOperations.FixedTimeEquals(expected, actual))
-        {
-            return new UnauthorizedObjectResult(new { error = "invalid push send key" });
-        }
-
-        return null;
     }
 
     private static IActionResult NotConfigured() =>

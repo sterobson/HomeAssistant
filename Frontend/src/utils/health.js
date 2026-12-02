@@ -31,7 +31,7 @@
 //   schedules         GET schedules                        { rooms: [{ id, name, displayName }] }, for room names
 //   plan              GET battery-plan                     { generatedAt, inverter, ... }
 //   pricingToday, pricingTomorrow  GET battery-pricing     { points: [{ importPrice, exportPrice }] }
-//   axle              GET axle-status                      { tokenSource, lastPollAt, lastPollOk, lastError, ... }
+//   axle              GET axle-status                      { tokenSource, lastPollAt, lastPollOk, lastError, pushKeySource, ... }
 //   vppEvents         GET vpp-events                       { events: [...] }
 
 import { roomLabel } from './rooms.js'
@@ -462,6 +462,34 @@ function checkAxle(snapshot, now) {
   return row(id, 'Battery', title, levels.length ? worstLevel(levels) : LEVEL.OK, joinSentences(parts), { link: LINKS.battery })
 }
 
+// The push send key lives in the house app (delivered by the Functions app, or Push:SendKey in its config file); the app
+// reports only where it came from, on the same axle-status the Axle row reads. Not "red": the app also needs a public key
+// reported and the Functions app a PushSendKey before one can arrive, so "none" is a thing to look at, not a break.
+function checkPush(snapshot) {
+  const id = 'push'
+  const title = 'Push notifications'
+  const status = snapshot.axle
+  if (absent(status)) {
+    return row(id, 'System', title, LEVEL.UNKNOWN, 'The house app has not reported its push send key yet.', { link: LINKS.settings })
+  }
+  if (!loaded(status)) return { ...notLoaded(id, 'System', title, 'the push send key'), link: LINKS.settings }
+
+  const source = status.data.pushKeySource
+  if (source === 'web') {
+    return row(id, 'System', title, LEVEL.OK, 'The house app has its push send key, delivered by the Functions app.', { link: LINKS.settings })
+  }
+  if (source === 'settings') {
+    return row(id, 'System', title, LEVEL.OK, "The house app has a push send key from its config file (Push:SendKey).", { link: LINKS.settings })
+  }
+  if (source === 'none') {
+    return row(id, 'System', title, LEVEL.WARN, 'No push send key: the house app cannot send notifications.', {
+      detail: 'The Functions app hands each house its own key once the house app has reported its public key and the Functions app has a PushSendKey setting. If it stays like this, check that setting.',
+      link: LINKS.settings
+    })
+  }
+  return row(id, 'System', title, LEVEL.UNKNOWN, 'This house app version does not report its push send key.', { link: LINKS.settings })
+}
+
 function nextEventText(source, now) {
   if (!loaded(source)) return null
   const events = unfinishedVppEvents(normaliseVppEvents(source.data.events), now)
@@ -606,6 +634,7 @@ export function evaluateHealth(snapshot, now = new Date()) {
     checkInverter(input),
     checkPrices(input, now),
     checkAxle(input, now),
+    checkPush(input),
     checkThermometers(input, now),
     checkValves(input),
     checkRelay(input, now),
