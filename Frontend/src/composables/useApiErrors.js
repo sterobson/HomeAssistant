@@ -6,12 +6,13 @@ let nextId = 0
 const AUTO_DISMISS_MS = 8000
 
 /**
- * Add an API error to the global error list.
- * Deduplicates by message — if the same message is already showing, it won't add again.
+ * Show an API error in the error bar. Only one is ever showing: when the server is unreachable every request
+ * fails at once, and a bar per request (each with a different "Failed to load ..." message) is just noise. Errors
+ * that arrive while one is showing are dropped from the bar; every call site has already logged its own to the
+ * console. The next one is shown once the first is dismissed or times out.
  */
 export function reportApiError(message) {
-  // Deduplicate: don't add if same message is already visible
-  if (errors.value.some(e => e.message === message)) return
+  if (errors.value.length > 0) return
 
   const id = nextId++
   errors.value.push({ id, message })

@@ -122,6 +122,26 @@ when two devices share a name.
 There is no `/settings` route. Settings is a menu component, `SettingsMenu.vue`, which is
 also where OTA updates are triggered.
 
+## Installing as a phone app
+
+`App.vue` swaps the manifest, favicon, apple-touch-icon and theme colour per page, so Home (`manifest.json`),
+Heating (`manifest-heating.json`) and Battery (`manifest-battery.json`) each install as their own app.
+
+- **Each manifest's `id` equals its `start_url`** (JSON can't carry comments, so it is noted here): without an `id`
+  Chrome derives the app's identity from `start_url`, so stating it keeps the apps already installed the same app. Don't
+  change an `id` or `start_url` casually, or the installed copies are treated as a different app.
+- Every icon is listed twice, `purpose: "any"` (the plain icon) and `purpose: "maskable"` (`*-maskable-192/512.png`:
+  artwork at 60% of the icon on a solid background, inside Android's central safe zone, since the launcher crops the
+  rest). `npm run generate-icons` makes both from the SVGs.
+- The page is drawn edge to edge (`viewport-fit=cover` in `index.html`), so it must keep clear of the notch, status bar
+  and gesture bar itself. `index.html` defines `--safe-top`, `--safe-right`, `--safe-bottom` and `--safe-left` (the
+  `env(safe-area-inset-*)` values, all 0 in an ordinary browser tab). The app header grows by `--safe-top`, `.app-main`
+  and the guest page pad by the others, modal overlays use `max(1rem, var(--safe-*))`, and the full-screen mobile modals
+  are shortened by the top and bottom insets. **A new fixed or bottom-anchored element, or a new modal overlay, should do
+  the same.** To try it without a phone, set the variables from the console
+  (`document.documentElement.style.setProperty('--safe-top', '44px')`), or emulate real insets over the DevTools protocol
+  (`Emulation.setSafeAreaInsetsOverride`).
+
 ## Layout
 
 ```
@@ -140,6 +160,11 @@ structured JSON such as battery zone rules.
 `useApiErrors`, `useAppUpdate`, `useBatteryRules`, `useDeviceSettings`, `useFormatting`,
 `useSettings`, `useSignalR`, `useTheme`, `useToday`. (`useHeatingConfig` went with the Heating 2 page,
 removed 2026-10-22.)
+
+`reportApiError` (`useApiErrors`) feeds the red error bar under the header, and **shows only one error at a time**
+(owner, 2026-12-02): with the server unreachable every request fails together, and a bar per request was noise. An error
+that arrives while one is showing is dropped from the bar (each call site has already logged it to the console); the
+next shows once the first is dismissed or times out after 8 s.
 
 `useDeviceSettings` also owns the boiler control path (`boilerControlPath`,
 `saveBoilerControlPath`, `BOILER_CONTROL_PATHS`), surfaced on the heating page as
@@ -287,16 +312,40 @@ least 20%", with no arrow ([utils/batteryZonesCanvas.js](src/utils/batteryZonesC
 it never starts a manual zone's trajectory. The zones list labels and colours it the same way. `GET battery-plan` also
 carries the plan's `slots` (every half hour from now to the end of tomorrow), read by `normaliseAutoPlan` in
 [utils/autoPlan.js](src/utils/autoPlan.js) (tested, GMT and BST days and midnight), separately from the VPP lines.
-Only what is still to come is drawn: on the Battery % chart a dashed "Planned battery %" line from the battery's
+Only what is still to come is drawn: on the Battery % chart a dashed "Predicted battery %" line from the battery's
 charge now (the live SignalR reading, else today's last) through each slot's planned end, and the strip carried on
 past now in lighter fills with a dashed outline (`drawPlannedStrip`; consecutive slots with the same action and reason
-merged, tooltip "Planned: Charging", the stretch's times and the reason); on the hourly energy chart the plan's solar
+merged, tooltip "Predicted: Charging", the stretch's times and the reason); on the hourly energy chart the plan's solar
 and house use per hour as faint outlined "Forecast solar" and "Forecast use" bars in the same stack, only in hours
-with no real data yet (the current hour shows the forecast for the rest of it). Because the plan reaches into
-tomorrow, the day navigation now goes **one day ahead while the plan reaches it**; a future day loads prices, zones,
-VPP events and the plan, never battery or energy history, and never asks the app to backfill. Only the zone editor
-has been seen rendered; the Auto zone on the chart, the planned line and strip and the forecast bars have not yet been
-drawn against real data.
+with no real data yet (the current hour shows the forecast for the rest of it). A future day loads prices, zones,
+VPP events and the prediction, never battery or energy history, and never asks the app to backfill. Only the zone
+editor has been seen rendered; the Auto zone on the chart has not yet been drawn against real data.
+
+**The 7-day projection and "Next 7 days"** (built 2026-12-02, backend not yet live). `GET battery-plan` also carries
+`projection`: one point per UTC hour from now to the end of the seventh day after today, from the same planner but
+**with or without an Auto zone** (then it is what the manual rules will do), over forecast solar, average use, prices,
+Octopus's planned car charging and VPP export events; the car is not forecast, and the page says so. [utils/projection.js](src/utils/projection.js)
+(tested, GMT, BST, midnight inside the horizon, the clocks changing, clipping to today + 7) reads it
+(`normaliseProjection`; a point has the shape of a one-hour Auto slot, so `slots` are drawn by the **same functions as
+the Auto plan**: `plannedBatteryLineForDay`, `plannedSegmentsForDay`, `forecastEnergyByHour`, `planReachesDay`).
+`BatteryView` predicts from `projectionToShow(projection, now)` (what is still to come, nothing past today + 7) and
+falls back to the Auto plan's `slots` only for an older app that sends none. So the dashed **"Predicted battery %"**
+line runs from the real charge now (from now, not from the start of the hour) to midnight, and the strip beside it says
+"Predicted: Charging" with the reason; the day navigation **goes up to today + 7 while the prediction reaches the next
+day** (`canGoToNextDay`); on a future day the Energy view shows the forecast solar and use bars and the Cost view
+"Predicted net cost" bars (`forecastCostByHour`, the projection's `costPence`, which is net of what a VPP event pays,
+as the history's is) in hours with no real figure. Prices past the day Octopus has published are empty on the Battery
+chart, though the projection assumed the last known day's pattern. `GET vpp-events` is now always asked for 31 days back
+to 9 ahead (`vppEventsPageRange`; the API's default stops 2 days ahead), so a future day's bands show.
+The owner's steer (2026-12-02) is that predictions should show **the way history does, a day at a time, dashed**, not
+all 7 days at once; so the day views above are the main thing, with dashed outlines on the predicted bars as well as the
+predicted line and strip. [BatteryOutlook.vue](src/components/BatteryOutlook.vue) is an optional **"Next 7 days"**
+overview under the chart, **off until "Show next 7 days" is pressed** (remembered in `localStorage`
+`battery-show-outlook`; the button shows whenever there is a projection): `outlookModel` gives it the predicted battery % (dashed, from the live charge now, one
+point per hour), forecast solar as a faint area, a line at each local midnight, the shown day lightly shaded, and VPP
+event bands; the tooltip is per hour (`outlookTooltipLines`: time, predicted charge, action and reason, solar, use,
+import, export, cost, whether it is in a VPP event). The page now scrolls (`.chart-wrapper` has a minimum height of most
+of the screen). Seen rendered only with stubbed responses (see the session notes), not against real data.
 
 **VPP earnings in costs.** Energy history points (hours, and the days from `energy-history-range`) carry
 `vppExportKwh` (net export during VPP export events) and `vppEarningsPence` (an estimate: Axle pays on smart meter

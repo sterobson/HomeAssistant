@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="apple-touch-icon" href="/icons/home-180.png">
   <link rel="manifest" href="/manifest.json">
@@ -13,6 +13,16 @@
       margin: 0;
       padding: 0;
       box-sizing: border-box;
+    }
+
+    /* Space taken by the notch, status bar and gesture bar when the page is drawn edge to edge (viewport-fit=cover,
+       an installed app). Every inset is 0 in an ordinary browser tab, so nothing shifts there. Use these instead of
+       writing env() out each time; the fallbacks make them harmless where env() is unsupported. */
+    :root {
+      --safe-top: env(safe-area-inset-top, 0px);
+      --safe-right: env(safe-area-inset-right, 0px);
+      --safe-bottom: env(safe-area-inset-bottom, 0px);
+      --safe-left: env(safe-area-inset-left, 0px);
     }
 
     :root, html[data-theme="light"] {

@@ -51,10 +51,11 @@ public record AutoSlot(DateTimeOffset Start, double Hours, double ImportPence, d
 /// trade the owner's manual rules make is still allowed.
 /// </param>
 /// <param name="WearPencePerKwh">
-/// What each kWh taken from the battery costs in wear, weighed in every decision. 5p from the owner's battery (4 × SolaX
-/// TP-HS50E, 20.4 kWh): ~£6,000 to replace (UK module prices, Dec 2026), warranted to 70% after 63.6 MWh, rated 6,000
-/// cycles, so 3.5–9p a kWh. It is more than the 3.4p a kWh of buying at 7.6p to export at 12p, so the plan makes that
-/// trade only when something else pays for it.
+/// What each kWh taken from the battery costs in wear, weighed in every decision. Default 0 (<see cref="AutoPlanner.WearPencePerKwh"/>):
+/// off for now at the owner's request (2026-12-02). Estimated from the owner's battery (4 × SolaX TP-HS50E, 20.4 kWh):
+/// ~£6,000 to replace (UK module prices, Dec 2026), warranted to 70% after 63.6 MWh, rated 6,000 cycles, so 3.5–9p a kWh.
+/// At 5p it is more than the 3.4p a kWh of buying at 7.6p to export at 12p, so the plan makes that trade only when
+/// something else pays for it.
 /// </param>
 public record AutoBattery(double CapacityKwh, double FloorKwh, double ChargeKw, double DischargeKw, double ExportLimitKw,
     double ChargeEfficiency = 0.95, double DischargeEfficiency = 0.95,
@@ -96,8 +97,14 @@ public static class AutoPlanner
     public const double LoadMargin = 1.1;
     public const double SolarMargin = 1.0;
 
-    /// <summary>Battery wear per kWh taken from it (see <see cref="AutoBattery.WearPencePerKwh"/>).</summary>
-    public const double WearPencePerKwh = 5.0;
+    /// <summary>
+    /// Battery wear per kWh taken from it (see <see cref="AutoBattery.WearPencePerKwh"/>). <b>Switched off for now</b>, at
+    /// the owner's request (2026-12-02), until further investigation: with 0 the planner ignores wear and the rest of the
+    /// mechanism (the cost in every decision) is untouched, so setting this back on later is one number. Background for
+    /// that: the owner's battery (4 × SolaX TP-HS50E, ~£6,000 to replace, warranted to 70% after 63.6 MWh, rated 6,000
+    /// cycles) works out at 3.5–9p a kWh, and 5p was used in the first version.
+    /// </summary>
+    public const double WearPencePerKwh = 0.0;
 
     private static readonly AutoAction[] Actions = [AutoAction.SelfUse, AutoAction.Charge, AutoAction.Hold, AutoAction.Export, AutoAction.FeedIn];
 
@@ -130,6 +137,11 @@ public static class AutoPlanner
             }
         }
 
+        // One buffer for the whole plan, reused by every slot and level. (It was a stackalloc inside the loop, which C#
+        // does not release until the method returns: ~0.8 MB for a two-day plan, against the 1 MB stack of the thread
+        // NetDaemon calls this on, and a stack overflow cannot be caught. Only the allowed actions' entries are read,
+        // and each is written first, so reusing it changes nothing.)
+        double[] costAfter = new double[Actions.Length];
         for (int t = n - 1; t >= 0; t--)
         {
             AutoSlot slot = slots[t];
@@ -139,7 +151,6 @@ public static class AutoPlanner
                 AutoAction[] allowed = Allowed(slot, soc, battery);
 
                 // An action's outcome doesn't depend on the action before it, so each is simulated once.
-                Span<double> costAfter = stackalloc double[Actions.Length];
                 foreach (AutoAction action in allowed)
                 {
                     Outcome o = Simulate(slot, battery, soc, action, rebuyPence);

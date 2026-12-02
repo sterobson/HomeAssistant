@@ -8,6 +8,7 @@ import {
   vppEarningsPence,
   vppEventLabel,
   vppEventNotice,
+  vppEventsPageRange,
   vppEventsQueryRange,
   vppExportKwh,
   wallClock
@@ -215,5 +216,18 @@ describe('vppEventsQueryRange', () => {
       from: '2026-09-14T00:00:00.000Z',
       to: '2026-12-03T12:00:00.000Z'
     })
+  })
+})
+
+describe('vppEventsPageRange', () => {
+  const now = new Date('2026-12-01T12:00:00Z')
+
+  it('always reaches 9 days ahead, so the events of the next 7 days come with it', () => {
+    expect(vppEventsPageRange('2026-12-01', now)).toEqual({ from: '2026-11-01T12:00:00.000Z', to: '2026-12-10T12:00:00.000Z' })
+    expect(vppEventsPageRange('2026-12-08', now).to).toBe('2026-12-10T12:00:00.000Z')
+  })
+
+  it('goes back as far as an older day needs', () => {
+    expect(vppEventsPageRange('2026-09-15', now)).toEqual({ from: '2026-09-14T00:00:00.000Z', to: '2026-12-10T12:00:00.000Z' })
   })
 })

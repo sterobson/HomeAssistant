@@ -56,7 +56,7 @@ watch(() => props.message, () => {
 <style scoped>
 .toast {
   position: fixed;
-  top: 5rem;
+  top: calc(5rem + var(--safe-top));
   left: 50%;
   transform: translateX(-50%);
   background: var(--bg-secondary);

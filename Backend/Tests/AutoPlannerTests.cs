@@ -3,6 +3,7 @@ using Shouldly;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 
 namespace HomeAssistant.Tests;
 
@@ -44,26 +45,79 @@ public sealed class AutoPlannerTests
         plan.Slots.Skip(12).Where(s => s.Action == AutoAction.Charge).ShouldBeEmpty();
     }
 
+    /// <summary>The battery with wear counted at the 5p estimate. Wear is off by default (owner, 2026-12-02), so the tests of what it does set it.</summary>
+    private static readonly AutoBattery BatteryWithWear = Battery with { WearPencePerKwh = 5.0 };
+
     [TestMethod]
-    public void AFullBatteryBeforeACheapNight_IsNotExportedJustToBuyItBack()
+    public void ALongPlan_DoesNotOverflowAOneMegabyteStack()
     {
-        // 18:00, full, little use, no sun to come: exporting at 12p to buy back at 7.6p earns only ~3.4p a kWh, which
-        // the owner calls pointless (2026-12-01).
+        // NetDaemon calls the planner on a thread-pool thread with a 1 MB stack. A stackalloc inside the slot loop is not
+        // freed until the method returns, so it used ~0.8 MB for 96 slots and would take ~3 MB for 360 (7.5 days), and a
+        // stack overflow kills the process. 360 half hours on a 1 MB thread must complete, with the same answer as here.
+        List<AutoSlot> slots = IogDay(360, i => i % 48 is >= 28 and < 44 ? 1.5 : 0);
+        AutoPlan expected = AutoPlanner.Plan(slots, Battery, 10);
+
+        AutoPlan? actual = null;
+        Exception? failure = null;
+        Thread thread = new(() =>
+        {
+            try
+            {
+                actual = AutoPlanner.Plan(slots, Battery, 10);
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+        }, 1024 * 1024);
+        thread.Start();
+        thread.Join();
+
+        failure.ShouldBeNull();
+        actual.ShouldNotBeNull();
+        actual.Slots.Count.ShouldBe(360);
+        actual.CostPence.ShouldBe(expected.CostPence, 1e-9);
+    }
+
+    [TestMethod]
+    public void WearIsOffByDefault()
+    {
+        // Switched off for now at the owner's request (2026-12-02), pending investigation; the mechanism stays.
+        AutoPlanner.WearPencePerKwh.ShouldBe(0.0);
+        Battery.WearPencePerKwh.ShouldBe(0.0);
+    }
+
+    [TestMethod]
+    public void WithoutWear_AFullBatteryBeforeACheapNight_IsExportedInTheEveningAndBoughtBack()
+    {
+        // 18:00, full, little use, no sun to come. With wear ignored, exporting at 12p in the evening (when importing costs
+        // 35.6p, so the cheap-period rule does not apply) and buying back at 7.6p overnight is a few pence a kWh to the good.
         List<AutoSlot> slots = IogDay().Select(s => s with { LoadKwh = 0.1 }).ToList();
         AutoPlan plan = AutoPlanner.Plan(slots, Battery, 20.4);
+
+        plan.Slots.Count(s => s.Action == AutoAction.Export).ShouldBeGreaterThan(0);
+    }
+
+    [TestMethod]
+    public void WithWear_AFullBatteryBeforeACheapNight_IsNotExportedJustToBuyItBack()
+    {
+        // 18:00, full, little use, no sun to come: exporting at 12p to buy back at 7.6p earns only ~3.4p a kWh, which
+        // 5p of wear (and the owner, 2026-12-01) makes pointless.
+        List<AutoSlot> slots = IogDay().Select(s => s with { LoadKwh = 0.1 }).ToList();
+        AutoPlan plan = AutoPlanner.Plan(slots, BatteryWithWear, 20.4);
 
         plan.Slots.ShouldAllBe(s => s.Action != AutoAction.Export);
     }
 
     [TestMethod]
-    public void TheNightBeforeABigSolarDay_TheBatteryIsNotFilledFromTheGridToExportInTheMorning()
+    public void WithWear_TheNightBeforeABigSolarDay_TheBatteryIsNotFilledFromTheGridToExportInTheMorning()
     {
         // From 00:00 at the floor: cheap until 05:30, then 5.6 kW of sun from 08:00 to 16:00 and almost no use: ~15 kWh
         // more than the house and the export limit take, which an empty battery can just hold. Filling up at 7.6p to
         // export at 12p after 05:30 would leave the battery too full for the sun.
         List<AutoSlot> slots = Enumerable.Range(0, 48)
             .Select(i => Slot(i, i < 11 ? 7.6 : 35.6, solar: i / 2.0 is >= 8 and < 16 ? 2.8 : 0, load: 0.05)).ToList();
-        AutoPlan plan = AutoPlanner.Plan(slots, Battery, 4.08);
+        AutoPlan plan = AutoPlanner.Plan(slots, BatteryWithWear, 4.08);
 
         // At most a half hour's charge (a charge runs at full rate) for the 05:30 start at 35.6p rather than filling up
         // (it filled to 100% before), and no solar lost.

@@ -344,7 +344,8 @@ function handleAddHouse() {
 .app-header {
   background-color: var(--bg-header);
   color: var(--text-header);
-  padding: 1rem;
+  /* The header is drawn under the status bar / notch in an installed app, so it grows by the inset. */
+  padding: calc(1rem + var(--safe-top)) max(1rem, var(--safe-right)) 1rem max(1rem, var(--safe-left));
   box-shadow: 0 2px 4px var(--shadow);
   display: flex;
   align-items: center;
@@ -447,9 +448,14 @@ function handleAddHouse() {
   transform: scale(0.95);
 }
 
+/* Guests get no header, so the page itself keeps clear of the notch and the gesture bar. */
+.app--guest {
+  padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
+}
+
 .app-main {
   flex: 1;
-  padding: 1rem;
+  padding: 1rem max(1rem, var(--safe-right)) calc(1rem + var(--safe-bottom)) max(1rem, var(--safe-left));
   max-width: 800px;
   margin: 0 auto;
   width: 100%;
@@ -457,7 +463,7 @@ function handleAddHouse() {
 
 .app-main--full-width {
   max-width: none;
-  padding: 0.5rem;
+  padding: 0.5rem max(0.5rem, var(--safe-right)) calc(0.5rem + var(--safe-bottom)) max(0.5rem, var(--safe-left));
 }
 
 /* The 3D house fills the screen under the header, so the page itself never scrolls while you drag the model. */
@@ -469,7 +475,7 @@ function handleAddHouse() {
 
 .app-main--scene {
   max-width: none;
-  padding: 0;
+  padding: 0; /* the scene's own toolbar and status bar keep clear of the insets */
   min-height: 0;
   display: flex;
 }
@@ -484,7 +490,7 @@ function handleAddHouse() {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  padding: 0.5rem 1rem;
+  padding: 0.5rem max(1rem, var(--safe-right)) 0.5rem max(1rem, var(--safe-left));
   background: var(--color-danger, #e74c3c);
   color: white;
   font-size: 0.85rem;
@@ -524,7 +530,7 @@ function handleAddHouse() {
 
 @media (max-width: 600px) {
   .app-main {
-    padding: 0.5rem;
+    padding: 0.5rem max(0.5rem, var(--safe-right)) calc(0.5rem + var(--safe-bottom)) max(0.5rem, var(--safe-left));
   }
 
   .app-header h1 {

@@ -1,0 +1,274 @@
+import { describe, expect, it } from 'vitest'
+import {
+  dateKeyPlus,
+  forecastCostByHour,
+  lastProjectionDay,
+  normaliseProjection,
+  outlookModel,
+  outlookTooltipLines,
+  projectionToShow
+} from './projection.js'
+import { forecastEnergyByHour, planReachesDay, plannedBatteryLineForDay, plannedSegmentsForDay } from './autoPlan.js'
+import { normaliseVppEvents } from './vppEvents.js'
+
+// A raw point as the API sends it (.NET writes seven fractional digits)
+const point = (at, extra = {}) => ({
+  at, socPercent: 50, solarKwh: 0, loadKwh: 0.5, importKwh: 0, exportKwh: 0, clippedKwh: 0, costPence: 0, action: 'selfUse', reason: '', vpp: false, ...extra
+})
+const iso = ms => new Date(ms).toISOString().replace('.000Z', '.0000000Z')
+const HOUR = 3600000
+
+// Hourly points from `fromMs` for `hours` hours
+const run = (fromMs, hours, make = () => ({})) =>
+  Array.from({ length: hours }, (_, i) => point(iso(fromMs + i * HOUR), make(i)))
+
+const projectionOf = (raw, generatedAt = '2026-12-02T12:10:00Z') => normaliseProjection({ generatedAt, projection: raw })
+
+// Wed 2 Dec 2026, 12:10 GMT; the projection began at 12:00
+const NOW = new Date('2026-12-02T12:10:00Z')
+const START = Date.parse('2026-12-02T12:00:00Z')
+
+describe('normaliseProjection', () => {
+  it('reads hourly points, works out each end, sorts them and drops unreadable ones', () => {
+    const result = projectionOf([
+      point('2026-12-02T14:00:00.0000000Z', { socPercent: '62.5', action: 'charge', reason: 'Cheap', costPence: '-12.5', vpp: true }),
+      point('not a date'),
+      null,
+      { at: '2026-12-02T13:00:00Z' }
+    ])
+
+    expect(result.generatedAt.toISOString()).toBe('2026-12-02T12:10:00.000Z')
+    expect(result.slots.map(s => [s.start.toISOString(), s.end.toISOString()])).toEqual([
+      ['2026-12-02T13:00:00.000Z', '2026-12-02T14:00:00.000Z'],
+      ['2026-12-02T14:00:00.000Z', '2026-12-02T15:00:00.000Z']
+    ])
+    expect(result.slots[1]).toMatchObject({ socPercent: 62.5, action: 'charge', reason: 'Cheap', costPence: -12.5, vpp: true })
+    expect(result.slots[0]).toMatchObject({ socPercent: null, action: 'selfUse', loadKwh: 0, costPence: 0, vpp: false })
+  })
+
+  it('is null when there is no projection: an older app, or not made yet', () => {
+    expect(normaliseProjection(null)).toBeNull()
+    expect(normaliseProjection({ slots: [{ at: '2026-12-02T12:00:00Z', hours: 0.5 }] })).toBeNull()
+    expect(normaliseProjection({ projection: [] })).toBeNull()
+    expect(normaliseProjection({ projection: [point('nonsense')] })).toBeNull()
+  })
+})
+
+describe('the last day shown', () => {
+  it('is today plus 7 on the house\'s own calendar', () => {
+    expect(lastProjectionDay(NOW)).toBe('2026-12-09')
+    expect(dateKeyPlus('2026-12-28', 7)).toBe('2027-01-04')
+    expect(dateKeyPlus('2027-03-01', -1)).toBe('2027-02-28')
+  })
+
+  it('moves on at local midnight, which in summer is an hour before UTC midnight', () => {
+    expect(lastProjectionDay(new Date('2026-06-02T22:59:00Z'))).toBe('2026-06-09')
+    expect(lastProjectionDay(new Date('2026-06-02T23:01:00Z'))).toBe('2026-06-10')
+  })
+})
+
+describe('projectionToShow', () => {
+  it('drops the hours that have ended and keeps the one under way', () => {
+    const p = projectionOf(run(START - 2 * HOUR, 6))
+    const shown = projectionToShow(p, NOW)
+    expect(shown.slots[0].start.toISOString()).toBe('2026-12-02T12:00:00.000Z')
+    expect(shown.slots).toHaveLength(4)
+  })
+
+  it('stops at the end of the seventh day after today (GMT)', () => {
+    // 8 days and a bit: up to and including 00:00 on the 10th, which is the first hour of a day too far
+    const p = projectionOf(run(START, 8 * 24 - 12 + 2))
+    const shown = projectionToShow(p, NOW)
+    expect(shown.slots[shown.slots.length - 1].end.toISOString()).toBe('2026-12-10T00:00:00.000Z')
+  })
+
+  it('stops at local midnight in summer, an hour before UTC midnight', () => {
+    const now = new Date('2026-06-02T12:10:00Z')
+    const p = projectionOf(run(Date.parse('2026-06-02T12:00:00Z'), 8 * 24))
+    const shown = projectionToShow(p, now)
+    expect(shown.slots[shown.slots.length - 1].end.toISOString()).toBe('2026-06-09T23:00:00.000Z')
+  })
+
+  it('is null when nothing is left', () => {
+    expect(projectionToShow(null, NOW)).toBeNull()
+    expect(projectionToShow(projectionOf(run(START - 5 * HOUR, 3)), NOW)).toBeNull()
+  })
+})
+
+describe('forecastCostByHour', () => {
+  it('lists the hours of the day still to come, in order, with their cost', () => {
+    const p = projectionOf(run(START, 6, i => ({ costPence: (i + 1) * 10 })))
+    expect(forecastCostByHour(p, '2026-12-02', NOW)).toEqual([
+      { hour: 12, costPence: 10 }, { hour: 13, costPence: 20 }, { hour: 14, costPence: 30 },
+      { hour: 15, costPence: 40 }, { hour: 16, costPence: 50 }, { hour: 17, costPence: 60 }
+    ])
+  })
+
+  it('splits at midnight: the hour after it belongs to the next day', () => {
+    const p = projectionOf(run(Date.parse('2026-12-02T22:00:00Z'), 4, i => ({ costPence: i === 3 ? -50 : 10 })))
+    const now = new Date('2026-12-02T22:30:00Z')
+    expect(forecastCostByHour(p, '2026-12-02', now)).toEqual([{ hour: 22, costPence: 10 }, { hour: 23, costPence: 10 }])
+    expect(forecastCostByHour(p, '2026-12-03', now)).toEqual([{ hour: 0, costPence: 10 }, { hour: 1, costPence: -50 }])
+  })
+
+  it('uses the house\'s wall clock in summer, and a net income is negative', () => {
+    const now = new Date('2026-06-02T12:10:00Z')
+    const p = projectionOf(run(Date.parse('2026-06-02T12:00:00Z'), 2, i => ({ costPence: -100 * (i + 1) })))
+    expect(forecastCostByHour(p, '2026-06-02', now)).toEqual([{ hour: 13, costPence: -100 }, { hour: 14, costPence: -200 }])
+  })
+
+  it('is empty on a past day, a day beyond today + 7, or without a projection', () => {
+    const p = projectionOf(run(START, 8 * 24))
+    expect(forecastCostByHour(p, '2026-12-01', NOW)).toEqual([])
+    expect(forecastCostByHour(p, '2026-12-10', NOW)).toEqual([])
+    expect(forecastCostByHour(null, '2026-12-02', NOW)).toEqual([])
+  })
+
+  it('adds up both 01:00 hours on the night the clocks go back', () => {
+    const now = new Date('2026-10-24T12:00:00Z')
+    // 25 Oct 2026: 00:00 BST is 23:00Z on the 24th; 01:00 BST is 00:00Z and 01:00 GMT is 01:00Z
+    const p = projectionOf(run(Date.parse('2026-10-24T23:00:00Z'), 4, () => ({ costPence: 10 })), '2026-10-24T12:00:00Z')
+    expect(forecastCostByHour(p, '2026-10-25', now)).toEqual([{ hour: 0, costPence: 10 }, { hour: 1, costPence: 20 }, { hour: 2, costPence: 10 }])
+  })
+})
+
+describe('the projection through the day-chart functions', () => {
+  const week = () => projectionOf(run(START, 8 * 24 - 12, i => ({ socPercent: 40 + (i % 10), action: i % 2 ? 'charge' : 'export', solarKwh: 0.25, loadKwh: 0.5 })))
+
+  it('draws today\'s predicted battery from now, not from the start of the current hour', () => {
+    const shown = projectionToShow(week(), NOW)
+    const line = plannedBatteryLineForDay(shown, '2026-12-02', 55, NOW)
+    expect(line[0]).toEqual({ x: 12 * 60 + 10, y: 55 })
+    expect(line[1].x).toBe(13 * 60)
+    expect(line[line.length - 1].x).toBe(1440)
+  })
+
+  it('draws a future day from midnight to midnight, interpolating the value at midnight', () => {
+    const shown = projectionToShow(week(), NOW)
+    const line = plannedBatteryLineForDay(shown, '2026-12-05', 55, NOW)
+    expect(line[0].x).toBe(0)
+    expect(line[line.length - 1].x).toBe(1440)
+    expect(line).toHaveLength(25)
+  })
+
+  it('gives each hour of a future day its action for the strip, and its forecast solar and use', () => {
+    const shown = projectionToShow(week(), NOW)
+    const segments = plannedSegmentsForDay(shown, '2026-12-04', NOW)
+    expect(segments).toHaveLength(24)
+    expect(segments[0]).toMatchObject({ startMinutes: 0, endMinutes: 60, planned: true })
+    expect(forecastEnergyByHour(shown, '2026-12-04', NOW)).toHaveLength(24)
+    expect(forecastEnergyByHour(shown, '2026-12-04', NOW)[10]).toEqual({ hour: 10, solarKwh: 0.25, loadKwh: 0.5 })
+  })
+
+  it('reaches each day up to today + 7 and no further', () => {
+    const shown = projectionToShow(week(), NOW)
+    expect(planReachesDay(shown, '2026-12-09', NOW)).toBe(true)
+    expect(planReachesDay(shown, '2026-12-10', NOW)).toBe(false)
+  })
+})
+
+describe('outlookModel', () => {
+  const events = normaliseVppEvents([
+    { start: '2026-12-04T17:00:00Z', end: '2026-12-04T18:00:00Z', direction: 'export' },
+    { start: '2026-12-02T11:00:00Z', end: '2026-12-02T13:00:00Z', direction: 'export', optedOut: true },
+    { start: '2026-12-09T23:30:00Z', end: '2026-12-10T01:30:00Z', direction: 'import' },
+    { start: '2026-12-11T17:00:00Z', end: '2026-12-11T18:00:00Z', direction: 'export' }
+  ])
+  const full = () => projectionOf(run(START, 8 * 24 - 12 + 2, i => ({ socPercent: 30 + (i % 50), solarKwh: i % 24 === 0 ? 1.5 : 0.5 })))
+
+  it('runs from now to the end of the seventh day after today', () => {
+    const model = outlookModel(full(), events, 48.4, NOW)
+    expect(model.startMs).toBe(NOW.getTime())
+    expect(new Date(model.endMs).toISOString()).toBe('2026-12-10T00:00:00.000Z')
+    expect(model.days).toHaveLength(8)
+    expect(model.days.map(d => d.label)).toEqual(['Wed 2', 'Thu 3', 'Fri 4', 'Sat 5', 'Sun 6', 'Mon 7', 'Tue 8', 'Wed 9'])
+  })
+
+  it('starts the predicted battery line at now with the real charge, then has a point at each hour\'s end', () => {
+    const model = outlookModel(full(), events, 48.4, NOW)
+    expect(model.battery[0]).toEqual({ x: NOW.getTime(), y: 48.4, slot: null })
+    expect(model.battery[1].x).toBe(Date.parse('2026-12-02T13:00:00Z'))
+    // 8 days to the end of the 9th, less the 12 hours already gone
+    expect(model.battery).toHaveLength(1 + 8 * 24 - 12)
+    expect(model.battery[model.battery.length - 1].x).toBe(Date.parse('2026-12-10T00:00:00Z'))
+  })
+
+  it('has no start point when the battery\'s charge is not known', () => {
+    const model = outlookModel(full(), events, null, NOW)
+    expect(model.battery[0].slot).not.toBeNull()
+  })
+
+  it('puts forecast solar at the middle of each hour, the first being the middle of what is left', () => {
+    const model = outlookModel(full(), events, 48.4, NOW)
+    expect(model.solar[0].x).toBe((NOW.getTime() + Date.parse('2026-12-02T13:00:00Z')) / 2)
+    expect(model.solar[1].x).toBe(Date.parse('2026-12-02T13:30:00Z'))
+    expect(model.maxSolarKwh).toBe(1.5)
+  })
+
+  it('keeps the VPP events inside the window, clipped to it, and drops the rest', () => {
+    const model = outlookModel(full(), events, 48.4, NOW)
+    expect(model.bands.map(b => [new Date(b.startMs).toISOString(), new Date(b.endMs).toISOString(), b.direction, b.optedOut])).toEqual([
+      ['2026-12-02T12:10:00.000Z', '2026-12-02T13:00:00.000Z', 'export', true],
+      ['2026-12-04T17:00:00.000Z', '2026-12-04T18:00:00.000Z', 'export', false],
+      ['2026-12-09T23:30:00.000Z', '2026-12-10T00:00:00.000Z', 'import', false]
+    ])
+  })
+
+  it('puts the day separators at local midnight: an hour before UTC midnight in summer', () => {
+    const now = new Date('2026-06-02T12:10:00Z')
+    const p = projectionOf(run(Date.parse('2026-06-02T12:00:00Z'), 8 * 24))
+    const model = outlookModel(p, [], 50, now)
+    expect(new Date(model.days[1].startMs).toISOString()).toBe('2026-06-02T23:00:00.000Z')
+    expect(new Date(model.endMs).toISOString()).toBe('2026-06-09T23:00:00.000Z')
+  })
+
+  it('stays 7 days when the clocks change inside it', () => {
+    const now = new Date('2026-10-22T12:10:00Z')
+    const p = projectionOf(run(Date.parse('2026-10-22T12:00:00Z'), 8 * 24 + 2), '2026-10-22T12:10:00Z')
+    const model = outlookModel(p, [], 50, now)
+    // 25 October is 25 hours long: midnight on the 30th is 00:00Z (GMT) on the 30th
+    expect(new Date(model.days[3].startMs).toISOString()).toBe('2026-10-24T23:00:00.000Z')
+    expect(new Date(model.days[4].startMs).toISOString()).toBe('2026-10-26T00:00:00.000Z')
+    expect(new Date(model.endMs).toISOString()).toBe('2026-10-30T00:00:00.000Z')
+  })
+
+  it('is null without a projection or when it has all ended', () => {
+    expect(outlookModel(null, events, 50, NOW)).toBeNull()
+    expect(outlookModel(projectionOf(run(START - 6 * HOUR, 3)), events, 50, NOW)).toBeNull()
+  })
+})
+
+describe('outlookTooltipLines', () => {
+  const slot = () => outlookModel(projectionOf(run(Date.parse('2026-12-03T14:00:00Z'), 1, () => ({
+    socPercent: 61.6, action: 'export', reason: 'VPP export event', solarKwh: 0.44, loadKwh: 0.61, importKwh: 0, exportKwh: 3.68,
+    clippedKwh: 0, costPence: -380.2, vpp: true
+  })), '2026-12-03T14:00:00Z'), [], 50, new Date('2026-12-03T14:10:00Z')).battery[1]
+
+  it('gives the hour, the predicted charge, what the battery does and why, the energy and the cost', () => {
+    expect(outlookTooltipLines(slot())).toEqual([
+      'Thu 3 Dec, 14:00–15:00',
+      'Predicted battery: 62%',
+      'Exporting',
+      'VPP export event',
+      'Solar 0.4 kWh · use 0.6 kWh',
+      'Import 0.0 kWh · export 3.7 kWh',
+      'Net income £3.80',
+      'In a VPP export event'
+    ])
+  })
+
+  it('shows the hour on the house\'s wall clock in summer, and a cost as a cost', () => {
+    const model = outlookModel(projectionOf(run(Date.parse('2026-06-03T12:00:00Z'), 1, () => ({ costPence: 25, clippedKwh: 0.8 })), '2026-06-03T12:00:00Z'),
+      [], 50, new Date('2026-06-03T12:10:00Z'))
+    const lines = outlookTooltipLines(model.battery[1])
+    expect(lines[0]).toBe('Wed 3 Jun, 13:00–14:00')
+    expect(lines).toContain('Solar lost: 0.8 kWh')
+    expect(lines).toContain('Net cost £0.25')
+    expect(lines).not.toContain('In a VPP export event')
+  })
+
+  it('says only what is known for the point at now', () => {
+    expect(outlookTooltipLines({ x: 1, y: 48.4, slot: null })).toEqual(['Now', 'Battery: 48%'])
+    expect(outlookTooltipLines(null)).toEqual([])
+  })
+})

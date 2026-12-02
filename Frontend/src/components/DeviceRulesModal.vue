@@ -304,7 +304,7 @@ const handleSave = () => {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 1rem;
+  padding: max(1rem, var(--safe-top)) max(1rem, var(--safe-right)) max(1rem, var(--safe-bottom)) max(1rem, var(--safe-left));
   animation: fadeIn 0.2s;
   cursor: default;
 }
@@ -603,7 +603,7 @@ const handleSave = () => {
 @media (max-width: 600px) {
   .rules-modal {
     border-radius: 0;
-    max-height: 100vh;
+    max-height: calc(100vh - var(--safe-top) - var(--safe-bottom));
     height: 100%;
     max-width: none;
   }

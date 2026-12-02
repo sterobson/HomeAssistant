@@ -15,6 +15,12 @@ public record AutoPlanRequest(DateTimeOffset Now, double SocPercent, AutoAction?
     IReadOnlyList<PricePoint> Prices, IReadOnlyList<VppEvent> Events, Func<DateTime, SlotRule> RuleAt, bool CarChargingNow,
     double CapacityKwh, double ExportLimitW, double ChargeKw, double DischargeKw);
 
+/// <summary>
+/// The 7-day projection (owner, 2026-12-02): the planner run over every half hour from now to the end of the seventh day
+/// after today, with the slots it was given (the plan alone does not say which were VPP events).
+/// </summary>
+public record AutoProjection(IReadOnlyList<AutoSlot> Slots, AutoPlan Plan, DateTimeOffset MadeAt);
+
 public interface IAutoPlanService
 {
     /// <summary>The plan from now, re-made at most once a minute (or at once when <paramref name="force"/>).</summary>
@@ -22,6 +28,16 @@ public interface IAutoPlanService
 
     /// <summary>The newest plan made, for the battery page.</summary>
     AutoPlan? Latest { get; }
+
+    /// <summary>
+    /// The projection to the end of the seventh day after today: what the battery is expected to do from now, by the Auto
+    /// plan's own reckoning where there is an Auto zone and by the manual rules where there is not. Re-made at most every
+    /// 15 minutes (or at once when <paramref name="force"/>); <paramref name="request"/>'s events must reach its end.
+    /// </summary>
+    Task<AutoProjection?> GetProjectionAsync(AutoPlanRequest request, bool force);
+
+    /// <summary>The newest projection made.</summary>
+    AutoProjection? LatestProjection { get; }
 }
 
 /// <summary>
@@ -43,7 +59,14 @@ internal class AutoPlanService : IAutoPlanService
     /// <summary>Without a charger reading, an hour over this is taken to be the car (as in the backtest).</summary>
     private const double CarHourKwh = 3;
 
+    /// <summary>The Auto plan runs to the end of tomorrow.</summary>
+    internal const int PlanDays = 2;
+
+    /// <summary>The projection runs to the end of the seventh day after today: today and 7 more.</summary>
+    internal const int ProjectionDays = 8;
+
     private static readonly TimeSpan MinInterval = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan ProjectionInterval = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan HistoryInterval = TimeSpan.FromHours(1);
 
     private readonly ISunlightForecast _sunlight;
@@ -61,8 +84,11 @@ internal class AutoPlanService : IAutoPlanService
     private Dictionary<DateTime, double> _todaySolar = [];
     private DateTimeOffset _historyReadAt = DateTimeOffset.MinValue;
     private DateTimeOffset _plannedAt = DateTimeOffset.MinValue;
+    private DateTimeOffset _projectedAt = DateTimeOffset.MinValue;
 
     public AutoPlan? Latest { get; private set; }
+
+    public AutoProjection? LatestProjection { get; private set; }
 
     public AutoPlanService(ISunlightForecast sunlight, IEnergyHistoryApiClient history, HistoryService recorder, IHaContext ha,
         IDeviceSettingsPersistenceService settings, WebSynchronisationConfiguration configuration, TimeProvider timeProvider,
@@ -88,24 +114,13 @@ internal class AutoPlanService : IAutoPlanService
         await _lock.WaitAsync();
         try
         {
-            TimeZoneInfo zone = _timeProvider.LocalTimeZone;
-            if (request.Now - _historyReadAt >= HistoryInterval)
-            {
-                await ReadHistoryAsync(request.Now, zone);
-            }
-
-            IReadOnlyDictionary<DateTime, double>? sunlightUtc = await _sunlight.GetAsync(CancellationToken.None);
-            Dictionary<DateTime, double> sunlight = sunlightUtc?.ToDictionary(kv => TimeZoneInfo.ConvertTimeFromUtc(kv.Key, zone), kv => kv.Value) ?? [];
-
-            List<AutoSlot> slots = BuildSlots(request, zone, sunlight, ReadPlannedDispatches());
+            (List<AutoSlot> slots, TimeZoneInfo zone) = await BuildSlotsAsync(request, PlanDays);
             if (slots.Count == 0)
             {
                 return null;
             }
 
-            AutoBattery battery = new(request.CapacityKwh, request.CapacityKwh * request.FloorPercent / 100, request.ChargeKw,
-                request.DischargeKw, request.ExportLimitW / 1000);
-            AutoPlan plan = AutoPlanner.Plan(slots, battery, request.CapacityKwh * request.SocPercent / 100, request.CurrentAction, zone);
+            AutoPlan plan = await PlanOnLargeStackAsync(slots, BatteryFor(request), request.CapacityKwh * request.SocPercent / 100, request.CurrentAction, zone);
             Latest = plan;
             _plannedAt = request.Now;
             return plan;
@@ -121,22 +136,115 @@ internal class AutoPlanService : IAutoPlanService
         }
     }
 
-    private List<AutoSlot> BuildSlots(AutoPlanRequest request, TimeZoneInfo zone, Dictionary<DateTime, double> sunlight,
-        List<(DateTimeOffset Start, DateTimeOffset End)> dispatches)
+    public async Task<AutoProjection?> GetProjectionAsync(AutoPlanRequest request, bool force)
+    {
+        if (!force && LatestProjection != null && request.Now - _projectedAt < ProjectionInterval)
+        {
+            return LatestProjection;
+        }
+
+        await _lock.WaitAsync();
+        try
+        {
+            if (!force && LatestProjection != null && request.Now - _projectedAt < ProjectionInterval)
+            {
+                return LatestProjection;
+            }
+
+            // Whether or not it works, not again before the next interval: a failing forecast must not be retried on
+            // every battery reading.
+            _projectedAt = request.Now;
+            (List<AutoSlot> slots, TimeZoneInfo zone) = await BuildSlotsAsync(request, ProjectionDays);
+            if (slots.Count == 0)
+            {
+                return LatestProjection;
+            }
+
+            AutoPlan plan = await PlanOnLargeStackAsync(slots, BatteryFor(request), request.CapacityKwh * request.SocPercent / 100, request.CurrentAction, zone);
+            LatestProjection = new AutoProjection(slots, plan, request.Now);
+            return LatestProjection;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Could not make the battery projection");
+            return LatestProjection;
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    private static AutoBattery BatteryFor(AutoPlanRequest request) =>
+        new(request.CapacityKwh, request.CapacityKwh * request.FloorPercent / 100, request.ChargeKw, request.DischargeKw, request.ExportLimitW / 1000);
+
+    /// <summary>Reads what the forecasts need (the history hourly, the sunlight as cached) and builds the slots to the horizon. Call under the lock.</summary>
+    private async Task<(List<AutoSlot> Slots, TimeZoneInfo Zone)> BuildSlotsAsync(AutoPlanRequest request, int days)
+    {
+        TimeZoneInfo zone = _timeProvider.LocalTimeZone;
+        if (request.Now - _historyReadAt >= HistoryInterval)
+        {
+            await ReadHistoryAsync(request.Now, zone);
+        }
+
+        IReadOnlyDictionary<DateTime, double>? sunlightUtc = await _sunlight.GetAsync(CancellationToken.None);
+        Dictionary<DateTime, double> sunlight = sunlightUtc?.ToDictionary(kv => TimeZoneInfo.ConvertTimeFromUtc(kv.Key, zone), kv => kv.Value) ?? [];
+        return (BuildSlots(request, zone, days, _pastSolar, _pastUse, _todaySolar, sunlight, ReadPlannedDispatches()), zone);
+    }
+
+    /// <summary>
+    /// The planner's dynamic programme keeps one small <c>stackalloc</c> per slot and charge level, and C# frees them only
+    /// when the method returns: about 3 MB for a 7-day projection of a 20 kWh battery, and ~0.8 MB for the 2-day plan,
+    /// against the 1 MB (or on Alpine 1.5 MB) of a thread-pool thread. A stack overflow can't be caught and would stop
+    /// the whole app, so it runs on a thread with a stack of its own.
+    /// </summary>
+    internal static Task<AutoPlan> PlanOnLargeStackAsync(IReadOnlyList<AutoSlot> slots, AutoBattery battery, double socKwh, AutoAction? current,
+        TimeZoneInfo zone)
+    {
+        TaskCompletionSource<AutoPlan> done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Thread thread = new(() =>
+        {
+            try
+            {
+                done.SetResult(AutoPlanner.Plan(slots, battery, socKwh, current, zone));
+            }
+            catch (Exception ex)
+            {
+                done.SetException(ex);
+            }
+        }, 128 * 1024 * 1024)
+        {
+            IsBackground = true,
+            Name = "Battery planner",
+        };
+        thread.Start();
+        return done.Task;
+    }
+
+    /// <summary>
+    /// Half-hour slots from <paramref name="request"/>'s time to the end of the local day <paramref name="days"/> - 1 days
+    /// after today, each with its prices, forecast solar and use, any VPP export event, any car charging Octopus has
+    /// planned, and the battery rule that applies there. Pure.
+    /// </summary>
+    internal static List<AutoSlot> BuildSlots(AutoPlanRequest request, TimeZoneInfo zone, int days,
+        IReadOnlyDictionary<DateOnly, double?[]> pastSolar, IReadOnlyDictionary<DateOnly, double?[]> pastUse,
+        IReadOnlyDictionary<DateTime, double> todaySolar, IReadOnlyDictionary<DateTime, double> sunlight,
+        IReadOnlyList<(DateTimeOffset Start, DateTimeOffset End)> dispatches)
     {
         DateTime localNow = TimeZoneInfo.ConvertTime(request.Now, zone).DateTime;
         DateOnly today = DateOnly.FromDateTime(localNow);
-        DateTimeOffset end = new(TimeZoneInfo.ConvertTimeToUtc(localNow.Date.AddDays(2), zone), TimeSpan.Zero);
+        DateTime localEnd = localNow.Date.AddDays(days);
+        DateTimeOffset end = new(TimeZoneInfo.ConvertTimeToUtc(localEnd, zone), TimeSpan.Zero);
 
         // Each hour from the start of today to the end, forecast once.
         List<DateTime> hours = [];
-        for (DateTime h = localNow.Date; h < localNow.Date.AddDays(2); h = h.AddHours(1))
+        for (DateTime h = localNow.Date; h < localEnd; h = h.AddHours(1))
         {
             hours.Add(h);
         }
 
-        Dictionary<DateTime, double> solar = SolarForecaster.Forecast(today, _pastSolar, sunlight, hours, _todaySolar);
-        Dictionary<DateTime, double> load = LoadForecaster.Forecast(today, _pastUse, hours);
+        Dictionary<DateTime, double> solar = SolarForecaster.Forecast(today, pastSolar, sunlight, hours, todaySolar);
+        Dictionary<DateTime, double> load = LoadForecaster.Forecast(today, pastUse, hours);
         List<PricePoint> prices = [.. request.Prices.OrderBy(p => p.At)];
         double cheapest = prices.Count > 0 ? prices.Min(p => p.ImportPence) : 0;
 
@@ -168,7 +276,10 @@ internal class AutoPlanService : IAutoPlanService
         return slots;
     }
 
-    /// <summary>The prices at an instant. Past the last known day, the same time a day earlier (Intelligent Octopus Go repeats daily).</summary>
+    /// <summary>
+    /// The prices at an instant. Past the last known day, the same local time on that day (Intelligent Octopus Go repeats
+    /// daily), however far past: the 7-day projection needs days a week beyond the rates Octopus has published.
+    /// </summary>
     internal static (double Import, double Export) PriceAt(IReadOnlyList<PricePoint> ordered, DateTimeOffset at, TimeZoneInfo zone)
     {
         if (ordered.Count == 0)
@@ -177,9 +288,18 @@ internal class AutoPlanService : IAutoPlanService
         }
 
         DateOnly lastDay = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(ordered[^1].At, zone).DateTime);
-        for (int back = 0; back < 3 && DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(at, zone).DateTime) > lastDay; back++)
+        DateTime local = TimeZoneInfo.ConvertTime(at, zone).DateTime;
+        int daysPast = DateOnly.FromDateTime(local).DayNumber - lastDay.DayNumber;
+        if (daysPast > 0)
         {
-            at = at.AddDays(-1);
+            // Back by whole local days, so a clock change in between does not shift the cheap window by an hour.
+            DateTime shifted = local.AddDays(-daysPast);
+            if (zone.IsInvalidTime(shifted))
+            {
+                shifted = shifted.AddHours(1);
+            }
+
+            at = new DateTimeOffset(TimeZoneInfo.ConvertTimeToUtc(shifted, zone), TimeSpan.Zero);
         }
 
         PricePoint? point = null;
