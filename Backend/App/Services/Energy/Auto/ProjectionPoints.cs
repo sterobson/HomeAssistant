@@ -60,6 +60,7 @@ internal static class ProjectionPoints
                 SolarKwh = Math.Round(inHour.Sum(k => planned[k].SolarKwh), 3),
                 LoadKwh = Math.Round(inHour.Sum(k => planned[k].LoadKwh), 3),
                 CarKwh = Math.Round(inHour.Sum(k => projection.CarKwh != null && k < projection.CarKwh.Count ? projection.CarKwh[k] : 0), 3),
+                BoostKwh = Math.Round(inHour.Sum(k => projection.Slots[k].BoostKwh), 3),
                 ImportKwh = Math.Round(inHour.Sum(k => planned[k].ImportKwh), 3),
                 ExportKwh = Math.Round(inHour.Sum(k => planned[k].ExportKwh), 3),
                 ClippedKwh = Math.Round(inHour.Sum(k => planned[k].ClippedKwh), 3),

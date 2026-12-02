@@ -657,6 +657,44 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   event with only manual rules the controller's reserve/hold/charge preparation (the projection self-uses until the
   event); the 1.1× use margin is in its energy and cost figures. Tests: `ProjectionTests`. Frontend: see
   [Frontend/README.md](Frontend/README.md) ("The 7-day projection").
+- **Usage boosts** (owner, 2026-12-02: "like with heating, a sort of 'Boost' mode ... I'll be using 4kWh between 4pm and 6pm
+  today"; built, not yet deployed or tried on a real house): the owner tells the planner about extra use ahead. A boost is
+  a one-off: `{ id, kwh, start, end }` (ISO instants) in the device setting **`battery.usageBoosts`** (chosen over the battery
+  rules: it is a short-lived list that needs no zone resolution, the app already hears of it through the
+  "device-settings-changed" event, and `BatterySetupModal` now keeps the rest of `battery` when it saves). Owner's
+  rules, added the same day: **cancel at any time**, before it starts or while it runs (a running one's remaining energy leaves the plan
+  at once: the settings change forces an immediate re-plan of the Auto plan and the projection); **a finished boost disappears by
+  itself, no history**: the app ignores an ended one (`UsageBoosts.Current`), the page never saves one, and the Functions app drops ended
+  (and unreadable) ones from the stored blob itself, on the next read or save of the device settings (`UsageBoostRetention`; on a
+  read it writes back only if nobody saved in between, by ETag), which the NetDaemon app makes at least every 10 minutes;
+  **many at once, overlapping allowed** (energy adds in the slots they share); **up to a week ahead**, today to today + 7, matching
+  the projection, and a boost past the projection's horizon is stored but counts only once its slots are inside it (one across the
+  end counts the part inside). `BatteryControlService` remembers the boosts each pass plans with (`NoteUsageBoostsAsync`) so that
+  cancelling the only boost that was there when the app started is still seen as a change. `AutoPlanService.BuildSlotsWithCar` adds each boost's energy to the slots it covers, evenly over
+  the time (`UsageBoost.KwhBetween`, so one already under way counts only what is left of it from now), divided by
+  `AutoPlanner.LoadMargin` as the car's is so the planned use holds exactly the boost's kWh, and records it in
+  `AutoSlot.BoostKwh` (and the boost's whole size in `BoostTotalKwh`). **Both** the plan the controller follows and the
+  projection include it (unlike the expected car charging, which is the projection's alone), whether or not there is an Auto
+  zone; but only an Auto zone can act on it: outside one the slot's rule fixes the action, so the boost changes the
+  predicted use and nothing else (the modal says so). Unlike the car it does not hold the battery. The planner's reasons name it
+  where it is why charge is bought or kept ("Charging at 7.6p for your 6 kWh boost at 16:00, when power costs 35.6p",
+  "Keeping charge for your 6 kWh boost at 16:00, when power costs 35.6p", "Self-use: the battery covers the house and your 6
+  kWh boost"; the word is `AutoPlanner.BoostWord`). A charge or hold names a boost only if it starts within 24 hours
+  (`BoostReasonHorizon`) and power then costs at least what it does now; it is a proximity rule, not a counterfactual, so
+  a charge that would have happened anyway can still cite a boost the next evening. **At the real Intelligent Octopus Go
+  prices the boost rarely changes what is bought**: the plan fills the battery overnight with or without it (to sell in the
+  evening at 12p, as the owner's rules do), and it did not export at midday even without one; what changes is the battery
+  covering the boost instead of a later export, and, when the battery is the limit (about 35% at noon), a Hold to keep charge
+  for it (`AtTheRealPrices_ABoostMakesThePlanKeepCharge_AndSaysSo`). `VppEventPlanner` takes the boosts in `VppBatteryFacts.Boosts`: one inside
+  an event adds its energy there to what the event needs (`EventEnergyKwh`, so `RequiredAtStartPercent` and the reserve and
+  hold levels rise), one in the lead-up adds to what the house draws from the battery before it (the reserve, not the hold
+  level, since a stopped battery feeds the house nothing); the chart's reserve line follows. `BatteryControlService`
+  listens to `SettingsUpdated`, compares `UsageBoosts.Key` of the current boosts with the last, and only when they differ forces
+  the Auto plan and the projection to be remade at once (`_forceAutoPlan`, `_forceProjection`), so adding a boost shows within
+  seconds and an unrelated settings change does nothing. Published per hour as `boostKwh` (inside `loadKwh`,
+  `BatteryProjectionPointDto`). Tests: `UsageBoostTests` (including the controller re-planning). The frontend is in
+  [Frontend/README.md](Frontend/README.md) ("Usage boosts"). Not seen with a real inverter or house; replayed only against a
+  stub API in the browser.
 - **The battery notices an inverter that ignores its commands** (2026-12-02, after the night of 1-2 December:
   HOME-ASSISTANT.md gotcha 40). [BatteryWriteGuard](Backend/App/Services/Energy/BatteryWriteGuard.cs) is asked on **every**
   pass of `SetBatteryState` with the state wanted and the state read. A command is judged only 30 s after it was sent (the
@@ -689,7 +727,8 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   NetDaemon app (an older Functions app answers its POST with 404, so it retries every 5 minutes without harm), then
   the frontend (a 404 reads as "no prediction kept").
 - **Deploy order:** Functions first (it links `VppEventDto`, `AxleStatusDto`, `BatteryDecisionDto`, `InverterStatusDto` and, for the
-  projection, `BatteryProjectionPointDto` (with `carKwh`, and `socMidPercent` for the half-hour line) and `DeviceSettingsDto`'s `carCharger.expectedCharging`, and drops
+  projection, `BatteryProjectionPointDto` (with `carKwh`, `boostKwh`, and `socMidPercent` for the half-hour line) and `DeviceSettingsDto`'s `carCharger.expectedCharging` and
+  `battery.usageBoosts` (the Functions copy of the DTO must know both or a save drops them), and drops
   unknown energy fields), then the NetDaemon app on each house (it then reports its public key), then the frontend,
   then enter each house's token on the website.
 

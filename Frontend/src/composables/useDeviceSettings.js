@@ -5,6 +5,7 @@ import { getCache, setCache } from '../utils/apiCache.js'
 import { firstSaveMap } from '../utils/deviceRules.js'
 import { occupancyFirstSaveMap } from '../utils/zoneOccupancy.js'
 import { carWindowsForSave, normaliseCarWindows } from '../utils/expectedCarCharging.js'
+import { normaliseUsageBoosts, usageBoostsForSave } from '../utils/usageBoosts.js'
 
 // Who runs the boiler: by hand with the boiler thermostat, or the app through the boiler relay (which replaced the
 // fingerbot on 2026-10-31, keeping its value). Values match the BoilerControlPath enum in the API.
@@ -223,6 +224,28 @@ async function saveExpectedCarCharging(windows) {
   })
 }
 
+// The owner's usage boosts (extra use at a known time, for the Auto plan and the prediction): a clean, start-ordered list
+// of { id, kwh, start: Date, end: Date } (utils/usageBoosts.js), empty when there are none. A boost that has ended is
+// still in it until the next save drops it, so filter with currentBoosts before showing or counting.
+const usageBoosts = computed(() => normaliseUsageBoosts(settings.value?.battery?.usageBoosts))
+
+// Saves the whole list of boosts (the editor changes it as one), keeping everything else in the device settings blob,
+// and drops any that ended more than an hour ago. The NetDaemon app hears of it over the usual settings-changed event and
+// re-plans at once.
+async function saveUsageBoosts(boosts) {
+  await loadSettings()
+
+  requireServerSettings('usage boosts')
+
+  await saveSettings({
+    ...settings.value,
+    battery: {
+      ...(settings.value.battery || {}),
+      usageBoosts: usageBoostsForSave(boosts)
+    }
+  })
+}
+
 const isPowerMonitorConfigured = computed(() => {
   const rp = settings.value?.realtimePower
   if (!rp) return false
@@ -256,6 +279,8 @@ export function useDeviceSettings() {
     saveAreaPlacement,
     expectedCarCharging,
     saveExpectedCarCharging,
+    usageBoosts,
+    saveUsageBoosts,
     BOILER_CONTROL_PATHS
   }
 }

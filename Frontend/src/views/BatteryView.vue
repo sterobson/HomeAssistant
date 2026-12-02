@@ -44,6 +44,20 @@
       </div>
     </div>
 
+    <div v-if="boostNotices.length > 0" class="vpp-notices boost-notices">
+      <button
+        v-for="notice in boostNotices"
+        :key="notice.key"
+        type="button"
+        class="vpp-notice boost-notice"
+        :title="`Change or cancel this usage ${BOOST_WORD}`"
+        @click="showBoostModal = true"
+      >
+        <span class="vpp-notice-dot boost-notice-dot" aria-hidden="true"></span>
+        {{ notice.text }}
+      </button>
+    </div>
+
     <div class="chart-wrapper">
       <BatteryChart
         :pricing-data="pricingData"
@@ -59,6 +73,7 @@
         :chart-mode="chartMode"
         :pending-rule-ids="savingRuleIds"
         :vpp-bands="vppBands"
+        :boost-bands="boostBands"
         :decision-segments="decisionSegments"
         :vpp-plan="vppPlanLines"
         :date-key="dateString"
@@ -79,11 +94,12 @@
 
     <ForecastRecap :active="forecastRecap.active.value" :loading="forecastRecap.loading.value" :failed="forecastRecap.failed.value" :comparison="forecastRecap.comparison.value" />
 
-    <div v-if="outlook && !isYearlyMode && !isMonthlyMode" class="outlook-toggle-row">
-      <button class="outlook-toggle" :aria-expanded="showOutlook" @click="showOutlook = !showOutlook">
+    <div v-if="!isYearlyMode && !isMonthlyMode" class="outlook-toggle-row">
+      <button v-if="outlook" class="outlook-toggle" :aria-expanded="showOutlook" @click="showOutlook = !showOutlook">
         {{ showOutlook ? 'Hide next 7 days' : 'Show next 7 days' }}
       </button>
       <button class="outlook-toggle" @click="showCarModal = true">Expected car charging</button>
+      <button class="outlook-toggle" @click="showBoostModal = true">Add usage {{ BOOST_WORD }}</button>
     </div>
     <BatteryOutlook v-if="showOutlook && outlook && !isYearlyMode && !isMonthlyMode" :model="outlook" :mode="outlookMode" :days="outlookDays" :date-key="dateString" @select-day="showDay" />
 
@@ -123,6 +139,8 @@
 
     <ExpectedCarChargingModal v-if="showCarModal" @save="showCarModal = false" @cancel="showCarModal = false" />
 
+    <UsageBoostModal v-if="showBoostModal" :has-auto-zone="hasAutoZone" @close="showBoostModal = false" />
+
     <BatterySetupModal
       v-if="showSetupModal"
       @save="closeSetupModal"
@@ -142,6 +160,10 @@ import BatteryOutlook from '../components/BatteryOutlook.vue'
 import ForecastRecap from '../components/ForecastRecap.vue'
 import { useForecastRecap } from '../composables/useForecastRecap.js'
 import ExpectedCarChargingModal from '../components/ExpectedCarChargingModal.vue'
+import UsageBoostModal from '../components/UsageBoostModal.vue'
+import { useDeviceSettings } from '../composables/useDeviceSettings.js'
+import { BOOST_WORD } from '../utils/boostWord.js'
+import { boostBandsForDay, boostNoticeText, currentBoosts } from '../utils/usageBoosts.js'
 import Toast from '../components/Toast.vue'
 import { batteryApi } from '../services/batteryApi.js'
 import { batteryPlanApi } from '../services/batteryPlanApi.js'
@@ -830,6 +852,17 @@ const nowTimer = setInterval(() => { now.value = new Date() }, 60000)
 
 const { formatTimeDisplay } = useFormatting()
 
+// The owner's usage boosts (extra use they said they'd have, see utils/usageBoosts.js): the ones not yet over, marked on the
+// shown day's chart, listed above it, and drawn on the 7-day overview. Read here so they show without opening the editor.
+const { usageBoosts, loadSettings: loadDeviceSettings } = useDeviceSettings()
+loadDeviceSettings()
+const liveBoosts = computed(() => currentBoosts(usageBoosts.value, now.value))
+const boostBands = computed(() => boostBandsForDay(liveBoosts.value, dateString.value))
+const boostNotices = computed(() => liveBoosts.value.map(boost => ({
+  key: boost.id,
+  text: boostNoticeText(boost, formatTimeDisplay, now.value)
+})))
+
 const vppNotices = computed(() => unfinishedVppEvents(vppEvents.value, now.value).map(event => ({
   key: event.start.toISOString() + event.direction,
   text: vppEventNotice(event, now.value, formatTimeDisplay),
@@ -924,7 +957,8 @@ watch(showOutlook, (on) => localStorage.setItem('battery-show-outlook', on ? '1'
 const outlookMode = computed(() => (chartMode.value === 'energy' ? 'energy' : chartMode.value === 'cost-hourly' ? 'cost' : 'battery'))
 const outlookDays = computed(() => dailyProjectionTotals(projection.value, now.value))
 const outlook = computed(() =>
-  outlookModel(projection.value, vppEvents.value, Number.isFinite(liveBatteryPercent.value) ? liveBatteryPercent.value : null, now.value)
+  outlookModel(projection.value, vppEvents.value, Number.isFinite(liveBatteryPercent.value) ? liveBatteryPercent.value : null, now.value,
+    undefined, liveBoosts.value)
 )
 
 // The days after the one shown can be opened while the prediction reaches them, up to today + 7. Days before today
@@ -1098,6 +1132,9 @@ function handleEditZoneFromList(ruleId) {
 // Setup modal state
 const showSetupModal = ref(false)
 const showCarModal = ref(false)
+const showBoostModal = ref(false)
+// Only Auto zones plan around a usage boost, so the editor says so when there are none
+const hasAutoZone = computed(() => (rules.value || []).some(rule => rule.action === 'auto'))
 
 // Modal state
 const showModal = ref(false)
@@ -1364,6 +1401,22 @@ function handleDelete(ruleId) {
 
 .vpp-notice-opted-out {
   color: var(--text-secondary);
+}
+
+.boost-notice {
+  background: none;
+  border: none;
+  padding: 0;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.boost-notice:hover {
+  text-decoration: underline;
+}
+
+.boost-notice-dot {
+  background: #e84393;
 }
 
 .vpp-notice-opted-out .vpp-notice-dot {
