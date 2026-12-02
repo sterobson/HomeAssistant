@@ -8,6 +8,30 @@ public class DeviceSettingsDto
     public CarChargerSettingsDto? CarCharger { get; set; }
     public RealtimePowerSettingsDto? RealtimePower { get; set; }
     public HeatingSettingsDto? Heating { get; set; }
+
+    /// <summary>House-wide push notification settings (owner, 2026-12-02). Keep in step with the copy in the Functions project.</summary>
+    public NotificationSettingsDto? Notifications { get; set; }
+}
+
+/// <summary>
+/// What the NetDaemon app needs to know to decide when to notify: quiet hours and the evening import cost threshold.
+/// Which types each device receives is stored per device in the Functions app (push subscriptions), not here.
+/// <c>null</c> (never saved) means the defaults: quiet hours on from 23:00 to 07:00, threshold 100p. Keep in step with
+/// the copy in the Functions project, or a save drops it.
+/// </summary>
+public class NotificationSettingsDto
+{
+    /// <summary>Whether notifications wait while it is quiet. Default true.</summary>
+    public bool? QuietHoursEnabled { get; set; }
+
+    /// <summary>Local time, "HH:mm". May be later than the end (quiet across midnight). Default "23:00".</summary>
+    public string? QuietHoursStart { get; set; }
+
+    /// <summary>Local time, "HH:mm". Default "07:00".</summary>
+    public string? QuietHoursEnd { get; set; }
+
+    /// <summary>Notify when tonight's predicted grid import costs at least this many pence. Default 100.</summary>
+    public double? ImportCostThresholdPence { get; set; }
 }
 
 public class RealtimePowerSettingsDto

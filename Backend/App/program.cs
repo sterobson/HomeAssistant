@@ -11,6 +11,7 @@ using HomeAssistant.Services.Energy;
 using HomeAssistant.Services.Energy.Auto;
 using HomeAssistant.Services.Energy.Vpp;
 using HomeAssistant.Services.HouseDevices;
+using HomeAssistant.Services.Notifications;
 using HomeAssistant.Services.WasteManagement;
 using HomeAssistant.Weather;
 using HomeAssistant.Weather.WeatherApi;
@@ -127,6 +128,18 @@ try
                 .AddHttpClient<IAxleClient, AxleClient>()
                 .Services
                 .AddHttpClient<IVppEventApiClient, VppEventApiClient>((serviceProvider, client) =>
+                {
+                    WebSynchronisationConfiguration config = serviceProvider.GetRequiredService<WebSynchronisationConfiguration>();
+                    if (!string.IsNullOrEmpty(config.ScheduleApiUrl))
+                    {
+                        client.BaseAddress = new Uri(config.ScheduleApiUrl);
+                    }
+                })
+                .Services
+                // Web Push notifications (owner, 2026-12-02): this app decides when, the Functions app sends.
+                .AddSingleton<INotificationSentStore, NotificationSentStore>()
+                .AddScoped<PushNotificationService>()
+                .AddHttpClient<IPushNotificationApiClient, PushNotificationApiClient>((serviceProvider, client) =>
                 {
                     WebSynchronisationConfiguration config = serviceProvider.GetRequiredService<WebSynchronisationConfiguration>();
                     if (!string.IsNullOrEmpty(config.ScheduleApiUrl))
