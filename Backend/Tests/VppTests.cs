@@ -1,0 +1,570 @@
+using HomeAssistant.apps.Energy;
+using HomeAssistant.Devices.Batteries;
+using HomeAssistant.Devices.CarChargers;
+using HomeAssistant.Devices.Meters;
+using HomeAssistant.Services;
+using HomeAssistant.Services.Energy;
+using HomeAssistant.Services.Energy.Vpp;
+using HomeAssistant.Shared.Energy;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using NSubstitute;
+using Shouldly;
+using System;
+using System.Collections.Generic;
+using System.Reactive.Concurrency;
+
+namespace HomeAssistant.Tests;
+
+/// <summary>Axle Energy VPP events: reading Axle, keeping the events, planning the battery, and pricing past hours.</summary>
+[TestClass]
+public sealed class VppTests
+{
+    // The house's battery on 2026-12-01: 20.4 kWh, 3.68 kW export limit, 20% self-use floor.
+    private static readonly VppBatteryFacts Facts = new(20.4, 3680, 20, 1.0, 5.0);
+
+    private static readonly DateTimeOffset Today = new(2026, 12, 2, 0, 0, 0, TimeSpan.Zero);
+
+    private static DateTimeOffset At(int hour, int minute = 0, int day = 0) => Today.AddDays(day).AddHours(hour).AddMinutes(minute);
+
+    private static VppEvent ExportEvent(DateTimeOffset start, double hours = 1, bool optedOut = false) =>
+        new(start, start.AddHours(hours), VppEventDirection.Export, optedOut);
+
+    /// <summary>Intelligent Octopus Go in winter (GMT): 7p from 23:30 to 05:30, 25p otherwise, export 12p.</summary>
+    private static List<PricePoint> IogPrices()
+    {
+        List<PricePoint> prices = [];
+        for (int day = -1; day <= 2; day++)
+        {
+            prices.Add(new PricePoint(At(5, 30, day), 25, 12));
+            prices.Add(new PricePoint(At(23, 30, day), 7, 12));
+        }
+
+        return prices;
+    }
+
+    // ===== Planner =====
+
+    [TestMethod]
+    public void RequiredAtStart_IsTheFloorPlusAnHourAtTheExportLimitAndHouseLoad()
+    {
+        double required = VppEventPlanner.RequiredAtStartPercent(ExportEvent(At(17)), Facts);
+
+        // (3.68 + 1.0) kWh / 0.95 = 4.93 kWh = 24.1% of 20.4 kWh, on top of 20%.
+        required.ShouldBe(44.1, 0.1);
+    }
+
+    [TestMethod]
+    public void DuringAnExportEvent_ItDischargesToTheFloor()
+    {
+        VppPlan plan = VppEventPlanner.Plan(At(17, 20), ExportEvent(At(17)), 80, IogPrices(), Facts);
+
+        plan.Action.ShouldBe(VppPlanAction.Discharge);
+        plan.TargetPercent.ShouldBe(20);
+    }
+
+    [TestMethod]
+    public void AnOptedOutOrImportEvent_ChangesNothing()
+    {
+        VppEventPlanner.Plan(At(17, 20), ExportEvent(At(17), optedOut: true), 80, IogPrices(), Facts).Action.ShouldBe(VppPlanAction.None);
+        VppEvent import = new(At(17), At(18), VppEventDirection.Import, false);
+        VppEventPlanner.Plan(At(17, 20), import, 80, IogPrices(), Facts).Action.ShouldBe(VppPlanAction.None);
+    }
+
+    [TestMethod]
+    public void AnEventBeyondTheHorizon_ChangesNothingYet()
+    {
+        VppEventPlanner.Plan(At(12), ExportEvent(At(17, day: 3)), 50, IogPrices(), Facts).Action.ShouldBe(VppPlanAction.None);
+    }
+
+    [TestMethod]
+    public void AnEventTomorrow_DoesNotHoldBackTonightsExport_BecauseTheCheapWindowRefillsTheBattery()
+    {
+        // 18:00 today, event 17:00 tomorrow: the overnight 7p window can charge far more than the event needs.
+        VppPlan plan = VppEventPlanner.Plan(At(18), ExportEvent(At(17, day: 1)), 60, IogPrices(), Facts);
+
+        plan.Action.ShouldBe(VppPlanAction.Reserve);
+        plan.ReservePercent.ShouldBe(20, 0.01);
+    }
+
+    [TestMethod]
+    public void DuringTheCheapWindowBeforeAMorningEvent_ItChargesEnoughToCoverTheEvent()
+    {
+        // 04:00, cheap until 05:30, event 06:00-07:00: needs 44.1% plus half an hour of house load (2.5%) by 05:30.
+        VppPlan plan = VppEventPlanner.Plan(At(4), ExportEvent(At(6)), 40, IogPrices(), Facts);
+
+        plan.Action.ShouldBe(VppPlanAction.Charge);
+        plan.TargetPercent.ShouldBe(46.6, 0.1);
+    }
+
+    [TestMethod]
+    public void DuringTheCheapWindow_WithEnoughAlready_ItDoesNotCharge()
+    {
+        VppPlan plan = VppEventPlanner.Plan(At(4), ExportEvent(At(6)), 60, IogPrices(), Facts);
+
+        plan.Action.ShouldBe(VppPlanAction.Reserve);
+    }
+
+    [TestMethod]
+    public void AfterTheCheapWindow_ItKeepsWhatTheEventAndTheHouseWillNeed()
+    {
+        // 14:00, event 17:00: 44.1% at the start plus 3 h of house load (14.7%).
+        VppPlan plan = VppEventPlanner.Plan(At(14), ExportEvent(At(17)), 85, IogPrices(), Facts);
+
+        plan.Action.ShouldBe(VppPlanAction.Reserve);
+        plan.ReservePercent.ShouldBe(58.8, 0.1);
+    }
+
+    [TestMethod]
+    public void ShortWithNoCheapSlotLeft_ItHoldsRatherThanChargesWhileThereIsStillTime()
+    {
+        // 16:00, event 17:00, 30%: short of the 44.1% the event needs, but an hour of charging could still cover it.
+        VppPlan plan = VppEventPlanner.Plan(At(16), ExportEvent(At(17)), 30, IogPrices(), Facts);
+
+        plan.Action.ShouldBe(VppPlanAction.Hold);
+        plan.HoldPercent.ShouldBe(44.1, 0.1);
+    }
+
+    [TestMethod]
+    public void ShortWithNoCheapSlotLeft_ItChargesOnlyOnceItCanWaitNoLonger()
+    {
+        // 16:30, event 17:00, 30%, the battery stopped: 44.1% − 11.6% from half an hour's charging = 32.5% needed now.
+        VppPlan plan = VppEventPlanner.Plan(At(16, 30), ExportEvent(At(17)), 30, IogPrices(), Facts);
+
+        plan.Action.ShouldBe(VppPlanAction.Charge);
+        plan.TargetPercent.ShouldBe(32.5, 0.2);
+    }
+
+    [TestMethod]
+    public void OnTheMorningOfAnEvent_AFullBatteryIsNotStopped_ItOnlyKeepsTheZonesFromExportingTooMuch()
+    {
+        // 05:40, event 17:00, 99%: the reserve with 11 h of house draw is ~100%, but the event itself needs 44.1%.
+        // Stopping here would import all day at the peak rate to protect energy the event cannot use.
+        VppPlan plan = VppEventPlanner.Plan(At(5, 40), ExportEvent(At(17)), 99, IogPrices(), Facts);
+
+        plan.Action.ShouldBe(VppPlanAction.Reserve);
+        plan.HoldPercent.ShouldBe(44.1, 0.1);
+    }
+
+    [TestMethod]
+    public void WithNoPricesKnown_TheRunUpIsNotStopped()
+    {
+        VppPlan plan = VppEventPlanner.Plan(At(18), ExportEvent(At(17, day: 1)), 85, [], Facts);
+
+        plan.Action.ShouldBe(VppPlanAction.Reserve);
+    }
+
+    [TestMethod]
+    public void NoEvent_ChangesNothing()
+    {
+        VppEventPlanner.Plan(At(14), null, 50, IogPrices(), Facts).Action.ShouldBe(VppPlanAction.None);
+    }
+
+    // ===== Reading Axle =====
+
+    [TestMethod]
+    public void Parse_ReadsAnExportEvent()
+    {
+        AxlePollResult result = AxleClient.Parse(
+            """{"start_time":"2026-12-02T17:00:00+00:00","end_time":"2026-12-02T18:00:00Z","import_export":"export","updated_at":"2026-12-01T10:00:00Z","opted_out":false}""");
+
+        result.Succeeded.ShouldBeTrue();
+        result.Event.ShouldNotBeNull();
+        result.Event.Start.ShouldBe(At(17));
+        result.Event.End.ShouldBe(At(18));
+        result.Event.Direction.ShouldBe(VppEventDirection.Export);
+        result.Event.OptedOut.ShouldBeFalse();
+    }
+
+    [TestMethod]
+    [DataRow("null")]
+    [DataRow("{}")]
+    [DataRow("""{"start_time":null,"end_time":null,"import_export":null}""")]
+    [DataRow("")]
+    public void Parse_TreatsEmptyAnswersAsNoEvent(string body)
+    {
+        AxlePollResult result = AxleClient.Parse(body);
+
+        result.Succeeded.ShouldBeTrue();
+        result.Event.ShouldBeNull();
+    }
+
+    [TestMethod]
+    public void Parse_ReadsOptedOutAndImport()
+    {
+        AxlePollResult result = AxleClient.Parse(
+            """{"start_time":"2026-12-02T17:00:00Z","end_time":"2026-12-02T18:00:00Z","import_export":"import","updated_at":"2026-12-01T10:00:00Z","opted_out":true}""");
+
+        result.Event!.Direction.ShouldBe(VppEventDirection.Import);
+        result.Event.OptedOut.ShouldBeTrue();
+    }
+
+    [TestMethod]
+    [DataRow("""{"start_time":"2026-12-02T17:00:00Z","end_time":"2026-12-02T18:00:00Z","import_export":"sideways"}""")]
+    [DataRow("""{"start_time":"2026-12-02T18:00:00Z","end_time":"2026-12-02T17:00:00Z","import_export":"export"}""")]
+    [DataRow("""{"start_time":"2026-12-02T17:00:00","end_time":"2026-12-02T18:00:00","import_export":"export"}""")]
+    [DataRow("""{"start_time":"2026-12-02T17:00:00Z","end_time":"2026-12-02T18:00:00Z","import_export":"export","opted_out":"no"}""")]
+    [DataRow("not json")]
+    public void Parse_FailsRatherThanGuesses(string body)
+    {
+        AxleClient.Parse(body).Succeeded.ShouldBeFalse();
+    }
+
+    // ===== Keeping events =====
+
+    [TestMethod]
+    public void ApplyPoll_AddsANewEventOnce()
+    {
+        List<VppEventDto> events = [];
+
+        VppEventService.ApplyPoll(events, At(9), ExportEvent(At(17)), null).Count.ShouldBe(1);
+        VppEventService.ApplyPoll(events, At(9, 10), ExportEvent(At(17)), null).Count.ShouldBe(0);
+
+        events.Count.ShouldBe(1);
+        events[0].Direction.ShouldBe("export");
+        events[0].Cancelled.ShouldBeFalse();
+    }
+
+    [TestMethod]
+    public void ApplyPoll_CancelsAFutureEventAxleNoLongerShows_ButKeepsOneThatHasStarted()
+    {
+        List<VppEventDto> events = [];
+        VppEventService.ApplyPoll(events, At(9), ExportEvent(At(17)), null);
+
+        // Running: Axle may stop showing it at its end; it is not cancelled.
+        VppEventService.ApplyPoll(events, At(17, 30), null, null).Count.ShouldBe(0);
+        events[0].Cancelled.ShouldBeFalse();
+
+        VppEventService.ApplyPoll(events, At(9), ExportEvent(At(19)), null);
+        List<VppEventDto> changed = VppEventService.ApplyPoll(events, At(10), null, null);
+
+        changed.Count.ShouldBe(1);
+        changed[0].Cancelled.ShouldBeTrue();
+    }
+
+    [TestMethod]
+    public void ApplyPoll_AMovedEventCancelsTheOldTimeAndAddsTheNew_AndShowingItAgainRestoresIt()
+    {
+        List<VppEventDto> events = [];
+        VppEventService.ApplyPoll(events, At(9), ExportEvent(At(18)), null);
+
+        VppEventService.ApplyPoll(events, At(10), ExportEvent(At(17)), null);
+        events.Count.ShouldBe(2);
+        // 18:00 is later than the event shown, so it may simply be the next one: kept.
+        events.ShouldAllBe(e => !e.Cancelled);
+
+        VppEventService.ApplyPoll(events, At(10, 10), ExportEvent(At(19)), null);
+        events.Count(e => e.Cancelled).ShouldBe(2);
+
+        VppEventService.ApplyPoll(events, At(10, 20), ExportEvent(At(17)), null);
+        events.Single(e => VppEventService.TryToEvent(e, out VppEvent? parsed) && parsed!.Start == At(17)).Cancelled.ShouldBeFalse();
+    }
+
+    // ===== Tokens: none, invalid, and set from the website =====
+
+    private static AxleTokenDto EncryptFor(string publicKey, string token, string setAt)
+    {
+        using System.Security.Cryptography.RSA rsa = System.Security.Cryptography.RSA.Create();
+        rsa.ImportSubjectPublicKeyInfo(Convert.FromBase64String(publicKey), out _);
+        byte[] cipher = rsa.Encrypt(System.Text.Encoding.UTF8.GetBytes(token), System.Security.Cryptography.RSAEncryptionPadding.OaepSHA256);
+        return new AxleTokenDto { EncryptedToken = Convert.ToBase64String(cipher), SetAt = setAt };
+    }
+
+    [TestMethod]
+    public void TokenStore_ATokenFromTheWebsite_IsDecryptedUsedAndKeptAcrossRestarts_AndRemovingItFallsBackToTheConfigFile()
+    {
+        string path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"axle-test-{Guid.NewGuid():N}.json");
+        try
+        {
+            AxleConfiguration config = new() { Token = "from-config" };
+            AxleTokenStore store = new(config, Substitute.For<ILogger<AxleTokenStore>>(), path);
+            store.Source.ShouldBe("settings");
+            store.Token.ShouldBe("from-config");
+
+            store.Apply(EncryptFor(store.PublicKey, "from-web", "2026-12-01T10:00:00Z"), out string? error).ShouldBeTrue();
+            error.ShouldBeNull();
+            store.Token.ShouldBe("from-web");
+            store.Source.ShouldBe("web");
+
+            AxleTokenStore restarted = new(config, Substitute.For<ILogger<AxleTokenStore>>(), path);
+            restarted.PublicKey.ShouldBe(store.PublicKey);
+            restarted.Token.ShouldBe("from-web");
+            restarted.AppliedSetAt.ShouldBe("2026-12-01T10:00:00Z");
+
+            restarted.Apply(new AxleTokenDto { EncryptedToken = string.Empty, SetAt = "2026-12-01T11:00:00Z" }, out _).ShouldBeTrue();
+            restarted.Token.ShouldBe("from-config");
+            restarted.Source.ShouldBe("settings");
+        }
+        finally
+        {
+            System.IO.File.Delete(path);
+        }
+    }
+
+    [TestMethod]
+    public void TokenStore_ATokenItCannotDecrypt_IsReportedAndTheOldTokenKept()
+    {
+        AxleTokenStore store = new(new AxleConfiguration(), Substitute.For<ILogger<AxleTokenStore>>(), null);
+        store.Source.ShouldBe("none");
+        store.Token.ShouldBeNull();
+        store.Apply(EncryptFor(store.PublicKey, "good", "2026-12-01T10:00:00Z"), out _);
+
+        AxleTokenStore other = new(new AxleConfiguration(), Substitute.For<ILogger<AxleTokenStore>>(), null);
+        store.Apply(EncryptFor(other.PublicKey, "for-another-key", "2026-12-01T11:00:00Z"), out string? error).ShouldBeFalse();
+
+        error.ShouldNotBeNull();
+        store.Token.ShouldBe("good");
+        store.AppliedSetAt.ShouldBe("2026-12-01T11:00:00Z");
+    }
+
+    private static (VppEventService Service, IAxleClient Axle, IVppEventApiClient Api) CreateEventService(DateTimeOffset now, bool hasToken)
+    {
+        IAxleClient axle = Substitute.For<IAxleClient>();
+        axle.IsConfigured.Returns(hasToken);
+        IAxleTokenProvider tokens = Substitute.For<IAxleTokenProvider>();
+        tokens.Source.Returns(hasToken ? "settings" : "none");
+        tokens.PublicKey.Returns("key");
+        IVppEventApiClient api = Substitute.For<IVppEventApiClient>();
+        FakeTimeProvider time = new();
+        time.SetSpecificDateTime(now);
+        VppEventService service = new(axle, tokens, null, api, new WebSynchronisationConfiguration { HouseId = "TEST" },
+            Substitute.For<IScheduler>(), time, Substitute.For<ILogger<VppEventService>>(), Substitute.For<IGracefulShutdownService>(), null);
+        return (service, axle, api);
+    }
+
+    [TestMethod]
+    public async Task WithNoToken_AxleIsNotCalled_NoEventIsKnown_AndTheStatusSaysSo()
+    {
+        (VppEventService service, IAxleClient axle, IVppEventApiClient api) = CreateEventService(At(9), hasToken: false);
+
+        await service.PollAsync();
+
+        await axle.DidNotReceive().GetEventAsync(Arg.Any<System.Threading.CancellationToken>());
+        service.NextEvent(At(9)).ShouldBeNull();
+        await api.Received(1).PostStatusAsync("TEST", Arg.Is<AxleStatusDto>(s => s.TokenSource == "none" && s.LastPollOk == null && s.PublicKey == "key"));
+    }
+
+    [TestMethod]
+    public async Task WithAnInvalidToken_KnownEventsAreKept_AndTheErrorIsReported()
+    {
+        (VppEventService service, IAxleClient axle, IVppEventApiClient api) = CreateEventService(At(9), hasToken: true);
+        axle.GetEventAsync(Arg.Any<System.Threading.CancellationToken>()).Returns(new AxlePollResult(true, ExportEvent(At(17)), null, null));
+        await service.PollAsync();
+
+        axle.GetEventAsync(Arg.Any<System.Threading.CancellationToken>()).Returns(AxlePollResult.Failed("Axle refused the token (401)"));
+        await service.PollAsync();
+
+        service.NextEvent(At(9)).ShouldNotBeNull();
+        await api.Received().PostStatusAsync("TEST", Arg.Is<AxleStatusDto>(s => s.LastPollOk == false && s.LastError == "Axle refused the token (401)"));
+    }
+
+    // ===== Earnings =====
+
+    [TestMethod]
+    public void VppNetExport_CountsOnlyThePartOfTheHourInsideTheEvent_NetOfImport()
+    {
+        List<NumericHistoryEntry> export = [new() { LastChanged = At(16).UtcDateTime, State = 3600 }];
+        List<NumericHistoryEntry> import = [new() { LastChanged = At(16).UtcDateTime, State = 600 }];
+        List<VppEvent> events = [ExportEvent(At(17, 30))];
+
+        double kwh = EnergyHistoryPushService.VppNetExportKwh(export, import, events, At(17).UtcDateTime, At(18).UtcDateTime);
+
+        // Half an hour at 3.6 kW out and 0.6 kW in.
+        kwh.ShouldBe(1.5, 0.001);
+    }
+
+    [TestMethod]
+    public void VppNetExport_IgnoresOptedOutAndImportEvents()
+    {
+        List<NumericHistoryEntry> export = [new() { LastChanged = At(16).UtcDateTime, State = 3600 }];
+        List<VppEvent> events =
+        [
+            ExportEvent(At(17), optedOut: true),
+            new(At(17), At(18), VppEventDirection.Import, false)
+        ];
+
+        EnergyHistoryPushService.VppNetExportKwh(export, [], events, At(17).UtcDateTime, At(18).UtcDateTime).ShouldBe(0);
+    }
+
+    // ===== The battery controller =====
+
+    [TestMethod]
+    [DataRow(false, DisplayName = "Car not charging")]
+    [DataRow(true, DisplayName = "Car charging")]
+    public async Task DuringAnExportEvent_TheBatteryDischargesWhateverTheZonesSay(bool isCarCharging)
+    {
+        (BatteryControlService sut, IHomeBattery battery, _) = CreateController(At(17, 10), ExportEvent(At(17)), 80, BatteryState.NormalTOU, isCarCharging);
+
+        await sut.SetBatteryState("unit test");
+
+        battery.Received(1).SetHomeBatteryState(BatteryState.ForceDischarging);
+    }
+
+    [TestMethod]
+    public async Task DuringAnExportEvent_AtTheFloor_ItStopsDischarging()
+    {
+        (BatteryControlService sut, IHomeBattery battery, _) = CreateController(At(17, 50), ExportEvent(At(17)), 20, BatteryState.ForceDischarging, false);
+
+        await sut.SetBatteryState("unit test");
+
+        battery.Received(1).SetHomeBatteryState(BatteryState.NormalTOU);
+    }
+
+    [TestMethod]
+    public async Task BeforeAnEvent_AnExportZoneStopsAtTheReserveInsteadOfItsTarget_AndTheHouseCarriesOnFromTheBattery()
+    {
+        // 14:00, event 17:00: reserve 58.8%. The zone would export to 30%; at 58.5% it stops exporting, but the
+        // battery still feeds the house, since the event itself needs only 44.1%.
+        (BatteryControlService sut, IHomeBattery battery, _) = CreateController(At(14), ExportEvent(At(17)), 70, BatteryState.ForceDischarging, false);
+        sut.SetCurrentRules(ExportZone(30));
+
+        await sut.SetBatteryState("unit test");
+        battery.DidNotReceive().SetHomeBatteryState(Arg.Any<BatteryState>());
+
+        battery.CurrentChargePercent.Returns(58.5);
+        await sut.SetBatteryState("unit test");
+        battery.Received(1).SetHomeBatteryState(BatteryState.NormalTOU);
+    }
+
+    [TestMethod]
+    public async Task BeforeAnEvent_DownToWhatTheEventNeeds_TheBatteryIsStoppedAndStaysStopped()
+    {
+        (BatteryControlService sut, IHomeBattery battery, _) = CreateController(At(14), ExportEvent(At(17)), 44, BatteryState.NormalTOU, false);
+        sut.SetCurrentRules(ExportZone(30));
+
+        await sut.SetBatteryState("unit test");
+        battery.Received(1).SetHomeBatteryState(BatteryState.Stopped);
+
+        // Stopped now; the figure shrinks a little as the event nears, but it does not go back to self-use.
+        battery.ClearReceivedCalls();
+        battery.GetHomeBatteryState().Returns(BatteryState.Stopped);
+        battery.CurrentChargePercent.Returns(44.5);
+        await sut.SetBatteryState("unit test");
+        battery.DidNotReceive().SetHomeBatteryState(Arg.Any<BatteryState>());
+    }
+
+    [TestMethod]
+    public async Task WithoutAnEvent_TheExportZoneRunsToItsTarget()
+    {
+        (BatteryControlService sut, IHomeBattery battery, _) = CreateController(At(14), null, 40, BatteryState.ForceDischarging, false);
+        sut.SetCurrentRules(ExportZone(30));
+
+        await sut.SetBatteryState("unit test");
+
+        battery.DidNotReceive().SetHomeBatteryState(Arg.Any<BatteryState>());
+    }
+
+    private static BatteryZoneRules ExportZone(int targetPercent) => new()
+    {
+        Rules =
+        [
+            new BatteryZoneRule
+            {
+                Id = "export",
+                StartTime = new TimeDefinition { Type = TimeDefinitionType.FixedTime, FixedTimeMinutes = 0 },
+                EndTime = new TimeDefinition { Type = TimeDefinitionType.FixedTime, FixedTimeMinutes = 1440 },
+                Action = BatteryZoneAction.Export,
+                TargetPercent = targetPercent
+            }
+        ]
+    };
+
+    [TestMethod]
+    public async Task ADischargeForAnEvent_IsRecordedAsTheVpps_WithItsReason()
+    {
+        (BatteryControlService sut, _, IBatteryDecisionApiClient decisions) = CreateController(At(17, 10), ExportEvent(At(17)), 80, BatteryState.NormalTOU, false);
+
+        await sut.SetBatteryState("unit test");
+
+        await decisions.Received(1).PostDecisionsAsync("TEST", Arg.Is<List<BatteryDecisionDto>>(d =>
+            d.Count == 1 && d[0].State == "ForceDischarging" && d[0].Cause == "vpp"
+            && d[0].Reason.Contains("VPP export event until 18:00") && d[0].VppEventStart != null));
+    }
+
+    [TestMethod]
+    public async Task AnExportZoneHeldBackForAnEvent_IsRecordedAsTheVpps()
+    {
+        (BatteryControlService sut, IHomeBattery battery, IBatteryDecisionApiClient decisions) = CreateController(At(14), ExportEvent(At(17)), 58.5, BatteryState.ForceDischarging, false);
+        sut.SetCurrentRules(ExportZone(30));
+
+        await sut.SetBatteryState("unit test");
+
+        battery.Received(1).SetHomeBatteryState(BatteryState.NormalTOU);
+        await decisions.Received(1).PostDecisionsAsync("TEST", Arg.Is<List<BatteryDecisionDto>>(d => d[0].Cause == "vpp" && d[0].Reason.StartsWith("Not exporting below")));
+    }
+
+    [TestMethod]
+    public async Task WithoutAnEvent_AZoneDecisionIsRecordedAsTheZones()
+    {
+        (BatteryControlService sut, _, IBatteryDecisionApiClient decisions) = CreateController(At(14), null, 60, BatteryState.NormalTOU, false);
+        sut.SetCurrentRules(ExportZone(30));
+
+        await sut.SetBatteryState("unit test");
+
+        await decisions.Received(1).PostDecisionsAsync("TEST", Arg.Is<List<BatteryDecisionDto>>(d =>
+            d[0].State == "ForceDischarging" && d[0].Cause == "zone" && d[0].Reason.StartsWith("Battery rule: export to 30%")));
+    }
+
+    [TestMethod]
+    public async Task BeforeAnEvent_ThePlanIsPublishedUpToItsStart()
+    {
+        (BatteryControlService sut, _, IBatteryDecisionApiClient decisions) = CreateController(At(14), ExportEvent(At(17)), 80, BatteryState.NormalTOU, false);
+
+        await sut.SetBatteryState("unit test");
+
+        await decisions.Received(1).PostPlanAsync("TEST", Arg.Is<BatteryPlanDto>(p =>
+            p.Event != null && p.Points.Count == 13 && p.Points[0].ReservePercent > p.Points[12].ReservePercent
+            && Math.Abs(p.Points[12].HoldPercent - 44.1) < 0.1));
+    }
+
+    [TestMethod]
+    public void TheForecast_HoldsWhatTheEventNeeds_AndTheReserveAddsTheHousesDraw()
+    {
+        List<(DateTimeOffset At, double ReservePercent, double HoldPercent)> points =
+            VppEventPlanner.Forecast(At(14), ExportEvent(At(17)), IogPrices(), Facts, TimeSpan.FromHours(1));
+
+        points.Count.ShouldBe(4);
+        points[0].ReservePercent.ShouldBe(58.8, 0.1);
+        points[0].HoldPercent.ShouldBe(44.1, 0.1);
+        points[3].At.ShouldBe(At(17));
+    }
+
+    private static (BatteryControlService Sut, IHomeBattery Battery, IBatteryDecisionApiClient Decisions) CreateController(
+        DateTimeOffset now, VppEvent? vppEvent, double stateOfCharge, BatteryState state, bool isCarCharging)
+    {
+        ServiceCollection services = new();
+        services.AddSingleton(Substitute.For<IScheduler>());
+        services.AddSingleton(Substitute.For<IHomeBattery>());
+        services.AddSingleton(Substitute.For<ICarCharger>());
+        services.AddSingleton(Substitute.For<IElectricityMeter>());
+        services.AddSingleton(Substitute.For<ILogger<BatteryControlService>>());
+        services.AddSingleton(Substitute.For<IBatteryRulesPersistenceService>());
+        services.AddSingleton(Substitute.For<IElectricityRatesReader>());
+        services.AddSingleton(Substitute.For<IDeviceSettingsPersistenceService>());
+        services.AddSingleton(Substitute.For<IGracefulShutdownService>());
+        services.AddSingleton(Substitute.For<IVppEventSource>());
+        services.AddSingleton(Substitute.For<IBatteryDecisionApiClient>());
+        services.AddSingleton(Substitute.For<HomeAssistant.Services.Energy.Auto.IAutoPlanService>());
+        services.AddSingleton(new WebSynchronisationConfiguration { HouseId = "TEST" });
+        services.AddSingleton<FakeTimeProvider>();
+        services.AddSingleton<TimeProvider>(provider => provider.GetRequiredService<FakeTimeProvider>());
+        services.AddSingleton<BatteryControlService>();
+        ServiceProvider provider = services.BuildServiceProvider();
+
+        provider.GetRequiredService<FakeTimeProvider>().SetSpecificDateTime(now);
+        provider.GetRequiredService<IVppEventSource>().NextEvent(Arg.Any<DateTimeOffset>()).Returns(vppEvent);
+
+        IHomeBattery battery = provider.GetRequiredService<IHomeBattery>();
+        battery.CurrentChargePercent.Returns(stateOfCharge);
+        battery.GetHomeBatteryState().Returns(state);
+        battery.BatteryCapacitykWh.Returns(20.4);
+        battery.MaximumExportRateW.Returns(3680);
+        provider.GetRequiredService<ICarCharger>().ChargerCurrent.Returns(isCarCharging ? 16.0 : 0.0);
+
+        BatteryControlService sut = provider.GetRequiredService<BatteryControlService>();
+        sut.MarkAsInitialized();
+        IBatteryDecisionApiClient decisions = provider.GetRequiredService<IBatteryDecisionApiClient>();
+        decisions.PostDecisionsAsync(Arg.Any<string>(), Arg.Any<List<BatteryDecisionDto>>()).Returns(true);
+        return (sut, battery, decisions);
+    }
+}

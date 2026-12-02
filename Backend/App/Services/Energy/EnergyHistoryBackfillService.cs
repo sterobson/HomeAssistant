@@ -1,4 +1,5 @@
 using HomeAssistant.Services;
+using HomeAssistant.Services.Energy.Vpp;
 using HomeAssistant.Shared;
 using System.Collections.Generic;
 using System.Linq;
@@ -17,6 +18,7 @@ internal class EnergyHistoryBackfillService
     private readonly WebSynchronisationConfiguration _configuration;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<EnergyHistoryBackfillService> _logger;
+    private readonly IVppEventSource _vppEvents;
 
     public EnergyHistoryBackfillService(
         ISignalRConnectionService signalRConnection,
@@ -26,8 +28,10 @@ internal class EnergyHistoryBackfillService
         IEnergyHistoryApiClient apiClient,
         WebSynchronisationConfiguration configuration,
         TimeProvider timeProvider,
-        ILogger<EnergyHistoryBackfillService> logger)
+        ILogger<EnergyHistoryBackfillService> logger,
+        IVppEventSource vppEvents)
     {
+        _vppEvents = vppEvents;
         _signalRConnection = signalRConnection;
         _historyService = historyService;
         _rateHistory = rateHistory;
@@ -51,6 +55,7 @@ internal class EnergyHistoryBackfillService
         {
             // Wait for other services to initialise
             await Task.Delay(TimeSpan.FromSeconds(15));
+            await _vppEvents.WhenLoadedAsync();
 
             if (string.IsNullOrEmpty(_configuration.HouseId))
             {
@@ -309,6 +314,7 @@ internal class EnergyHistoryBackfillService
         string solarId, string batteryId, string gridImportId, string gridExportId,
         string? importRateId, string? exportRateId)
     {
+        await _vppEvents.WhenLoadedAsync();
         TimeZoneInfo localTimeZone = _timeProvider.LocalTimeZone;
         DateTime localMidnight = localDate.ToDateTime(TimeOnly.MinValue);
         DateTime localNextMidnight = localMidnight.AddDays(1);
@@ -413,6 +419,12 @@ internal class EnergyHistoryBackfillService
                     hourFromUtc, hourToUtc);
             }
 
+            // A backfill replaces the stored hours, so it must price the VPP events too or it would wipe their earnings.
+            double vppExportKwh = EnergyHistoryPushService.VppNetExportKwh(
+                FilterToWindow(gridExportHistory, hourFromUtc, hourToUtc),
+                FilterToWindow(gridImportHistory, hourFromUtc, hourToUtc),
+                _vppEvents.EventsBetween(hourFromUtc, hourToUtc), hourFromUtc, hourToUtc);
+
             points.Add(new EnergyBackfillPoint
             {
                 Hour = hour,
@@ -421,7 +433,9 @@ internal class EnergyHistoryBackfillService
                 SolarKwh = Math.Round(solarKwh, 4),
                 HouseKwh = Math.Round(houseKwh, 4),
                 ImportCostPence = Math.Round(importCostPence, 2),
-                ExportCostPence = Math.Round(exportCostPence, 2)
+                ExportCostPence = Math.Round(exportCostPence, 2),
+                VppExportKwh = Math.Round(vppExportKwh, 4),
+                VppEarningsPence = Math.Round(vppExportKwh * EnergyHistoryPushService.VppPencePerKwh, 2)
             });
         }
 

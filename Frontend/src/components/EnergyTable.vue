@@ -3,7 +3,7 @@
     <div v-if="useSelector && columns.length > 1" class="column-selector-row">
       <label class="column-selector-label">Show:</label>
       <select v-model="selectedColumnKey" class="column-selector">
-        <option v-for="col in columns" :key="col.key" :value="col.key">{{ col.label }}</option>
+        <option v-for="col in columns" :key="col.key" :value="col.key" :title="col.title">{{ col.label }}{{ col.key === 'vppEarnings' ? ' (estimated)' : '' }}</option>
       </select>
     </div>
     <div ref="containerRef" class="table-scroll" :class="{ 'with-selector': useSelector }">
@@ -22,6 +22,7 @@
               <th
                 class="value-col sortable"
                 :class="{ 'sort-active': sortKey === activeColumn.key }"
+                :title="activeColumn.title"
                 @click="toggleSort(activeColumn.key)"
               >
                 {{ activeColumn.label }} <span class="unit">({{ activeColumn.unit }})</span>
@@ -34,6 +35,7 @@
                 :key="col.key"
                 class="value-col sortable"
                 :class="{ 'sort-active': sortKey === col.key }"
+                :title="col.title"
                 @click="toggleSort(col.key)"
               >
                 {{ col.label }} <span class="unit">({{ col.unit }})</span>
@@ -77,6 +79,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useFormatting } from '../composables/useFormatting.js'
+import { netCostPence, vppEarningsPence, VPP_ESTIMATE_NOTE } from '../utils/vppEvents.js'
 
 const props = defineProps({
   mode: {
@@ -135,7 +138,8 @@ const energyColumns = [
 const costColumns = [
   { key: 'importCost', label: 'Import', unit: '£', decimals: 2 },
   { key: 'exportCost', label: 'Export', unit: '£', decimals: 2 },
-  { key: 'netCost', label: 'Net', unit: '£', decimals: 2 }
+  { key: 'vppEarnings', label: 'VPP', unit: '£', decimals: 2, title: VPP_ESTIMATE_NOTE },
+  { key: 'netCost', label: 'Net', unit: '£', decimals: 2, title: 'Import − export − VPP' }
 ]
 
 const columns = computed(() => props.variant === 'cost' ? costColumns : energyColumns)
@@ -147,7 +151,8 @@ function computeValues(p) {
     return {
       importCost,
       exportCost,
-      netCost: importCost - exportCost
+      vppEarnings: vppEarningsPence(p) / 100,
+      netCost: netCostPence(p) / 100
     }
   }
   const gridKwh = p.gridKwh || 0
@@ -249,7 +254,7 @@ function formatValue(value, col) {
 
 // Switch to single-column selector when the container isn't wide enough to
 // fit every column without overflow. Threshold scales with the column count
-// (8 for energy, 3 for cost).
+// (8 for energy, 4 for cost).
 const containerRef = ref(null)
 const containerWidth = ref(window.innerWidth)
 let resizeObserver = null

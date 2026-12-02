@@ -1,0 +1,465 @@
+using System.Collections.Generic;
+using System.Linq;
+
+namespace HomeAssistant.Services.Energy.Auto;
+
+public enum AutoAction
+{
+    /// <summary>Normal self-use: the battery covers the house and stores surplus solar.</summary>
+    SelfUse,
+
+    /// <summary>Charge at full rate, from solar first, then the grid.</summary>
+    Charge,
+
+    /// <summary>The battery does nothing; the house runs from solar and the grid.</summary>
+    Hold,
+
+    /// <summary>Discharge at full rate to the house and the grid, up to the export limit.</summary>
+    Export,
+
+    /// <summary>
+    /// Feed-in first (SolaX "Feedin Priority"): solar serves the house, then the grid up to the export limit, and only
+    /// the excess charges the battery. On a big solar day this keeps the battery from filling by noon, which self-use
+    /// (battery first, grid with what's left) can't: found replaying 12 July 2026, when self-use filled the battery by
+    /// 11:00 and the afternoon's solar was lost.
+    /// </summary>
+    FeedIn
+}
+
+/// <summary>What a slot outside an Auto zone does: the battery rule that applies there, which the planner must follow.</summary>
+public abstract record SlotRule
+{
+    public sealed record Free : SlotRule;
+
+    public sealed record SelfUseOnly : SlotRule;
+
+    public sealed record ChargeTo(double TargetKwh) : SlotRule;
+
+    public sealed record ExportTo(double TargetKwh) : SlotRule;
+}
+
+/// <param name="IsVppExport">Inside an Axle export event: discharge, and every net kWh exported earns the VPP rate.</param>
+/// <param name="CarCharging">The car is (or is planned to be) charging: the battery must not discharge into it.</param>
+public record AutoSlot(DateTimeOffset Start, double Hours, double ImportPence, double ExportPence, double SolarKwh, double LoadKwh,
+    bool IsVppExport, bool CarCharging, SlotRule Rule);
+
+/// <param name="SolarMargin">Forecast solar is planned as this share of itself.</param>
+/// <param name="LoadMargin">Forecast use is planned as this share of itself.</param>
+/// <param name="NoArbitrageAllDay">
+/// True: battery energy sent to the grid is never worth more than buying it back, at any time of day. False: only while
+/// importing is cheaper than exporting (the cheap night, an Octopus dispatch), so the evening's 12p-out, 7.6p-back-in
+/// trade the owner's manual rules make is still allowed.
+/// </param>
+/// <param name="WearPencePerKwh">
+/// What each kWh taken from the battery costs in wear, weighed in every decision. 5p from the owner's battery (4 × SolaX
+/// TP-HS50E, 20.4 kWh): ~£6,000 to replace (UK module prices, Dec 2026), warranted to 70% after 63.6 MWh, rated 6,000
+/// cycles, so 3.5–9p a kWh. It is more than the 3.4p a kWh of buying at 7.6p to export at 12p, so the plan makes that
+/// trade only when something else pays for it.
+/// </param>
+public record AutoBattery(double CapacityKwh, double FloorKwh, double ChargeKw, double DischargeKw, double ExportLimitKw,
+    double ChargeEfficiency = 0.95, double DischargeEfficiency = 0.95,
+    double SolarMargin = AutoPlanner.SolarMargin, double LoadMargin = AutoPlanner.LoadMargin, bool NoArbitrageAllDay = false,
+    double WearPencePerKwh = AutoPlanner.WearPencePerKwh);
+
+public record PlannedSlot(DateTimeOffset Start, double Hours, AutoAction Action, double SocStartKwh, double SocEndKwh, double SolarKwh,
+    double LoadKwh, double ImportKwh, double ExportKwh, double ClippedKwh, double CostPence, string Reason);
+
+public record AutoPlan(IReadOnlyList<PlannedSlot> Slots, double CostPence)
+{
+    public PlannedSlot? First => Slots.Count > 0 ? Slots[0] : null;
+}
+
+/// <summary>
+/// Plans the battery slot by slot to the end of the known prices (owner, 2026-12-01): a dynamic programme over the
+/// battery's charge in 0.1 kWh steps, choosing self-use, charge, hold or export in each slot to make the whole
+/// horizon cheapest. It sees what a person planning by hand would: that a 7.6p night refills what is exported at 12p
+/// in the evening; that a summer battery full by noon throws away solar the export limit can't take, so emptying it in
+/// the morning pays; that a VPP export event is worth charging for; and where the house would otherwise import at the
+/// peak rate. It is re-run on every evaluation with the battery's real charge and the latest forecasts, so a wrong
+/// forecast is corrected as the day goes. Pure, so it can be tested.
+/// </summary>
+public static class AutoPlanner
+{
+    public const double StepKwh = 0.1;
+
+    /// <summary>What Axle pays per net kWh exported in an export event.</summary>
+    public const double VppPencePerKwh = 100;
+
+    /// <summary>A small cost for changing action, so near-ties do not flip the inverter back and forth.</summary>
+    public const double SwitchPence = 0.3;
+
+    /// <summary>
+    /// Use is planned a little high, so a miss leaves charge rather than a shortfall. Solar is planned as forecast (the
+    /// forecast is unbiased in the backtest): planning it 10% low left too little room on sunny days, losing ~50 kWh
+    /// more solar over Mar–Nov 2026 in the replay for ~£6 more income (owner chose no margin, 2026-12-01).
+    /// </summary>
+    public const double LoadMargin = 1.1;
+    public const double SolarMargin = 1.0;
+
+    /// <summary>Battery wear per kWh taken from it (see <see cref="AutoBattery.WearPencePerKwh"/>).</summary>
+    public const double WearPencePerKwh = 5.0;
+
+    private static readonly AutoAction[] Actions = [AutoAction.SelfUse, AutoAction.Charge, AutoAction.Hold, AutoAction.Export, AutoAction.FeedIn];
+
+    /// <param name="displayZone">The house's time zone, for the times in the reasons; UTC if null.</param>
+    public static AutoPlan Plan(IReadOnlyList<AutoSlot> slots, AutoBattery battery, double socKwh, AutoAction? currentAction = null,
+        TimeZoneInfo? displayZone = null)
+    {
+        int levels = (int)Math.Floor(battery.CapacityKwh / StepKwh) + 1;
+        int floorLevel = (int)Math.Ceiling(battery.FloorKwh / StepKwh - 1e-9);
+        int n = slots.Count;
+        if (n == 0)
+        {
+            return new AutoPlan([], 0);
+        }
+
+        // Energy left at the end is worth what it would cost to buy back at the cheapest price seen (on Intelligent
+        // Octopus Go the next night always comes within a day). Valuing it at the last slot's price instead, often the
+        // peak, made the plan hoard charge to the end and even buy at the peak to do so.
+        double terminalPence = TerminalPencePerKwh(slots, battery);
+        double rebuyPence = RebuyPencePerKwh(slots, battery);
+
+        // value[t][level][previous action] = cheapest cost from slot t to the end.
+        double[,,] value = new double[n + 1, levels, Actions.Length];
+        int[,,] choice = new int[n, levels, Actions.Length];
+        for (int level = 0; level < levels; level++)
+        {
+            for (int p = 0; p < Actions.Length; p++)
+            {
+                value[n, level, p] = -level * StepKwh * terminalPence;
+            }
+        }
+
+        for (int t = n - 1; t >= 0; t--)
+        {
+            AutoSlot slot = slots[t];
+            for (int level = 0; level < levels; level++)
+            {
+                double soc = level * StepKwh;
+                AutoAction[] allowed = Allowed(slot, soc, battery);
+
+                // An action's outcome doesn't depend on the action before it, so each is simulated once.
+                Span<double> costAfter = stackalloc double[Actions.Length];
+                foreach (AutoAction action in allowed)
+                {
+                    Outcome o = Simulate(slot, battery, soc, action, rebuyPence);
+                    int next = Math.Clamp((int)Math.Round(o.SocEnd / StepKwh), 0, levels - 1);
+                    costAfter[(int)action] = o.DecisionPence + value[t + 1, next, (int)action];
+                }
+
+                for (int p = 0; p < Actions.Length; p++)
+                {
+                    double best = double.MaxValue;
+                    int bestAction = 0;
+                    foreach (AutoAction action in allowed)
+                    {
+                        double cost = costAfter[(int)action] + (p != (int)action ? SwitchPence : 0);
+                        if (cost < best - 1e-9)
+                        {
+                            best = cost;
+                            bestAction = (int)action;
+                        }
+                    }
+
+                    value[t, level, p] = best;
+                    choice[t, level, p] = bestAction;
+                }
+            }
+        }
+
+        // Walk forward from the real charge.
+        List<PlannedSlot> planned = [];
+        double socNow = Math.Clamp(socKwh, 0, battery.CapacityKwh);
+        int previous = (int)(currentAction ?? AutoAction.SelfUse);
+        double total = 0;
+        List<Outcome> outcomes = [];
+        List<AutoAction> chosen = [];
+        for (int t = 0; t < n; t++)
+        {
+            int level = Math.Clamp((int)Math.Round(socNow / StepKwh), 0, levels - 1);
+            AutoAction action = Actions[choice[t, level, previous]];
+            Outcome o = Simulate(slots[t], battery, socNow, action, rebuyPence);
+            outcomes.Add(o);
+            chosen.Add(action);
+            total += o.CostPence;
+            socNow = o.SocEnd;
+            previous = (int)action;
+        }
+
+        for (int t = 0; t < n; t++)
+        {
+            Outcome o = outcomes[t];
+            AutoSlot slot = slots[t];
+            planned.Add(new PlannedSlot(slot.Start, slot.Hours, chosen[t], o.SocStart, o.SocEnd, slot.SolarKwh * battery.SolarMargin,
+                slot.LoadKwh * battery.LoadMargin, o.Import, o.Export, o.Clipped, o.CostPence, Explain(slots, outcomes, chosen, t, battery, displayZone ?? TimeZoneInfo.Utc)));
+        }
+
+        return new AutoPlan(planned, total);
+    }
+
+    /// <summary>
+    /// What an action does to a slot whose solar and use are known (no planning margins), for replaying the past. The
+    /// action is the one the slot's rule and the car allow, as on the real battery.
+    /// </summary>
+    internal static (AutoAction Action, double SocEnd, double Import, double Export, double Clipped, double CostPence) Execute(
+        AutoSlot slot, AutoBattery battery, double soc, AutoAction wanted)
+    {
+        AutoAction[] allowed = Allowed(slot, soc, battery);
+        AutoAction action = allowed.Contains(wanted) ? wanted : allowed[0];
+        Outcome o = Simulate(slot, battery, soc, action, rebuyPence: 0, withMargins: false);
+        return (action, o.SocEnd, o.Import, o.Export, o.Clipped, o.CostPence);
+    }
+
+    /// <summary>
+    /// The most a kWh exported from the battery is credited with when planning (not a VPP event): a little less than
+    /// keeping it, so buying power to export it again is always a small loss, never a tie, and charge is not dumped
+    /// at the end of the plan to be bought back.
+    /// </summary>
+    public static double RebuyPencePerKwh(IReadOnlyList<AutoSlot> slots, AutoBattery battery) =>
+        (TerminalPencePerKwh(slots, battery) - 0.25) / battery.DischargeEfficiency;
+
+    /// <summary>
+    /// What a kWh left in the battery at the end of the plan is counted as worth: what it costs to buy at the cheapest
+    /// price seen, less a quarter penny, so charging just to hold charge is a small loss rather than a tie.
+    /// </summary>
+    public static double TerminalPencePerKwh(IReadOnlyList<AutoSlot> slots, AutoBattery battery) =>
+        slots.Count == 0 ? 0 : (slots.Min(s => s.ImportPence) / battery.ChargeEfficiency) - 0.25;
+
+    /// <summary>The plan's cost less what the charge it leaves is worth: what the planner makes smallest.</summary>
+    public static double NetCostPence(AutoPlan plan, IReadOnlyList<AutoSlot> slots, AutoBattery battery) =>
+        plan.CostPence - ((plan.Slots.Count > 0 ? plan.Slots[^1].SocEndKwh : 0) * TerminalPencePerKwh(slots, battery));
+
+    /// <summary>The actions a slot allows: a battery rule outside the Auto zone decides for it; the car must never be fed from the battery; a VPP export event discharges.</summary>
+    private static AutoAction[] Allowed(AutoSlot slot, double soc, AutoBattery battery)
+    {
+        // A VPP export event discharges whatever the rule (as the controller does).
+        AutoAction[] actions = slot.IsVppExport ? [AutoAction.Export] : slot.Rule switch
+        {
+            SlotRule.SelfUseOnly => [AutoAction.SelfUse],
+            SlotRule.ChargeTo r => [soc < r.TargetKwh - 1e-9 ? AutoAction.Charge : AutoAction.SelfUse],
+            SlotRule.ExportTo r => [soc > r.TargetKwh + 1e-9 ? AutoAction.Export : AutoAction.SelfUse],
+            _ => Actions,
+        };
+
+        if (slot.CarCharging)
+        {
+            AutoAction[] safe = [.. actions.Where(a => a is AutoAction.Charge or AutoAction.Hold)];
+            return safe.Length > 0 ? safe : [AutoAction.Hold];
+        }
+
+        return actions;
+    }
+
+    /// <param name="CostPence">What the slot really costs, at its real prices.</param>
+    /// <param name="DecisionPence">What the planner weighs: the cost, less the battery-export rule below.</param>
+    private readonly record struct Outcome(double SocStart, double SocEnd, double Import, double Export, double Clipped, double CostPence,
+        double DecisionPence);
+
+    /// <summary>One slot's energy flows for an action, as the inverter would behave.</summary>
+    private static Outcome Simulate(AutoSlot slot, AutoBattery b, double soc, AutoAction action, double rebuyPence, bool withMargins = true)
+    {
+        double solar = slot.SolarKwh * (withMargins ? b.SolarMargin : 1);
+        double load = slot.LoadKwh * (withMargins ? b.LoadMargin : 1);
+        double exportCap = b.ExportLimitKw * slot.Hours;
+        double chargeMax = b.ChargeKw * slot.Hours;
+        double dischargeMax = b.DischargeKw * slot.Hours;
+        double room = Math.Max(0, (b.CapacityKwh - soc) / b.ChargeEfficiency);
+        double available = Math.Max(0, (soc - b.FloorKwh) * b.DischargeEfficiency);
+
+        double toBattery = 0, fromBattery = 0, import = 0, export = 0, clipped = 0;
+        double net = solar - load;
+        switch (action)
+        {
+            case AutoAction.SelfUse:
+                if (net >= 0)
+                {
+                    toBattery = Math.Min(net, Math.Min(chargeMax, room));
+                    double rest = net - toBattery;
+                    export = Math.Min(rest, exportCap);
+                    clipped = rest - export;
+                }
+                else
+                {
+                    fromBattery = Math.Min(-net, Math.Min(dischargeMax, available));
+                    import = -net - fromBattery;
+                }
+
+                break;
+
+            case AutoAction.Charge:
+                toBattery = Math.Min(chargeMax, room);
+                double surplus = net - toBattery;
+                if (surplus >= 0)
+                {
+                    export = Math.Min(surplus, exportCap);
+                    clipped = surplus - export;
+                }
+                else
+                {
+                    import = -surplus;
+                }
+
+                break;
+
+            case AutoAction.Hold:
+                export = Math.Min(Math.Max(net, 0), exportCap);
+                clipped = Math.Max(net, 0) - export;
+                import = Math.Max(-net, 0);
+                break;
+
+            case AutoAction.FeedIn:
+                if (net >= 0)
+                {
+                    export = Math.Min(net, exportCap);
+                    double excess = net - export;
+                    toBattery = Math.Min(excess, Math.Min(chargeMax, room));
+                    clipped = excess - toBattery;
+                }
+                else
+                {
+                    fromBattery = Math.Min(-net, Math.Min(dischargeMax, available));
+                    import = -net - fromBattery;
+                }
+
+                break;
+
+            case AutoAction.Export:
+                // Discharge as hard as the export limit allows once the house is covered.
+                fromBattery = Math.Min(Math.Min(dischargeMax, available), Math.Max(0, exportCap - net));
+                double toGrid = net + fromBattery;
+                if (toGrid >= 0)
+                {
+                    export = Math.Min(toGrid, exportCap);
+                    clipped = toGrid - export;
+                }
+                else
+                {
+                    import = -toGrid;
+                }
+
+                break;
+        }
+
+        double socEnd = soc + (toBattery * b.ChargeEfficiency) - (fromBattery / b.DischargeEfficiency);
+        double cost = (import * slot.ImportPence) - (export * slot.ExportPence);
+        double decision = cost;
+        if (slot.IsVppExport)
+        {
+            cost -= Math.Max(0, export - import) * VppPencePerKwh;
+            decision = cost;
+        }
+        else
+        {
+            // The owner's rule (2026-12-01): don't import then export just for a few pence. Battery energy sent to the
+            // grid is credited at no more than it would cost to buy back (the cheapest import ahead, after losses both
+            // ways), so charging cheaply to export later is worthless whenever it happens, while making room for solar
+            // that would otherwise be lost, or a VPP event, still pays. Without it the plan charged to 100% overnight
+            // to export at 12p in the morning, and on 12 July 2026 sat full of grid power as the sun came.
+            if (b.NoArbitrageAllDay || slot.ImportPence < slot.ExportPence)
+            {
+                double batteryExport = Math.Max(0, export - Math.Max(0, net));
+                decision += batteryExport * Math.Max(0, slot.ExportPence - rebuyPence);
+            }
+        }
+
+        // Wear: every kWh taken from the battery costs some of its life.
+        decision += fromBattery / b.DischargeEfficiency * b.WearPencePerKwh;
+
+        // An export the battery can't make (solar already fills the export limit) only throws away solar the battery
+        // could have stored: never choose it over self-use for nothing.
+        if (action == AutoAction.Export && fromBattery < 0.01)
+        {
+            decision += 0.5;
+        }
+
+        return new Outcome(soc, Math.Clamp(socEnd, 0, b.CapacityKwh), import, export, clipped, cost, decision);
+    }
+
+    /// <summary>Why a slot does what it does, in words for the battery page: what the energy it moves is for.</summary>
+    private static string Explain(IReadOnlyList<AutoSlot> slots, IReadOnlyList<Outcome> outcomes, IReadOnlyList<AutoAction> actions, int t,
+        AutoBattery b, TimeZoneInfo zone)
+    {
+        AutoSlot slot = slots[t];
+        string At(int i) => TimeZoneInfo.ConvertTime(slots[i].Start, zone).ToString("HH:mm");
+        int? NextWhere(Func<int, bool> test)
+        {
+            for (int i = t + 1; i < slots.Count; i++)
+            {
+                if (test(i))
+                {
+                    return i;
+                }
+            }
+
+            return null;
+        }
+
+        switch (actions[t])
+        {
+            case AutoAction.Export when slot.IsVppExport:
+                return $"VPP export event: exporting at {VppPencePerKwh:F0}p + {slot.ExportPence:F1}p a kWh";
+
+            case AutoAction.Export:
+            {
+                double clipLater = outcomes.Skip(t + 1).Sum(o => o.Clipped);
+                int? solarFull = NextWhere(i => slots[i].SolarKwh * b.SolarMargin > slots[i].LoadKwh * b.LoadMargin + (b.ExportLimitKw * slots[i].Hours));
+                if (solarFull != null)
+                {
+                    return clipLater > 0.05
+                        ? $"Making room for solar from {At(solarFull.Value)} that the house can't use or export ({clipLater:F1} kWh still lost)"
+                        : $"Making room for solar from {At(solarFull.Value)} that the house can't use or export";
+                }
+
+                int? cheaper = NextWhere(i => slots[i].ImportPence < slot.ExportPence * b.ChargeEfficiency * b.DischargeEfficiency);
+                return cheaper != null
+                    ? $"Exporting at {slot.ExportPence:F1}p: it can be bought back at {slots[cheaper.Value].ImportPence:F1}p from {At(cheaper.Value)}"
+                    : $"Exporting at {slot.ExportPence:F1}p: the battery won't need this energy before the plan ends";
+            }
+
+            case AutoAction.Charge when slot.CarCharging:
+                return $"Charging at {slot.ImportPence:F1}p while Octopus charges the car";
+
+            case AutoAction.Charge:
+            {
+                int? vpp = NextWhere(i => slots[i].IsVppExport);
+                if (vpp != null)
+                {
+                    return $"Charging at {slot.ImportPence:F1}p for the VPP export event at {At(vpp.Value)}";
+                }
+
+                int? dearer = NextWhere(i => slots[i].ImportPence > slot.ImportPence + 1 && slots[i].LoadKwh > slots[i].SolarKwh);
+                return dearer != null
+                    ? $"Charging at {slot.ImportPence:F1}p for use from {At(dearer.Value)} at {slots[dearer.Value].ImportPence:F1}p"
+                    : $"Charging at {slot.ImportPence:F1}p, the cheapest time ahead";
+            }
+
+            case AutoAction.FeedIn:
+            {
+                int? solarFull = NextWhere(i => slots[i].SolarKwh * b.SolarMargin > slots[i].LoadKwh * b.LoadMargin + (b.ExportLimitKw * slots[i].Hours));
+                return solarFull != null || slot.SolarKwh * b.SolarMargin > slot.LoadKwh * b.LoadMargin + (b.ExportLimitKw * slot.Hours)
+                    ? "Sending solar to the grid first, so the battery keeps room for the sun later"
+                    : "Sending solar to the grid first";
+            }
+
+            case AutoAction.Hold when slot.CarCharging:
+                return "Holding while the car charges, so the battery doesn't feed it";
+
+            case AutoAction.Hold:
+            {
+                int? vpp = NextWhere(i => slots[i].IsVppExport);
+                if (vpp != null)
+                {
+                    return $"Holding charge for the VPP export event at {At(vpp.Value)}";
+                }
+
+                int? dearer = NextWhere(i => slots[i].ImportPence > slot.ImportPence + 1);
+                return dearer != null
+                    ? $"Holding charge for {At(dearer.Value)}, when power costs {slots[dearer.Value].ImportPence:F1}p"
+                    : "Holding charge: using it now saves less than it will later";
+            }
+
+            default:
+                return slot.Rule is SlotRule.Free ? "Self-use: the battery covers the house" : "Following the battery rule for this time";
+        }
+    }
+}

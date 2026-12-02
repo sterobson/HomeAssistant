@@ -29,6 +29,9 @@
     <Compile Include="..\App\Shared\Climate\ScheduleDto.cs" Link="Shared\Climate\ScheduleDto.cs" />
     <Compile Include="..\App\Shared\DeviceBatteryDto.cs" Link="Shared\DeviceBatteryDto.cs" />
     <Compile Include="..\App\Shared\HouseDevicesDto.cs" Link="Shared\HouseDevicesDto.cs" />
+    <Compile Include="..\App\Shared\Energy\VppEventDto.cs" Link="Shared\Energy\VppEventDto.cs" />
+    <Compile Include="..\App\Shared\Energy\AxleStatusDto.cs" Link="Shared\Energy\AxleStatusDto.cs" />
+    <Compile Include="..\App\Shared\Energy\BatteryDecisionDto.cs" Link="Shared\Energy\BatteryDecisionDto.cs" />
   </ItemGroup>
 
   <ItemGroup>

@@ -177,7 +177,7 @@
               type="button"
               class="toggle-btn"
               :class="{ active: action === 'import' }"
-              @click="action = 'import'"
+              @click="setAction('import')"
             >
               Import
             </button>
@@ -185,16 +185,27 @@
               type="button"
               class="toggle-btn"
               :class="{ active: action === 'export' }"
-              @click="action = 'export'"
+              @click="setAction('export')"
             >
               Export
             </button>
+            <button
+              type="button"
+              class="toggle-btn"
+              :class="{ active: action === 'auto' }"
+              @click="setAction('auto')"
+            >
+              Auto
+            </button>
           </div>
+          <span v-if="isAuto" class="rule-description">
+            The app decides when to charge, hold or export, using prices, the solar forecast, your usual use and VPP events.
+          </span>
         </div>
 
-        <!-- Target -->
+        <!-- Target (for Auto, the floor the plan keeps) -->
         <div class="form-group">
-          <label for="target-slider">Target</label>
+          <label for="target-slider">{{ isAuto ? 'Keep at least' : 'Target' }}</label>
           <div class="charge-selector">
             <input
               id="target-slider"
@@ -212,8 +223,8 @@
           </div>
         </div>
 
-        <!-- Rate -->
-        <div class="form-group">
+        <!-- Rate: means nothing for Auto, so hidden (the rule keeps whatever it had) -->
+        <div v-if="!isAuto" class="form-group">
           <label>Rate</label>
           <div class="action-toggle">
             <button
@@ -257,6 +268,7 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 import { getAllRuleTypes, findExportExceedsImportCrossovers, findImportExceedsExportCrossovers } from '../utils/priceAnalysis.js'
+import { AUTO_DEFAULT_TARGET_PERCENT } from '../utils/batteryZones.js'
 
 const props = defineProps({
   startMinutes: {
@@ -307,6 +319,29 @@ const targetPercent = ref(50)
 const rateMode = ref('by-end')
 const startRuleTypeKey = ref('fixed-time')
 const endRuleTypeKey = ref('fixed-time')
+
+// "auto": the app plans the battery inside the zone, and the target is the floor it keeps ("Keep at least").
+const isAuto = computed(() => action.value === 'auto')
+
+// Switching between Auto and a manual action keeps each side's percentage, since a floor is not a target. Auto
+// starts at its default floor (20%) unless the rule being edited is already Auto; leaving Auto for the first time
+// starts where the chart's suggestions do (import to 95%, export to 10%). Import and export share one target, as
+// they always have.
+const savedTargets = { auto: null, manual: null }
+const MANUAL_DEFAULT_TARGETS = { import: 95, export: 10 }
+
+function setAction(next) {
+  if (next === action.value) return
+  const wasAuto = action.value === 'auto'
+  const toAuto = next === 'auto'
+  if (wasAuto !== toAuto) {
+    savedTargets[wasAuto ? 'auto' : 'manual'] = targetPercent.value
+    targetPercent.value = toAuto
+      ? savedTargets.auto ?? AUTO_DEFAULT_TARGET_PERCENT
+      : savedTargets.manual ?? MANUAL_DEFAULT_TARGETS[next]
+  }
+  action.value = next
+}
 
 // Threshold state for "exceeds" conditions
 const startThresholdType = ref('absolute')
@@ -666,8 +701,8 @@ function handleCancel() {
   transition: all 0.2s;
 }
 
-.toggle-btn:first-child {
-  border-right: 1px solid var(--border-color);
+.toggle-btn + .toggle-btn {
+  border-left: 1px solid var(--border-color);
 }
 
 .toggle-btn.active {

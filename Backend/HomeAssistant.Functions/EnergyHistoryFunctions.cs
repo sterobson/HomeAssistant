@@ -61,7 +61,9 @@ public class EnergyHistoryFunctions
                     SolarKwh = p.SolarKwh,
                     HouseKwh = p.HouseKwh,
                     ImportCostPence = p.ImportCostPence,
-                    ExportCostPence = p.ExportCostPence
+                    ExportCostPence = p.ExportCostPence,
+                    VppExportKwh = p.VppExportKwh,
+                    VppEarningsPence = p.VppEarningsPence
                 }).ToList()
             };
 
@@ -137,6 +139,8 @@ public class EnergyHistoryFunctions
                 totals.HouseKwh += point.HouseKwh;
                 totals.ImportCostPence += point.ImportCostPence;
                 totals.ExportCostPence += point.ExportCostPence;
+                totals.VppExportKwh += point.VppExportKwh;
+                totals.VppEarningsPence += point.VppEarningsPence;
             }
 
             EnergyHistoryRangeResponse response = new EnergyHistoryRangeResponse
@@ -189,6 +193,8 @@ public class EnergyHistoryFunctions
                 HouseKwh = hourRequest.HouseKwh,
                 ImportCostPence = hourRequest.ImportCostPence,
                 ExportCostPence = hourRequest.ExportCostPence,
+                VppExportKwh = hourRequest.VppExportKwh,
+                VppEarningsPence = hourRequest.VppEarningsPence,
                 RecordedAt = DateTimeOffset.UtcNow
             };
 
@@ -267,6 +273,8 @@ public class EnergyHistoryFunctions
                 HouseKwh = p.HouseKwh,
                 ImportCostPence = p.ImportCostPence,
                 ExportCostPence = p.ExportCostPence,
+                VppExportKwh = p.VppExportKwh,
+                VppEarningsPence = p.VppEarningsPence,
                 RecordedAt = DateTimeOffset.UtcNow
             }).ToList();
 
@@ -416,6 +424,8 @@ public class EnergyHistoryFunctions
                     HouseKwh = p.HouseKwh,
                     ImportCostPence = p.ImportCostPence,
                     ExportCostPence = p.ExportCostPence,
+                    VppExportKwh = p.VppExportKwh,
+                    VppEarningsPence = p.VppEarningsPence,
                     RecordedAt = DateTimeOffset.UtcNow
                 }).ToList();
 
@@ -469,6 +479,8 @@ public class EnergyHourRequest
     public double HouseKwh { get; set; }
     public double ImportCostPence { get; set; }
     public double ExportCostPence { get; set; }
+    public double VppExportKwh { get; set; }
+    public double VppEarningsPence { get; set; }
 }
 
 public class EnergyHistoryResponse
@@ -485,6 +497,8 @@ public class EnergyHistoryPointDto
     public double HouseKwh { get; set; }
     public double ImportCostPence { get; set; }
     public double ExportCostPence { get; set; }
+    public double VppExportKwh { get; set; }
+    public double VppEarningsPence { get; set; }
 }
 
 public class EnergyHistoryReplacePoint
@@ -496,6 +510,8 @@ public class EnergyHistoryReplacePoint
     public double HouseKwh { get; set; }
     public double ImportCostPence { get; set; }
     public double ExportCostPence { get; set; }
+    public double VppExportKwh { get; set; }
+    public double VppEarningsPence { get; set; }
 }
 
 public class EnergyBackfillRequestBody
@@ -517,4 +533,6 @@ public class EnergyHistoryDailyTotalsDto
     public double HouseKwh { get; set; }
     public double ImportCostPence { get; set; }
     public double ExportCostPence { get; set; }
+    public double VppExportKwh { get; set; }
+    public double VppEarningsPence { get; set; }
 }

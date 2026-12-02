@@ -1,0 +1,284 @@
+using HomeAssistant.Services.Energy.Auto;
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+
+namespace HomeAssistant.Tests;
+
+/// <summary>
+/// Replays the past through the Auto planner (owner, 2026-12-01): every half hour it plans from the forecasts as they stood
+/// the evening before, the first slots are carried out against what the solar and the house really did, and the cost is
+/// compared with the owner's rules and with plain self-use over the same days. Opt-in: set AUTO_REPLAY_INPUT to the
+/// JSON written by <c>node tools/ha/solar-backtest.cjs --out file.json</c>, and AUTO_REPLAY_OUTPUT to where the daily
+/// results go ({rows, meta}). The car is left out of every strategy (Octopus plans it); prices are Intelligent Octopus Go's
+/// as of 2026-12-01 throughout (7.6p 23:30–05:30, 35.6p otherwise, 12p export), so the strategies are compared on equal
+/// terms rather than against the bills actually paid.
+/// </summary>
+[TestClass]
+[TestCategory("Replay")]
+public sealed class AutoReplay
+{
+    /// <summary>AUTO_REPLAY_SOLAR_MARGIN and AUTO_REPLAY_LOAD_MARGIN override the planner's margins, to compare.</summary>
+    private static readonly AutoBattery Battery = new(20.4, 4.08, 5, 8, 3.68,
+        SolarMargin: Setting("AUTO_REPLAY_SOLAR_MARGIN", AutoPlanner.SolarMargin),
+        LoadMargin: Setting("AUTO_REPLAY_LOAD_MARGIN", AutoPlanner.LoadMargin),
+        NoArbitrageAllDay: Environment.GetEnvironmentVariable("AUTO_REPLAY_NO_ARBITRAGE_ALL_DAY") == "1",
+        WearPencePerKwh: Setting("AUTO_REPLAY_WEAR", AutoPlanner.WearPencePerKwh));
+
+    private static double Setting(string name, double fallback) =>
+        double.TryParse(Environment.GetEnvironmentVariable(name), System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out double value) ? value : fallback;
+
+    /// <param name="SolarForecast">The solar model on the day-ahead sunlight forecast (issued the evening before).</param>
+    /// <param name="SolarLatest">The solar model on the latest sunlight forecast for each hour (issued within hours of it).</param>
+    private sealed record Day(DateOnly Date, double[] Solar, double[] Use, double[] SolarForecast, double[] UseForecast, double[] SolarLatest);
+
+    /// <summary>What the planner knows: the day-ahead forecast; that plus the latest forecast for the next 6 hours (the
+    /// app's hourly refresh); or what really happened.</summary>
+    private enum Knowledge
+    {
+        DayAhead,
+        Refreshed,
+        Actual
+    }
+
+    /// <summary>How far ahead the refreshed strategy uses the latest forecast.</summary>
+    private static readonly TimeSpan RefreshedAhead = TimeSpan.FromHours(6);
+
+    private sealed class Totals
+    {
+        public double Cost, Import, Export, Clipped, Discharged;
+
+        public void Add((AutoAction Action, double SocEnd, double Import, double Export, double Clipped, double CostPence) step, double socBefore)
+        {
+            Discharged += Math.Max(0, socBefore - step.SocEnd);
+            Cost += step.CostPence;
+            Import += step.Import;
+            Export += step.Export;
+            Clipped += step.Clipped;
+        }
+    }
+
+    [TestMethod]
+    public void ReplayThePast()
+    {
+        string? input = Environment.GetEnvironmentVariable("AUTO_REPLAY_INPUT");
+        if (string.IsNullOrEmpty(input) || !File.Exists(input))
+        {
+            Assert.Inconclusive("Set AUTO_REPLAY_INPUT to the backtest's --out file to run the replay");
+            return;
+        }
+
+        List<Day> days = Load(input);
+        Dictionary<DateOnly, Day> byDate = days.ToDictionary(d => d.Date);
+        double socRules = 6, socSelf = 6, socAuto = 6, socPerfect = 6, socRefreshed = 6;
+        AutoAction lastAuto = AutoAction.SelfUse, lastPerfect = AutoAction.SelfUse, lastRefreshed = AutoAction.SelfUse;
+        bool withRefreshed = Environment.GetEnvironmentVariable("AUTO_REPLAY_REFRESHED") == "1";
+        List<Dictionary<string, object>> rows = [];
+
+        foreach (Day day in days)
+        {
+            Totals rules = new(), self = new(), auto = new(), perfect = new(), refreshed = new();
+            for (int half = 0; half < 48; half++)
+            {
+                DateTimeOffset at = new DateTimeOffset(day.Date.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero).AddMinutes(30 * half);
+                AutoSlot actual = SlotAt(byDate, at, Knowledge.Actual, at, new SlotRule.Free());
+
+                (AutoAction, double, double, double, double, double) r = AutoPlanner.Execute(actual with { Rule = OwnersRule(30 * half) }, Battery, socRules, AutoAction.SelfUse);
+                rules.Add(r, socRules);
+                socRules = r.Item2;
+
+                (AutoAction, double, double, double, double, double) s = AutoPlanner.Execute(actual with { Rule = new SlotRule.SelfUseOnly() }, Battery, socSelf, AutoAction.SelfUse);
+                self.Add(s, socSelf);
+                socSelf = s.Item2;
+
+                // Re-plan every half hour from the real charge, as the app does on its passes.
+                lastAuto = PlanFrom(byDate, at, socAuto, lastAuto, Knowledge.DayAhead);
+                lastPerfect = PlanFrom(byDate, at, socPerfect, lastPerfect, Knowledge.Actual);
+                if (withRefreshed)
+                {
+                    lastRefreshed = PlanFrom(byDate, at, socRefreshed, lastRefreshed, Knowledge.Refreshed);
+                    (AutoAction, double, double, double, double, double) f = AutoPlanner.Execute(actual, Battery, socRefreshed, lastRefreshed);
+                    refreshed.Add(f, socRefreshed);
+                    socRefreshed = f.Item2;
+                }
+
+                (AutoAction, double, double, double, double, double) a = AutoPlanner.Execute(actual, Battery, socAuto, lastAuto);
+                auto.Add(a, socAuto);
+                socAuto = a.Item2;
+                (AutoAction, double, double, double, double, double) p = AutoPlanner.Execute(actual, Battery, socPerfect, lastPerfect);
+                perfect.Add(p, socPerfect);
+                socPerfect = p.Item2;
+            }
+
+            rows.Add(new Dictionary<string, object>
+            {
+                ["date"] = day.Date.ToString("yyyy-MM-dd"),
+                ["solar"] = Math.Round(day.Solar.Sum(), 2),
+                ["use"] = Math.Round(day.Use.Sum(), 2),
+                ["rulesCost"] = Math.Round(rules.Cost, 1), ["selfUseCost"] = Math.Round(self.Cost, 1),
+                ["autoCost"] = Math.Round(auto.Cost, 1), ["perfectCost"] = Math.Round(perfect.Cost, 1),
+                ["rulesClipped"] = Math.Round(rules.Clipped, 2), ["autoClipped"] = Math.Round(auto.Clipped, 2), ["selfUseClipped"] = Math.Round(self.Clipped, 2),
+                ["perfectClipped"] = Math.Round(perfect.Clipped, 2),
+                ["refreshedCost"] = Math.Round(refreshed.Cost, 1), ["refreshedClipped"] = Math.Round(refreshed.Clipped, 2),
+                ["rulesImport"] = Math.Round(rules.Import, 2), ["autoImport"] = Math.Round(auto.Import, 2),
+                ["rulesExport"] = Math.Round(rules.Export, 2), ["autoExport"] = Math.Round(auto.Export, 2),
+                ["rulesDischarged"] = Math.Round(rules.Discharged, 2), ["autoDischarged"] = Math.Round(auto.Discharged, 2),
+                ["rulesSocEnd"] = Math.Round(socRules / Battery.CapacityKwh * 100, 1), ["autoSocEnd"] = Math.Round(socAuto / Battery.CapacityKwh * 100, 1),
+            });
+        }
+
+        string? output = Environment.GetEnvironmentVariable("AUTO_REPLAY_OUTPUT");
+        if (!string.IsNullOrEmpty(output))
+        {
+            string source = File.Exists(SourcePath()) ? File.ReadAllText(SourcePath()) : "AutoReplay.cs";
+            object meta = new object[]
+            {
+                new { label = "AutoReplay.cs", value = source, type = "code", lang = "csharp" },
+                new { label = "Input", value = "solar-backtest.cjs --out: hourly actual solar and use (car excluded), the day-ahead solar forecast and the use forecast" },
+            };
+            File.WriteAllText(output, JsonSerializer.Serialize(new { rows, meta }));
+        }
+
+        double Sum(string key) => rows.Sum(r => Convert.ToDouble(r[key]));
+        Console.WriteLine($"{rows.Count} days. Cost £: rules {Sum("rulesCost") / 100:F2}, self-use {Sum("selfUseCost") / 100:F2}, " +
+            $"auto {Sum("autoCost") / 100:F2}, auto with perfect forecasts {Sum("perfectCost") / 100:F2}. " +
+            $"Solar lost kWh: rules {Sum("rulesClipped"):F1}, auto {Sum("autoClipped"):F1}, perfect {Sum("perfectClipped"):F1}. " +
+            $"Battery cycles: rules {Sum("rulesDischarged") / Battery.CapacityKwh:F0}, auto {Sum("autoDischarged") / Battery.CapacityKwh:F0}" +
+            (withRefreshed ? $". Refreshed hourly: cost £{Sum("refreshedCost") / 100:F2}, solar lost {Sum("refreshedClipped"):F1} kWh" : string.Empty));
+    }
+
+    /// <summary>
+    /// Opt-in (AUTO_REPLAY_INPUT and AUTO_SAMPLE_OUTPUT): one real plan, from 15:00 on the last day in the input at 60%,
+    /// written as the battery-plan slots, for seeding a local copy of the site to see how a plan is drawn.
+    /// </summary>
+    [TestMethod]
+    public void WriteSamplePlan()
+    {
+        string? input = Environment.GetEnvironmentVariable("AUTO_REPLAY_INPUT");
+        string? output = Environment.GetEnvironmentVariable("AUTO_SAMPLE_OUTPUT");
+        if (string.IsNullOrEmpty(input) || string.IsNullOrEmpty(output) || !File.Exists(input))
+        {
+            Assert.Inconclusive("Set AUTO_REPLAY_INPUT and AUTO_SAMPLE_OUTPUT to write a sample plan");
+            return;
+        }
+
+        Dictionary<DateOnly, Day> byDate = Load(input).ToDictionary(d => d.Date);
+        DateOnly last = byDate.Keys.Max();
+        DateTimeOffset at = new DateTimeOffset(last.ToDateTime(new TimeOnly(15, 0)), TimeSpan.Zero);
+        List<AutoSlot> slots = [];
+        for (DateTimeOffset t = at; t < at.AddHours(33); t = t.AddMinutes(30))
+        {
+            slots.Add(SlotAt(byDate, t, Knowledge.DayAhead, at, new SlotRule.Free()));
+        }
+
+        AutoPlan plan = AutoPlanner.Plan(slots, Battery, Battery.CapacityKwh * 0.6, AutoAction.SelfUse);
+        var rows = plan.Slots.Select(s => new
+        {
+            at = s.Start.UtcDateTime.ToString("O"), hours = s.Hours,
+            action = s.Action switch { AutoAction.Charge => "charge", AutoAction.Hold => "hold", AutoAction.Export => "export", AutoAction.FeedIn => "feedIn", _ => "selfUse" },
+            socPercent = Math.Round(s.SocEndKwh / Battery.CapacityKwh * 100, 1), solarKwh = Math.Round(s.SolarKwh, 3), loadKwh = Math.Round(s.LoadKwh, 3),
+            importKwh = Math.Round(s.ImportKwh, 3), exportKwh = Math.Round(s.ExportKwh, 3), clippedKwh = Math.Round(s.ClippedKwh, 3), reason = s.Reason,
+        });
+        File.WriteAllText(output, JsonSerializer.Serialize(new { from = at.UtcDateTime.ToString("O"), slots = rows }));
+    }
+
+    /// <summary>
+    /// Opt-in (AUTO_REPLAY_INPUT and AUTO_TRACE_DAY=yyyy-MM-dd): replays with perfect forecasts up to that day and prints
+    /// every half hour from 18:00 the evening before, to see why solar was lost even when the weather was known.
+    /// </summary>
+    [TestMethod]
+    public void TracePerfectDay()
+    {
+        string? input = Environment.GetEnvironmentVariable("AUTO_REPLAY_INPUT");
+        if (string.IsNullOrEmpty(input) || !File.Exists(input) || !DateOnly.TryParse(Environment.GetEnvironmentVariable("AUTO_TRACE_DAY"), out DateOnly traced))
+        {
+            Assert.Inconclusive("Set AUTO_REPLAY_INPUT and AUTO_TRACE_DAY to trace a day");
+            return;
+        }
+
+        Dictionary<DateOnly, Day> byDate = Load(input).ToDictionary(d => d.Date);
+        double soc = 6;
+        AutoAction last = AutoAction.SelfUse;
+        DateTimeOffset start = new DateTimeOffset(byDate.Keys.Min().ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
+        DateTimeOffset traceFrom = new DateTimeOffset(traced.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero).AddHours(-6);
+        DateTimeOffset end = traceFrom.AddHours(30);
+        for (DateTimeOffset at = start; at < end; at = at.AddMinutes(30))
+        {
+            AutoSlot actual = SlotAt(byDate, at, Knowledge.Actual, at, new SlotRule.Free());
+            last = PlanFrom(byDate, at, soc, last, Knowledge.Actual);
+            (AutoAction action, double socEnd, double import, double export, double clipped, double cost) = AutoPlanner.Execute(actual, Battery, soc, last);
+            if (at >= traceFrom)
+            {
+                Console.WriteLine($"{at:dd HH:mm} {action,-8} soc {soc / Battery.CapacityKwh * 100,5:F1}% → {socEnd / Battery.CapacityKwh * 100,5:F1}%  " +
+                    $"solar {actual.SolarKwh,4:F2} use {actual.LoadKwh,4:F2} import {import,4:F2} export {export,4:F2} lost {clipped,4:F2}  {actual.ImportPence:F1}p");
+            }
+
+            soc = socEnd;
+        }
+    }
+
+    private static string SourcePath([System.Runtime.CompilerServices.CallerFilePath] string path = "") => path;
+
+    /// <summary>The owner's rules on 2026-12-01: charge to 100% 23:30–05:30, export to 95% to 08:00, 85% to 18:00, then down to 30% by 23:30.</summary>
+    private static SlotRule OwnersRule(int minute)
+    {
+        double Kwh(double percent) => Battery.CapacityKwh * percent / 100;
+        return minute switch
+        {
+            >= 1410 or < 330 => new SlotRule.ChargeTo(Kwh(100)),
+            < 480 => new SlotRule.ExportTo(Kwh(95)),
+            < 1080 => new SlotRule.ExportTo(Kwh(85)),
+            _ => new SlotRule.ExportTo(Kwh(85 - (55.0 * (minute - 1080) / 330))),
+        };
+    }
+
+    private static AutoAction PlanFrom(Dictionary<DateOnly, Day> byDate, DateTimeOffset at, double soc, AutoAction previous, Knowledge knowledge)
+    {
+        List<AutoSlot> slots = [];
+        DateTimeOffset end = new DateTimeOffset(DateOnly.FromDateTime(at.UtcDateTime).ToDateTime(TimeOnly.MinValue), TimeSpan.Zero).AddDays(2);
+        for (DateTimeOffset t = at; t < end; t = t.AddMinutes(30))
+        {
+            slots.Add(SlotAt(byDate, t, knowledge, at, new SlotRule.Free()));
+        }
+
+        AutoPlan plan = AutoPlanner.Plan(slots, Battery, soc, previous);
+        return plan.First?.Action ?? AutoAction.SelfUse;
+    }
+
+    /// <param name="plannedAt">When the plan is being made: the refreshed strategy has the latest forecast only for the next 6 hours from then.</param>
+    private static AutoSlot SlotAt(Dictionary<DateOnly, Day> byDate, DateTimeOffset at, Knowledge knowledge, DateTimeOffset plannedAt, SlotRule rule)
+    {
+        DateOnly date = DateOnly.FromDateTime(at.UtcDateTime);
+        Day? day = byDate.GetValueOrDefault(date) ?? byDate.GetValueOrDefault(date.AddDays(-1));
+        int minute = at.Hour * 60 + at.Minute;
+        bool cheap = minute >= 1410 || minute < 330;
+        double[]? solarSeries = day == null ? null : knowledge switch
+        {
+            Knowledge.Actual => day.Solar,
+            Knowledge.Refreshed when at - plannedAt < RefreshedAhead => day.SolarLatest,
+            _ => day.SolarForecast,
+        };
+        double solar = solarSeries == null ? 0 : solarSeries[at.Hour] / 2;
+        double use = day == null ? 0.3 : (knowledge == Knowledge.Actual ? day.Use : day.UseForecast)[at.Hour] / 2;
+        return new AutoSlot(at, 0.5, cheap ? 7.6 : 35.6, 12, solar, use, false, false, rule);
+    }
+
+    private static List<Day> Load(string path)
+    {
+        using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(path));
+        List<Day> days = [];
+        foreach (JsonProperty p in doc.RootElement.GetProperty("hourly").EnumerateObject())
+        {
+            JsonElement h = p.Value;
+            double[] Read(JsonElement e) => [.. e.EnumerateArray().Select(v => v.ValueKind == JsonValueKind.Number ? v.GetDouble() : 0)];
+            days.Add(new Day(DateOnly.Parse(p.Name), Read(h.GetProperty("solarActual")), Read(h.GetProperty("useActualExCar")),
+                Read(h.GetProperty("solar").GetProperty("radiation")), Read(h.GetProperty("usePredictedExCar")),
+                Read(h.GetProperty("solar").GetProperty("perfect"))));
+        }
+
+        return [.. days.OrderBy(d => d.Date)];
+    }
+}

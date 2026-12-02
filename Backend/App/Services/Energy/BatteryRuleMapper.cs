@@ -33,13 +33,15 @@ public static class BatteryRuleMapper
     private static readonly Dictionary<string, BatteryZoneAction> _actionMap = new()
     {
         { "import", BatteryZoneAction.Import },
-        { "export", BatteryZoneAction.Export }
+        { "export", BatteryZoneAction.Export },
+        { "auto", BatteryZoneAction.Auto }
     };
 
     private static readonly Dictionary<BatteryZoneAction, string> _reverseActionMap = new()
     {
         { BatteryZoneAction.Import, "import" },
-        { BatteryZoneAction.Export, "export" }
+        { BatteryZoneAction.Export, "export" },
+        { BatteryZoneAction.Auto, "auto" }
     };
 
     public static BatteryZoneRules MapFromDto(BatteryZoneRulesDto dto)

@@ -86,7 +86,19 @@
       :month="props.month"
       :year="props.year"
     />
-    <Line v-else ref="chartRef" :data="chartData" :options="chartOptions" :plugins="[zoneRenderingPlugin, zoneInteractionPlugin]" />
+    <Line v-else ref="chartRef" :data="chartData" :options="chartOptions" :plugins="[vppEventPlugin, batteryDecisionsPlugin, zoneRenderingPlugin, zoneInteractionPlugin]" />
+    <div
+      v-if="stripTooltip && !showTable"
+      class="decision-tooltip"
+      role="tooltip"
+      :style="{ left: `${stripTooltip.left}px`, top: `${stripTooltip.top}px` }"
+    >
+      <div
+        v-for="(line, index) in stripTooltip.lines"
+        :key="index"
+        :class="index === 0 ? 'decision-tooltip-title' : 'decision-tooltip-line'"
+      >{{ line }}</div>
+    </div>
   </div>
 </template>
 
@@ -96,7 +108,29 @@ import { Line } from 'vue-chartjs'
 import EnergyTable from './EnergyTable.vue'
 import { getAvailableRuleTypes, calculateAveragePrice } from '../utils/priceAnalysis.js'
 import { useFormatting } from '../composables/useFormatting.js'
-import { isMinuteInZone, getElapsedMinutes } from '../composables/useBatteryRules.js'
+import {
+  getElapsedMinutes,
+  isAutoZone,
+  manualZones,
+  zoneAtMinute,
+  zoneChartLabel,
+  zoneShortChartLabel,
+  zonesInDrawOrder
+} from '../utils/batteryZones.js'
+import { drawAutoZoneArea, drawAutoZoneFloor } from '../utils/batteryZonesCanvas.js'
+import { netCostPence, vppEarningsPence, vppEventLabel, VPP_ESTIMATE_NOTE } from '../utils/vppEvents.js'
+import { decisionTooltipLines, segmentAtMinute } from '../utils/batteryDecisions.js'
+import { plannedTooltipLines } from '../utils/autoPlan.js'
+import {
+  DECISION_STRIP_SPACE,
+  PLAN_HOLD_DASH,
+  PLAN_RESERVE_DASH,
+  decisionStripRect,
+  drawDecisionStrip,
+  drawPlanLines,
+  drawPlannedStrip,
+  lineSwatch
+} from '../utils/batteryDecisionsCanvas.js'
 import {
   Chart as ChartJS,
   LinearScale,
@@ -170,6 +204,44 @@ const props = defineProps({
   pendingRuleIds: {
     type: Set,
     default: () => new Set()
+  },
+  // Axle VPP events on this day, already mapped to minutes of the day (utils/vppEvents.js → vppBandsForDay):
+  // [{ startMinutes, endMinutes, direction, optedOut }]
+  vppBands: {
+    type: Array,
+    default: () => []
+  },
+  // What the battery controller did over the day, as minutes of the day (utils/batteryDecisions.js →
+  // decisionSegmentsForDay), drawn as a strip under the Battery % plot.
+  decisionSegments: {
+    type: Array,
+    default: () => []
+  },
+  // The controller's plan for the next VPP export event on this day (planLinesForDay), or null:
+  // { points: [{ minutes, reservePercent, holdPercent }], eventStartMinutes }
+  vppPlan: {
+    type: Object,
+    default: null
+  },
+  // The day shown, 'YYYY-MM-DD' in the house's zone, for the strip's tooltip
+  dateKey: {
+    type: String,
+    default: ''
+  },
+  // The Auto plan still to come on this day (utils/autoPlan.js): its stretches for the strip (plannedSegmentsForDay),
+  // the planned battery % as { x: minutes, y } (plannedBatteryLineForDay), and the forecast solar and use per hour
+  // (forecastEnergyByHour: [{ hour, solarKwh, loadKwh }]). Empty on past days and without an Auto zone.
+  plannedSegments: {
+    type: Array,
+    default: () => []
+  },
+  plannedBatteryLine: {
+    type: Array,
+    default: () => []
+  },
+  forecastEnergy: {
+    type: Array,
+    default: () => []
   }
 })
 
@@ -226,8 +298,18 @@ const themeColors = ref({
   textSecondary: '#666666',
   bgTertiary: '#f5f5f5',
   borderColor: '#e0e0e0',
-  gridColor: 'rgba(128, 128, 128, 0.1)'
+  gridColor: 'rgba(128, 128, 128, 0.1)',
+  vppExport: '#f39c12',
+  vppImport: '#42a5f5',
+  charging: '#e74c3c',
+  discharging: '#27ae60',
+  auto: '#7986cb'
 })
+
+// The battery % line's colour (hard-coded, as before); the planned battery % is the same colour, dashed and lighter.
+const BATTERY_LINE_COLOUR = '#3498db'
+const PLANNED_BATTERY_COLOUR = 'rgba(52, 152, 219, 0.65)'
+const PLANNED_BATTERY_DASH = [6, 4]
 
 onMounted(() => {
   const root = document.documentElement
@@ -239,8 +321,24 @@ onMounted(() => {
     borderColor: styles.getPropertyValue('--border-color').trim() || '#e0e0e0',
     gridColor: styles.getPropertyValue('--text-secondary').trim()
       ? `${styles.getPropertyValue('--text-secondary').trim()}33`
-      : 'rgba(128, 128, 128, 0.1)'
+      : 'rgba(128, 128, 128, 0.1)',
+    // VPP event bands: export in the theme's warning (amber) colour, import in its primary colour, so neither
+    // is confused with the green/red battery zones.
+    vppExport: styles.getPropertyValue('--color-warning').trim() || '#f39c12',
+    vppImport: styles.getPropertyValue('--color-primary').trim() || '#42a5f5',
+    // The "what the battery did" strip: charging and discharging in the same red and green as the import and export
+    // zones (which hard-code these values).
+    charging: styles.getPropertyValue('--color-danger').trim() || '#e74c3c',
+    discharging: styles.getPropertyValue('--color-success').trim() || '#27ae60',
+    // Auto zones: a neutral indigo, the same in every theme, so it is never read as an import (red) or export (green)
+    // zone, nor confused with the theme's primary colour (red or green in some themes).
+    auto: styles.getPropertyValue('--color-auto').trim() || '#7986cb'
   }
+})
+
+// Repaint when VPP events arrive or change (SignalR refetch); the bands are drawn by a plugin, not a dataset.
+watch(() => props.vppBands, () => {
+  chartRef.value?.chart?.update('none')
 })
 
 // Force chart re-render when zones change (vue-chartjs only watches data/options)
@@ -303,6 +401,261 @@ function getDisplaySegments(zone) {
   return segments
 }
 
+// --- VPP event plugin ---
+// Axle VPP grid events as full-height bands on the minutes-of-day charts (battery, hourly energy, hourly cost),
+// with a label above the plot. Draw-only: it has no event hooks, so the zone drag/click interactions are untouched,
+// and it is registered before zoneRenderingPlugin so the battery zones paint over it.
+const VPP_LABEL_SPACE = 18
+const MINUTE_AXIS_MODES = ['battery', 'energy', 'cost-hourly']
+
+const hasVisibleVppBands = computed(() =>
+  MINUTE_AXIS_MODES.includes(props.chartMode) && props.vppBands.length > 0
+)
+
+function vppBandColour(band) {
+  return band.direction === 'import' ? themeColors.value.vppImport : themeColors.value.vppExport
+}
+
+function vppBandPixels(chart, band) {
+  const xScale = chart.scales.x
+  const area = chart.chartArea
+  return {
+    left: Math.max(area.left, xScale.getPixelForValue(band.startMinutes)),
+    right: Math.min(area.right, xScale.getPixelForValue(band.endMinutes))
+  }
+}
+
+const vppEventPlugin = {
+  id: 'vppEvents',
+
+  // Bands behind everything else
+  beforeDatasetsDraw(chart) {
+    if (!hasVisibleVppBands.value) return
+    const { ctx, chartArea } = chart
+    if (!chartArea || !chart.scales.x) return
+
+    const top = chartArea.top
+    const bottom = chartArea.bottom
+    const height = bottom - top
+    // On the hourly energy and cost charts a filled band in the event hour looked like a brown cost bar, and the
+    // owner read the VPP income as a cost (2026-12-01). There it is only a faint wash with dashed edges, so the bars
+    // themselves (the green income below £0) stand out. The Battery % chart keeps the filled band.
+    const outlineOnly = props.chartMode !== 'battery'
+
+    ctx.save()
+    for (const band of props.vppBands) {
+      const { left, right } = vppBandPixels(chart, band)
+      if (right <= left) continue
+      const colour = vppBandColour(band)
+
+      ctx.fillStyle = colour
+      ctx.globalAlpha = outlineOnly ? (band.optedOut ? 0.03 : 0.06) : (band.optedOut ? 0.07 : 0.2)
+      ctx.fillRect(left, top, right - left, height)
+
+      if (band.optedOut && !outlineOnly) {
+        // Hatched: the event happened, but the house was not taking part
+        ctx.save()
+        ctx.beginPath()
+        ctx.rect(left, top, right - left, height)
+        ctx.clip()
+        ctx.globalAlpha = 0.35
+        ctx.strokeStyle = colour
+        ctx.lineWidth = 1
+        ctx.beginPath()
+        for (let x = left - height; x < right; x += 8) {
+          ctx.moveTo(x, bottom)
+          ctx.lineTo(x + height, top)
+        }
+        ctx.stroke()
+        ctx.restore()
+      }
+
+      ctx.globalAlpha = band.optedOut ? 0.45 : 0.85
+      ctx.strokeStyle = colour
+      ctx.lineWidth = 1.5
+      ctx.setLineDash(outlineOnly ? (band.optedOut ? [2, 4] : [5, 4]) : band.optedOut ? [3, 3] : [])
+      ctx.beginPath()
+      ctx.moveTo(left, top)
+      ctx.lineTo(left, bottom)
+      ctx.moveTo(right, top)
+      ctx.lineTo(right, bottom)
+      ctx.stroke()
+      ctx.setLineDash([])
+    }
+    ctx.restore()
+  },
+
+  // Labels in the space reserved above the plot, clear of the zones' labels and edge icons
+  afterDatasetsDraw(chart) {
+    if (!hasVisibleVppBands.value) return
+    const { ctx, chartArea } = chart
+    if (!chartArea || !chart.scales.x) return
+
+    ctx.save()
+    ctx.font = 'bold 10px sans-serif'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    for (const band of props.vppBands) {
+      const { left, right } = vppBandPixels(chart, band)
+      if (right <= left) continue
+      const colour = vppBandColour(band)
+      const text = vppEventLabel(band.direction) + (band.optedOut ? ' (opted out)' : '')
+      const pillW = ctx.measureText(text).width + 10
+      const pillH = 14
+      const minCenter = chartArea.left + pillW / 2
+      const maxCenter = chartArea.right - pillW / 2
+      const centerX = Math.max(minCenter, Math.min(maxCenter, (left + right) / 2))
+      const pillY = chartArea.top - VPP_LABEL_SPACE + 1
+
+      ctx.globalAlpha = band.optedOut ? 0.65 : 1
+      ctx.fillStyle = themeColors.value.bgTertiary
+      ctx.strokeStyle = colour
+      ctx.lineWidth = 1
+      ctx.beginPath()
+      if (ctx.roundRect) {
+        ctx.roundRect(centerX - pillW / 2, pillY, pillW, pillH, 4)
+      } else {
+        ctx.rect(centerX - pillW / 2, pillY, pillW, pillH)
+      }
+      ctx.fill()
+      ctx.stroke()
+
+      ctx.fillStyle = themeColors.value.textPrimary
+      ctx.fillText(text, centerX, pillY + pillH / 2 + 0.5)
+    }
+    ctx.restore()
+  }
+}
+
+// --- Battery decisions plugin ---
+// The "what the battery did" strip just below the Battery % plot (utils/batteryDecisions.js), with its own HTML
+// tooltip, and the controller's VPP plan as a dashed reserve line and a dotted hold line on the battery % axis.
+// The strip sits outside the plot area, in room the x axis leaves by pushing its labels down, so the zone
+// interactions (which only act inside the plot area) never see it; the plan lines are drawn, not datasets, so they
+// take no part in hover or clicks. Their legend entries are point-less datasets (see chartData).
+// The strip shows the history up to now and, after it, the Auto plan's planned actions (lighter, dashed outline).
+const hasDecisionStrip = computed(() =>
+  props.chartMode === 'battery' && (props.decisionSegments.length > 0 || props.plannedSegments.length > 0)
+)
+const hasPlanLines = computed(() =>
+  props.chartMode === 'battery' && !!props.vppPlan && Array.isArray(props.vppPlan.points) && props.vppPlan.points.length >= 2
+)
+
+// The strip's tooltip: { left, top, lines } in the container's pixels, or null. Only the template reads it.
+const stripTooltip = ref(null)
+const STRIP_TOOLTIP_HALF_WIDTH = 120
+const STRIP_EVENTS = ['mousemove', 'click', 'touchstart', 'touchmove']
+
+function decisionColours() {
+  const c = themeColors.value
+  return {
+    charging: c.charging,
+    discharging: c.discharging,
+    stopped: c.textSecondary,
+    selfUse: c.textSecondary,
+    vpp: c.vppExport,
+    labelBackground: c.bgTertiary,
+    labelText: c.textPrimary
+  }
+}
+
+// Repaint when the decisions or plan change: both are drawn by the plugin, not datasets.
+watch(() => [props.decisionSegments, props.plannedSegments, props.vppPlan], () => {
+  chartRef.value?.chart?.update('none')
+})
+
+watch(() => props.chartMode, () => {
+  stripTooltip.value = null
+})
+
+// Legend point styles for the plan's lines, built once per colour rather than on every new battery reading.
+const planSwatches = computed(() => {
+  const colour = themeColors.value.vppExport
+  return {
+    reserve: lineSwatch(colour, PLAN_RESERVE_DASH) || 'line',
+    hold: lineSwatch(colour, PLAN_HOLD_DASH) || 'line'
+  }
+})
+
+// The planned battery % line's legend swatch (usePointStyle would otherwise hide its dash).
+const plannedBatterySwatch = computed(() => lineSwatch(PLANNED_BATTERY_COLOUR, PLANNED_BATTERY_DASH) || 'line')
+
+// The forecast hours drawn on the hourly energy chart: those of the plan with no real data for the hour yet. The
+// current hour, until its real data arrives, shows the forecast for the rest of it.
+const forecastHours = computed(() => {
+  if (props.forecastEnergy.length === 0) return []
+  const realHours = new Set(props.energyHistory.map(p => p.hour))
+  return props.forecastEnergy.filter(f => !realHours.has(f.hour))
+})
+
+const batteryDecisionsPlugin = {
+  id: 'batteryDecisions',
+
+  afterDatasetsDraw(chart) {
+    const { ctx, chartArea, scales } = chart
+    if (!chartArea || !scales.x) return
+    if (hasPlanLines.value && scales.yCharge) {
+      drawPlanLines(ctx, chartArea, scales.x, scales.yCharge, props.vppPlan, themeColors.value.vppExport)
+    }
+    if (hasDecisionStrip.value) {
+      const colours = decisionColours()
+      drawDecisionStrip(ctx, chartArea, scales.x, props.decisionSegments, colours)
+      drawPlannedStrip(ctx, chartArea, scales.x, props.plannedSegments, colours)
+    }
+  },
+
+  // Runs after Chart.js's own tooltip has handled the event (registered plugins come first).
+  afterEvent(chart, args) {
+    if (!hasDecisionStrip.value) {
+      if (stripTooltip.value) stripTooltip.value = null
+      return
+    }
+    const event = args.event
+    if (event.type === 'mouseout') {
+      stripTooltip.value = null
+      return
+    }
+    if (!STRIP_EVENTS.includes(event.type)) return
+
+    const { chartArea, scales, canvas } = chart
+    if (!chartArea || !scales.x || !canvas) return
+    const strip = decisionStripRect(chartArea)
+    const inStrip = event.x >= strip.left && event.x <= strip.right
+      && event.y >= strip.top - 2 && event.y <= strip.bottom + 2
+    const minute = inStrip ? scales.x.getValueForPixel(event.x) : null
+    // The planned stretches start at now, where the history stops; a minute in both goes to the plan.
+    const planned = inStrip ? segmentAtMinute(props.plannedSegments, minute) : null
+    const segment = planned || (inStrip ? segmentAtMinute(props.decisionSegments, minute) : null)
+    if (!segment) {
+      if (stripTooltip.value) stripTooltip.value = null
+      return
+    }
+
+    // Outside the plot area Chart.js keeps its last tooltip up; clear it so only the strip's shows.
+    if (chart.tooltip && chart.tooltip.getActiveElements().length > 0) {
+      chart.tooltip.setActiveElements([], { x: event.x, y: event.y })
+      args.changed = true
+    }
+
+    const minLeft = canvas.offsetLeft + STRIP_TOOLTIP_HALF_WIDTH + 4
+    const maxLeft = canvas.offsetLeft + canvas.clientWidth - STRIP_TOOLTIP_HALF_WIDTH - 4
+    const left = Math.max(minLeft, Math.min(maxLeft, canvas.offsetLeft + event.x))
+    stripTooltip.value = {
+      left: maxLeft > minLeft ? left : canvas.offsetLeft + canvas.clientWidth / 2,
+      top: canvas.offsetTop + strip.top - 6,
+      lines: planned
+        ? plannedTooltipLines(planned, props.dateKey, formatTimeDisplay)
+        : decisionTooltipLines(segment, props.dateKey, formatTimeDisplay)
+    }
+  }
+}
+
+// A tooltip describes one day's segment: drop it when the day or the segments change under it, or it stays up
+// describing a segment that is no longer drawn.
+watch(() => [props.dateKey, props.decisionSegments, props.plannedSegments, props.chartMode], () => {
+  stripTooltip.value = null
+})
+
 // --- Zone rendering plugin ---
 // Split into two hooks so zone fills are behind datasets but labels are in front.
 const zoneRenderingPlugin = {
@@ -321,12 +674,12 @@ const zoneRenderingPlugin = {
 
     ctx.save()
 
-    // Flatten zones into display segments for rendering on [0, 1440]
+    // Flatten zones into display segments for rendering on [0, 1440]: Auto zones first, so the manual zones that win
+    // over them paint on top
     const allSegments = []
-    for (const zone of zones) {
+    for (const zone of zonesInDrawOrder(zones)) {
       allSegments.push(...getDisplaySegments(zone))
     }
-    allSegments.sort((a, b) => a.startMinutes - b.startMinutes)
 
     for (const seg of allSegments) {
       const startPx = xScale.getPixelForValue(seg.startMinutes)
@@ -339,6 +692,15 @@ const zoneRenderingPlugin = {
       const targetY = yChargeScale
         ? yChargeScale.getPixelForValue(seg.targetPercent)
         : chartArea.bottom - (seg.targetPercent / 100) * areaHeight
+
+      if (isAutoZone(seg)) {
+        // No direction: a wash over the zone, a little stronger below the floor it keeps
+        drawAutoZoneArea(ctx, chartArea, { startPx, endPx, floorY: targetY }, themeColors.value.auto, {
+          pending: props.pendingRuleIds.has(seg.ruleId),
+          dashOffset: (Date.now() / 50) % 20
+        })
+        continue
+      }
 
       // Zone shading: two-tone for graduated (by-end) zones, flat fill for fixed-rate zones
       const isGraduated = seg.rateMode !== 'fixed'
@@ -359,7 +721,8 @@ const zoneRenderingPlugin = {
 
         const defaultStart = isImport ? 0 : 100
         const sortedZones = [...zones].sort((a, b) => a.startMinutes - b.startMinutes)
-        const precedingZone = sortedZones.find(z => z.ruleId !== seg.ruleId && z.endMinutes === fullStart)
+        // An Auto zone's floor is not a level the battery was taken to, so it never starts a manual zone's trajectory
+        const precedingZone = sortedZones.find(z => z.ruleId !== seg.ruleId && !isAutoZone(z) && z.endMinutes === fullStart)
         const baseStartPercent = precedingZone ? precedingZone.targetPercent : defaultStart
 
         const idealStartPercent = baseStartPercent + startProgress * (seg.targetPercent - baseStartPercent)
@@ -495,11 +858,12 @@ const zoneRenderingPlugin = {
 
     // Flatten zones into display segments, track which is the largest per zone for label placement
     const segmentsByZone = new Map()
-    for (const zone of zones) {
+    for (const zone of zonesInDrawOrder(zones)) {
       const segs = getDisplaySegments(zone)
       segmentsByZone.set(zone, segs)
     }
 
+    // Auto zones first (zonesInDrawOrder), so the labels of the manual zones that win over them are on top
     const allSegments = []
     for (const [zone, segs] of segmentsByZone) {
       // Find the largest segment for this zone (where we draw labels)
@@ -513,7 +877,6 @@ const zoneRenderingPlugin = {
         allSegments.push({ seg: segs[i], zone, isLargest: i === largestIdx })
       }
     }
-    allSegments.sort((a, b) => a.seg.startMinutes - b.seg.startMinutes)
 
     for (const { seg, zone, isLargest } of allSegments) {
       const startPx = xScale.getPixelForValue(seg.startMinutes)
@@ -523,11 +886,21 @@ const zoneRenderingPlugin = {
       const centerX = startPx + width / 2
 
       const isImport = seg.action === 'import'
+      const isAuto = isAutoZone(seg)
       const yChargeScale = chart.scales.yCharge
       const targetY = yChargeScale
         ? yChargeScale.getPixelForValue(seg.targetPercent)
         : chartArea.bottom - (seg.targetPercent / 100) * areaHeight
 
+      if (isAuto) {
+        // The floor it keeps and its label; no arrow
+        drawAutoZoneFloor(ctx, chartArea, { startPx, endPx, floorY: targetY },
+          isLargest ? zoneChartLabel(zone) : null, zoneShortChartLabel(zone), {
+            colour: themeColors.value.auto,
+            labelBackground: themeColors.value.bgTertiary,
+            labelText: themeColors.value.textPrimary
+          })
+      } else {
       // Target line (red for import, green for export)
       ctx.beginPath()
       ctx.strokeStyle = isImport ? 'rgba(231, 76, 60, 0.85)' : 'rgba(39, 174, 96, 0.85)'
@@ -538,11 +911,7 @@ const zoneRenderingPlugin = {
 
       // Only draw label and arrow on the largest segment
       if (isLargest) {
-        const actionLabel = isImport ? 'Import' : 'Export'
-        const rateLabel = zone.rateMode === 'fixed'
-          ? 'at fixed rate'
-          : 'by end of zone'
-        const label = `${actionLabel} to ${zone.targetPercent}% ${rateLabel}`
+        const label = zoneChartLabel(zone)
         const textColor = isImport ? '#c0392b' : '#1e8449'
         const arrowColor = isImport ? 'rgba(231, 76, 60, 0.9)' : 'rgba(39, 174, 96, 0.9)'
         const arrowSize = 9
@@ -550,7 +919,7 @@ const zoneRenderingPlugin = {
 
         ctx.font = 'bold 11px sans-serif'
         const fullTextWidth = ctx.measureText(label).width
-        const shortLabel = `${zone.targetPercent}%`
+        const shortLabel = zoneShortChartLabel(zone)
 
         let displayLabel = null
         if (width > fullTextWidth + 16) {
@@ -652,8 +1021,9 @@ const zoneRenderingPlugin = {
           }
         }
       }
+      }
 
-      // Boundary type icons at zone edges
+      // Boundary type icons at zone edges (an Auto zone's along the bottom, like an import zone's)
       const iconSize = 14
       const iconPad = 3
       const edges = [
@@ -663,7 +1033,7 @@ const zoneRenderingPlugin = {
 
       for (const edge of edges) {
         const isFixed = edge.type === 'fixed-time'
-        const iconY = isImport
+        const iconY = isImport || isAuto
           ? chartArea.bottom - iconSize - iconPad
           : chartArea.top + iconPad
         const iconX = edge.px - iconSize / 2
@@ -675,13 +1045,15 @@ const zoneRenderingPlugin = {
         ctx.arc(cx, cy, radius, 0, Math.PI * 2)
         ctx.fillStyle = 'rgba(255, 255, 255, 0.9)'
         ctx.fill()
-        ctx.strokeStyle = isImport
-          ? 'rgba(231, 76, 60, 0.4)'
-          : 'rgba(39, 174, 96, 0.4)'
+        ctx.strokeStyle = isAuto
+          ? themeColors.value.auto
+          : isImport
+            ? 'rgba(231, 76, 60, 0.4)'
+            : 'rgba(39, 174, 96, 0.4)'
         ctx.lineWidth = 1
         ctx.stroke()
 
-        const iconColor = isImport ? '#c0392b' : '#1e8449'
+        const iconColor = isAuto ? themeColors.value.auto : isImport ? '#c0392b' : '#1e8449'
 
         if (isFixed) {
           drawClockIcon(ctx, cx, cy, iconSize * 0.4, iconColor)
@@ -861,6 +1233,8 @@ function hitTestArrow(x, y, chart) {
   if (!xScale || !yChargeScale) return null
 
   for (const zone of zones) {
+    // An Auto zone has no arrow to drag
+    if (isAutoZone(zone)) continue
     // For wrapped zones, test arrow on the largest display segment
     const segs = getDisplaySegments(zone)
     let largestSeg = segs[0]
@@ -1115,7 +1489,7 @@ const zoneInteractionPlugin = {
             chart.canvas.style.cursor = 'col-resize'
           } else {
             const hoverMinutes = xScale.getValueForPixel(event.x)
-            const overZone = props.zones.find(z => isMinuteInZone(Math.round(hoverMinutes), z.startMinutes, z.endMinutes))
+            const overZone = zoneAtMinute(props.zones, Math.round(hoverMinutes))
             chart.canvas.style.cursor = overZone ? 'pointer' : 'crosshair'
           }
         }
@@ -1222,8 +1596,8 @@ const zoneInteractionPlugin = {
 
         if (dragStart >= dragEnd) return
 
-        // Check entire drag range is unzoned
-        const overlapsZone = props.zones.some(z => {
+        // Check entire drag range is free of manual zones (a new zone may sit inside an Auto zone, and wins over it)
+        const overlapsZone = manualZones(props.zones).some(z => {
           // Check if the drag range [dragStart, dragEnd) overlaps with any segment of this zone
           if (z.endMinutes <= 1440) {
             return dragStart < z.endMinutes && dragEnd > z.startMinutes
@@ -1252,9 +1626,10 @@ const zoneInteractionPlugin = {
       // Don't open editor if clicking on an arrow (drag handles it)
       if (hitTestArrow(event.x, event.y, chart)) return
 
-      // Check if clicked on an existing zone
+      // Check if clicked on an existing zone: a manual zone inside an Auto zone opens the manual one. To add a zone
+      // inside an Auto zone, drag across it.
       const clickMinutes = xScale.getValueForPixel(event.x)
-      const clickedZone = props.zones.find(z => isMinuteInZone(Math.round(clickMinutes), z.startMinutes, z.endMinutes))
+      const clickedZone = zoneAtMinute(props.zones, Math.round(clickMinutes))
       if (clickedZone) {
         emit('edit-zone', clickedZone.ruleId)
       } else {
@@ -1416,7 +1791,8 @@ function getActionFromLevels(currentImport, currentExport, pricingData) {
  */
 function getSmartSelection(clickMinutes) {
   const pricingData = props.pricingData
-  const zones = props.zones
+  // A new zone has to fit around the manual zones only: inside an Auto zone it wins over it
+  const zones = manualZones(props.zones)
 
   if (!pricingData || pricingData.length === 0) return null
 
@@ -1476,6 +1852,11 @@ function getSmartSelection(clickMinutes) {
     endMinutes: regionEnd,
     ...analyzePriceRange(regionStart, regionEnd)
   }
+}
+
+// One bar of a cost chart: the net cost in £ (import − export − VPP), carrying the VPP part for the tooltip.
+function costPoint(x, p) {
+  return { x, y: netCostPence(p) / 100, vpp: vppEarningsPence(p) / 100 }
 }
 
 const chartData = computed(() => {
@@ -1548,6 +1929,29 @@ const chartData = computed(() => {
           borderColor: '#3498db',
           stack: 'energy',
           order: 7
+        }
+      )
+    }
+    // The Auto plan's forecast for the hours still to come, as faint outlined bars in the same stack (so the real
+    // bars keep their width), only in hours with no real data yet.
+    if (forecastHours.value.length > 0) {
+      const forecastBase = { type: 'bar', yAxisID: 'yEnergy', barPercentage: 1.0, categoryPercentage: 1.0, borderWidth: 1.5, stack: 'energy' }
+      datasets.push(
+        {
+          ...forecastBase,
+          label: 'Forecast solar',
+          data: forecastHours.value.map(f => ({ x: f.hour * 60 + 30, y: f.solarKwh })),
+          backgroundColor: 'rgba(241, 196, 15, 0.15)',
+          borderColor: 'rgba(241, 196, 15, 0.85)',
+          order: 8
+        },
+        {
+          ...forecastBase,
+          label: 'Forecast use',
+          data: forecastHours.value.map(f => ({ x: f.hour * 60 + 30, y: -f.loadKwh })),
+          backgroundColor: 'rgba(155, 89, 182, 0.15)',
+          borderColor: 'rgba(155, 89, 182, 0.85)',
+          order: 9
         }
       )
     }
@@ -1684,10 +2088,7 @@ const chartData = computed(() => {
   } else if (props.chartMode === 'cost-hourly') {
     // Hourly net cost bar chart — red if positive (cost), green if negative (income)
     if (props.energyHistory.length > 0) {
-      const netData = props.energyHistory.map(p => {
-        const net = ((p.importCostPence || 0) - (p.exportCostPence || 0)) / 100
-        return { x: p.hour * 60 + 30, y: net }
-      })
+      const netData = props.energyHistory.map(p => costPoint(p.hour * 60 + 30, p))
       datasets.push({
         type: 'bar',
         label: 'Net cost',
@@ -1704,10 +2105,7 @@ const chartData = computed(() => {
   } else if (props.chartMode === 'cost-daily') {
     // Daily net cost bar chart
     if (props.dailyEnergy.length > 0) {
-      const netData = props.dailyEnergy.map(p => {
-        const net = ((p.importCostPence || 0) - (p.exportCostPence || 0)) / 100
-        return { x: p.day, y: net }
-      })
+      const netData = props.dailyEnergy.map(p => costPoint(p.day, p))
       datasets.push({
         type: 'bar',
         label: 'Net cost',
@@ -1724,10 +2122,7 @@ const chartData = computed(() => {
   } else if (props.chartMode === 'cost-monthly') {
     // Monthly net cost bar chart
     if (props.monthlyEnergy.length > 0) {
-      const netData = props.monthlyEnergy.map(p => {
-        const net = ((p.importCostPence || 0) - (p.exportCostPence || 0)) / 100
-        return { x: p.month, y: net }
-      })
+      const netData = props.monthlyEnergy.map(p => costPoint(p.month, p))
       datasets.push({
         type: 'bar',
         label: 'Net cost',
@@ -1747,10 +2142,28 @@ const chartData = computed(() => {
       datasets.push({
         label: 'Battery (%)',
         data: props.batteryHistory,
-        borderColor: '#3498db',
+        borderColor: BATTERY_LINE_COLOUR,
         borderWidth: 3,
         pointRadius: 0,
         pointHoverRadius: 0,
+        fill: false,
+        tension: 0,
+        yAxisID: 'yCharge',
+        order: 1
+      })
+    }
+    if (props.plannedBatteryLine.length >= 2) {
+      // The Auto plan's battery %, carrying the real line on into the future
+      datasets.push({
+        label: 'Planned battery %',
+        data: props.plannedBatteryLine,
+        borderColor: PLANNED_BATTERY_COLOUR,
+        backgroundColor: PLANNED_BATTERY_COLOUR,
+        borderWidth: 2,
+        borderDash: PLANNED_BATTERY_DASH,
+        pointRadius: 0,
+        pointHoverRadius: 0,
+        pointStyle: plannedBatterySwatch.value,
         fill: false,
         tension: 0,
         yAxisID: 'yCharge',
@@ -1787,6 +2200,15 @@ const chartData = computed(() => {
         order: 11
       }
     )
+    if (hasPlanLines.value) {
+      // No points: they exist so the legend names the plan's lines, which batteryDecisionsPlugin draws.
+      const colour = themeColors.value.vppExport
+      const legendOnly = { data: [], borderColor: colour, backgroundColor: colour, borderWidth: 2, pointRadius: 0, yAxisID: 'yCharge' }
+      datasets.push(
+        { ...legendOnly, label: 'VPP reserve', borderDash: PLAN_RESERVE_DASH, pointStyle: planSwatches.value.reserve, order: 12 },
+        { ...legendOnly, label: 'Holds at', borderDash: PLAN_HOLD_DASH, pointStyle: planSwatches.value.hold, order: 13 }
+      )
+    }
   }
 
   return { datasets }
@@ -1804,10 +2226,16 @@ const yEnergyBounds = computed(() => {
   const data = props.chartMode === 'monthly' ? props.monthlyEnergy
     : props.chartMode === 'daily' ? props.dailyEnergy
     : props.energyHistory
-  if (!data || data.length === 0) return { min: -1, max: 1 }
+  // The forecast bars (hourly only) sit in hours without real data, so they set the bounds on their own
+  const forecast = props.chartMode === 'energy' ? forecastHours.value : []
+  if ((!data || data.length === 0) && forecast.length === 0) return { min: -1, max: 1 }
   // Calculate stacked totals per period (positive up, negative down)
   let maxPos = 0
   let minNeg = 0
+  for (const f of forecast) {
+    maxPos = Math.max(maxPos, f.solarKwh)
+    minNeg = Math.min(minNeg, -f.loadKwh)
+  }
   for (const p of data) {
     const pos = v => v > 0 ? v : 0
     const neg = v => v < 0 ? v : 0
@@ -1833,7 +2261,7 @@ const yCostDailyBounds = computed(() => {
   let maxVal = 0
   let minVal = 0
   for (const p of data) {
-    const net = ((p.importCostPence || 0) - (p.exportCostPence || 0)) / 100
+    const net = netCostPence(p) / 100
     maxVal = Math.max(maxVal, net)
     minVal = Math.min(minVal, net)
   }
@@ -1921,13 +2349,16 @@ const chartOptions = computed(() => {
         grid: {
           color: themeColors.value.gridColor,
           drawBorder: true,
-          lineWidth: 1
+          lineWidth: 1,
+          // The decisions strip takes the place of the tick marks, just below the plot
+          drawTicks: !hasDecisionStrip.value
         },
         ticks: {
           color: themeColors.value.textSecondary,
           maxRotation: 0,
           autoSkip: true,
           stepSize: 120,
+          padding: hasDecisionStrip.value ? DECISION_STRIP_SPACE : 3,
           callback: function (value) {
             const h = Math.floor(value / 60)
             const time24 = `${h.toString().padStart(2, '0')}:00`
@@ -2086,9 +2517,19 @@ const chartOptions = computed(() => {
             label += context.parsed.y.toFixed(1) + 'p'
           }
           return label
+        },
+        afterLabel: function (context) {
+          if (context.dataset.yAxisID !== 'yCostDaily') return ''
+          const vpp = context.raw && context.raw.vpp
+          if (!vpp) return ''
+          return `Includes VPP earnings: £${vpp.toFixed(2)}\n(${VPP_ESTIMATE_NOTE})`
         }
       }
     }
+  },
+  layout: {
+    // Room above the plot for the VPP event labels, only when a band is drawn.
+    padding: { top: hasVisibleVppBands.value ? VPP_LABEL_SPACE : 0 }
   },
   scales
 }})
@@ -2168,6 +2609,28 @@ const chartOptions = computed(() => {
   align-items: center;
   justify-content: center;
   transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.decision-tooltip {
+  position: absolute;
+  z-index: 10;
+  transform: translate(-50%, -100%);
+  max-width: 240px;
+  width: max-content;
+  padding: 0.45rem 0.6rem;
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+  font-size: 0.75rem;
+  line-height: 1.35;
+  pointer-events: none;
+}
+
+.decision-tooltip-title {
+  color: var(--text-primary);
+  font-weight: 600;
 }
 
 .view-mode-btn:hover {

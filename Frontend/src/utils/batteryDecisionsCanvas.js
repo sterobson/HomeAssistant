@@ -1,0 +1,195 @@
+// Canvas drawing for the battery chart's "what the battery did" strip and the VPP plan lines (BatteryChart.vue's
+// batteryDecisionsPlugin). Plain functions of the canvas context and the chart's scales, so a smoke test can run them
+// against a stub context: a throw inside a Chart.js draw hook would blank the whole chart.
+
+import { isVppDecision } from './batteryDecisions.js'
+
+// The strip sits just below the plot area, in room the x axis leaves by pushing its tick labels down
+// (DECISION_STRIP_SPACE), so it never covers the zones' edge icons and a click on it never reaches the zone editor.
+export const DECISION_STRIP_GAP = 3
+export const DECISION_STRIP_HEIGHT = 12
+export const DECISION_STRIP_SPACE = DECISION_STRIP_GAP + DECISION_STRIP_HEIGHT + 4
+
+export const PLAN_RESERVE_DASH = [6, 4]
+export const PLAN_HOLD_DASH = [2, 3]
+
+/** Where the strip is drawn, in canvas pixels. */
+export function decisionStripRect(chartArea) {
+  const top = chartArea.bottom + DECISION_STRIP_GAP
+  return { left: chartArea.left, right: chartArea.right, top, bottom: top + DECISION_STRIP_HEIGHT }
+}
+
+/** The fill for a decision's state: charging as the import zones, discharging as the export zones, holding neutral. */
+export function decisionStateColour(state, colours) {
+  if (state === 'ForceCharging') return colours.charging
+  if (state === 'ForceDischarging') return colours.discharging
+  if (state === 'Stopped') return colours.stopped
+  return colours.selfUse
+}
+
+function segmentPixels(xScale, chartArea, segment) {
+  return {
+    left: Math.max(chartArea.left, xScale.getPixelForValue(segment.startMinutes)),
+    right: Math.min(chartArea.right, xScale.getPixelForValue(segment.endMinutes))
+  }
+}
+
+/**
+ * Draw the strip: one block per segment, self-use only a faint wash, a VPP decision hatched in the VPP colour with
+ * "VPP" on it when there is room.
+ *
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {{ left, right, top, bottom }} chartArea
+ * @param {{ getPixelForValue(minutes): number }} xScale
+ * @param {Array} segments - from decisionSegmentsForDay
+ * @param {{ charging, discharging, stopped, selfUse, vpp, labelBackground, labelText }} colours
+ */
+export function drawDecisionStrip(ctx, chartArea, xScale, segments, colours) {
+  if (!Array.isArray(segments) || segments.length === 0) return
+  const strip = decisionStripRect(chartArea)
+  const height = strip.bottom - strip.top
+
+  ctx.save()
+  for (const segment of segments) {
+    const { left, right } = segmentPixels(xScale, chartArea, segment)
+    const width = right - left
+    if (!(width > 0.5)) continue
+    const selfUse = segment.state !== 'ForceCharging' && segment.state !== 'ForceDischarging' && segment.state !== 'Stopped'
+
+    ctx.globalAlpha = selfUse ? 0.15 : 0.85
+    ctx.fillStyle = decisionStateColour(segment.state, colours)
+    ctx.fillRect(left, strip.top, width, height)
+
+    if (isVppDecision(segment)) {
+      ctx.save()
+      ctx.beginPath()
+      ctx.rect(left, strip.top, width, height)
+      ctx.clip()
+      ctx.globalAlpha = 1
+      ctx.strokeStyle = colours.vpp
+      ctx.lineWidth = 2
+      ctx.beginPath()
+      for (let x = left - height; x < right; x += 6) {
+        ctx.moveTo(x, strip.bottom)
+        ctx.lineTo(x + height, strip.top)
+      }
+      ctx.stroke()
+      ctx.restore()
+
+      ctx.globalAlpha = 1
+      ctx.strokeStyle = colours.vpp
+      ctx.lineWidth = 1
+      ctx.strokeRect(left + 0.5, strip.top + 0.5, Math.max(0, width - 1), height - 1)
+
+      ctx.font = 'bold 9px sans-serif'
+      const textWidth = ctx.measureText('VPP').width
+      if (width > textWidth + 10) {
+        const centerX = left + width / 2
+        ctx.fillStyle = colours.labelBackground
+        ctx.fillRect(centerX - textWidth / 2 - 2, strip.top + 1, textWidth + 4, height - 2)
+        ctx.fillStyle = colours.labelText
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.fillText('VPP', centerX, strip.top + height / 2 + 0.5)
+      }
+    }
+  }
+  ctx.restore()
+}
+
+/** The fill for a planned action (utils/autoPlan.js): the same colours as the history's states. */
+export function plannedActionColour(action, colours) {
+  if (action === 'charge') return colours.charging
+  if (action === 'export') return colours.discharging
+  if (action === 'hold') return colours.stopped
+  return colours.selfUse
+}
+
+/**
+ * Draw the planned part of the strip (from plannedSegmentsForDay), after the history: the same colours, but lighter,
+ * with a dashed outline along the top so it reads as "not done yet". Self-use is only the faintest wash.
+ *
+ * @param {Array} segments - from plannedSegmentsForDay
+ * @param {{ charging, discharging, stopped, selfUse }} colours
+ */
+export function drawPlannedStrip(ctx, chartArea, xScale, segments, colours) {
+  if (!Array.isArray(segments) || segments.length === 0) return
+  const strip = decisionStripRect(chartArea)
+  const height = strip.bottom - strip.top
+
+  ctx.save()
+  for (const segment of segments) {
+    const { left, right } = segmentPixels(xScale, chartArea, segment)
+    const width = right - left
+    if (!(width > 0.5)) continue
+    const colour = plannedActionColour(segment.action, colours)
+    const selfUse = segment.action !== 'charge' && segment.action !== 'export' && segment.action !== 'hold'
+
+    ctx.globalAlpha = selfUse ? 0.08 : 0.35
+    ctx.fillStyle = colour
+    ctx.fillRect(left, strip.top, width, height)
+
+    ctx.globalAlpha = selfUse ? 0.35 : 0.8
+    ctx.strokeStyle = colour
+    ctx.lineWidth = 1
+    ctx.setLineDash([3, 2])
+    ctx.strokeRect(left + 0.5, strip.top + 0.5, Math.max(0, width - 1), height - 1)
+    ctx.setLineDash([])
+  }
+  ctx.restore()
+}
+
+/**
+ * Draw the VPP plan on the battery % axis: a dashed "VPP reserve" line and a dotted "Holds at" line, kept inside the
+ * plot area.
+ *
+ * @param {object} plan - from planLinesForDay: { points: [{ minutes, reservePercent, holdPercent }] }
+ * @param {{ getPixelForValue(percent): number }} yScale - the chart's yCharge scale
+ */
+export function drawPlanLines(ctx, chartArea, xScale, yScale, plan, colour) {
+  if (!plan || !Array.isArray(plan.points) || plan.points.length < 2) return
+
+  ctx.save()
+  ctx.beginPath()
+  ctx.rect(chartArea.left, chartArea.top, chartArea.right - chartArea.left, chartArea.bottom - chartArea.top)
+  ctx.clip()
+  ctx.strokeStyle = colour
+  ctx.lineWidth = 2
+  ctx.lineCap = 'butt'
+
+  for (const [key, dash] of [['reservePercent', PLAN_RESERVE_DASH], ['holdPercent', PLAN_HOLD_DASH]]) {
+    ctx.setLineDash(dash)
+    ctx.beginPath()
+    plan.points.forEach((point, index) => {
+      const x = xScale.getPixelForValue(point.minutes)
+      const y = yScale.getPixelForValue(point[key])
+      if (index === 0) ctx.moveTo(x, y)
+      else ctx.lineTo(x, y)
+    })
+    ctx.stroke()
+  }
+  ctx.setLineDash([])
+  ctx.restore()
+}
+
+/**
+ * A small canvas with a line in the plan's dash, used as the legend's point style for the plan's point-less datasets
+ * (Chart.js draws a point style without the dataset's dash). 12 px wide: the legend's box is the font size with point
+ * styles on (12 px, or 8 on a phone), and a wider image runs into the label. Null where there is no document.
+ */
+export function lineSwatch(colour, dash, width = 12, height = 6) {
+  if (typeof document === 'undefined') return null
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+  const ctx = canvas.getContext && canvas.getContext('2d')
+  if (!ctx) return null
+  ctx.strokeStyle = colour
+  ctx.lineWidth = 2
+  ctx.setLineDash(dash)
+  ctx.beginPath()
+  ctx.moveTo(0, height / 2)
+  ctx.lineTo(width, height / 2)
+  ctx.stroke()
+  return canvas
+}

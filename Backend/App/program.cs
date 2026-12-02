@@ -8,6 +8,8 @@ using HomeAssistant.Devices.Meters;
 using HomeAssistant.Services;
 using HomeAssistant.Services.Climate;
 using HomeAssistant.Services.Energy;
+using HomeAssistant.Services.Energy.Auto;
+using HomeAssistant.Services.Energy.Vpp;
 using HomeAssistant.Services.HouseDevices;
 using HomeAssistant.Services.WasteManagement;
 using HomeAssistant.Weather;
@@ -119,6 +121,35 @@ try
                 .AddScoped<IThermometerReports, ThermometerReports>()
                 .AddScoped<HeatingControlService>()
                 .AddScoped<BatteryControlService>()
+                // Axle Energy VPP events: polled from Axle, kept locally and in the Functions app (owner, 2026-12-01).
+                .AddConfiguration<AxleConfiguration>(context, "Axle")
+                .AddSingleton<IAxleTokenProvider, AxleTokenStore>()
+                .AddHttpClient<IAxleClient, AxleClient>()
+                .Services
+                .AddHttpClient<IVppEventApiClient, VppEventApiClient>((serviceProvider, client) =>
+                {
+                    WebSynchronisationConfiguration config = serviceProvider.GetRequiredService<WebSynchronisationConfiguration>();
+                    if (!string.IsNullOrEmpty(config.ScheduleApiUrl))
+                    {
+                        client.BaseAddress = new Uri(config.ScheduleApiUrl);
+                    }
+                })
+                .Services
+                .AddHttpClient<IBatteryDecisionApiClient, BatteryDecisionApiClient>((serviceProvider, client) =>
+                {
+                    WebSynchronisationConfiguration config = serviceProvider.GetRequiredService<WebSynchronisationConfiguration>();
+                    if (!string.IsNullOrEmpty(config.ScheduleApiUrl))
+                    {
+                        client.BaseAddress = new Uri(config.ScheduleApiUrl);
+                    }
+                })
+                .Services
+                // Auto battery zones (owner, 2026-12-01): Open-Meteo sunlight forecast and the half-hourly planner.
+                .AddHttpClient<ISunlightForecast, OpenMeteoClient>()
+                .Services
+                .AddScoped<IAutoPlanService, AutoPlanService>()
+                .AddScoped<VppEventService>()
+                .AddScoped<IVppEventSource>(provider => provider.GetRequiredService<VppEventService>())
                 .AddHttpClient<IBatteryRulesApiClient, BatteryRulesApiClient>((serviceProvider, client) =>
                 {
                     WebSynchronisationConfiguration config = serviceProvider.GetRequiredService<WebSynchronisationConfiguration>();

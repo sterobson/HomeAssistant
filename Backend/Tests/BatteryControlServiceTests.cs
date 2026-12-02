@@ -4,6 +4,7 @@ using HomeAssistant.Devices.CarChargers;
 using HomeAssistant.Devices.Meters;
 using HomeAssistant.Services;
 using HomeAssistant.Services.Energy;
+using HomeAssistant.Services.Energy.Vpp;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
@@ -1523,6 +1524,10 @@ public sealed class BatteryControlServiceTests
         services.AddSingleton(Substitute.For<IElectricityRatesReader>());
         services.AddSingleton(Substitute.For<IDeviceSettingsPersistenceService>());
         services.AddSingleton(Substitute.For<IGracefulShutdownService>());
+        services.AddSingleton(Substitute.For<IVppEventSource>());
+        services.AddSingleton(Substitute.For<IBatteryDecisionApiClient>());
+        services.AddSingleton(Substitute.For<HomeAssistant.Services.Energy.Auto.IAutoPlanService>());
+        services.AddSingleton(new WebSynchronisationConfiguration());
         services.AddSingleton<FakeTimeProvider>();
         services.AddSingleton<TimeProvider>(provider => provider.GetRequiredService<FakeTimeProvider>());
         services.AddSingleton<BatteryControlService>();

@@ -192,14 +192,81 @@
             </div>
 
           </template>
+
+          <!-- Axle VPP tab: the token is saved on its own, never with the settings above -->
+          <template v-if="activeTab === 'axle'">
+            <div class="axle-status">
+              <div v-if="!axleStatusLoaded" class="axle-line tone-muted">Checking the app's Axle status...</div>
+              <div
+                v-for="(line, i) in axleLines"
+                :key="i"
+                class="axle-line"
+                :class="'tone-' + line.tone"
+              >
+                {{ line.text }}
+              </div>
+            </div>
+
+            <form class="form-group" autocomplete="off" @submit.prevent="saveAxleToken">
+              <label for="axle-token-input">Axle token</label>
+              <input
+                id="axle-token-input"
+                v-model="axleToken"
+                type="password"
+                class="text-input"
+                autocomplete="new-password"
+                autocapitalize="off"
+                spellcheck="false"
+                :disabled="!axleCanSend || axleBusy"
+                placeholder="Paste the token from Axle"
+              />
+              <p class="help-text">
+                In your Axle account: Account settings → Home Assistant → Generate token. It's encrypted in your
+                browser so only your house's app can read it.
+              </p>
+
+              <div class="axle-actions">
+                <button
+                  type="submit"
+                  class="btn btn-save"
+                  :disabled="!axleToken.trim() || !axleCanSend || axleBusy"
+                >
+                  {{ axleSaving ? 'Saving...' : 'Save token' }}
+                </button>
+                <template v-if="axleStatus?.tokenSource === 'web'">
+                  <button
+                    v-if="!confirmingRemove"
+                    type="button"
+                    class="btn btn-cancel"
+                    :disabled="axleBusy"
+                    @click="confirmingRemove = true"
+                  >
+                    Remove token
+                  </button>
+                  <template v-else>
+                    <span class="confirm-text">Remove the token set from this website?</span>
+                    <button type="button" class="btn btn-danger" :disabled="axleBusy" @click="removeAxleToken">
+                      {{ axleRemoving ? 'Removing...' : 'Remove' }}
+                    </button>
+                    <button type="button" class="btn btn-cancel" :disabled="axleBusy" @click="confirmingRemove = false">
+                      Keep
+                    </button>
+                  </template>
+                </template>
+              </div>
+            </form>
+
+            <div v-if="axleMessage" class="axle-line tone-ok">{{ axleMessage }}</div>
+            <div v-if="axleError" class="axle-line tone-error">{{ axleError }}</div>
+          </template>
         </div>
       </template>
 
       <div v-if="saveError" class="error-message">{{ saveError }}</div>
 
       <div class="setup-footer">
-        <button class="btn btn-cancel" @click="handleCancel">Cancel</button>
-        <button class="btn btn-save" @click="handleSave" :disabled="saving">
+        <button class="btn btn-cancel" @click="handleCancel">{{ activeTab === 'axle' ? 'Close' : 'Cancel' }}</button>
+        <button v-if="activeTab !== 'axle'" class="btn btn-save" @click="handleSave" :disabled="saving">
           {{ saving ? 'Saving...' : 'Save' }}
         </button>
       </div>
@@ -208,9 +275,14 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import SearchableSelect from './SearchableSelect.vue'
 import { useDeviceSettings } from '../composables/useDeviceSettings.js'
+import { useSignalR } from '../composables/useSignalR.js'
+import { useFormatting } from '../composables/useFormatting.js'
+import { axleApi } from '../services/axleApi.js'
+import { getHouseId } from '../utils/cookies.js'
+import { AxleTokenError, axleStatusLines, encryptAxleToken } from '../utils/axleToken.js'
 
 const emit = defineEmits(['save', 'cancel'])
 
@@ -226,8 +298,113 @@ const tabs = [
   { key: 'solar', label: 'Solar' },
   { key: 'grid', label: 'Grid' },
   { key: 'carCharger', label: 'Car charger' },
-  { key: 'realtimePower', label: 'Realtime power' }
+  { key: 'realtimePower', label: 'Realtime power' },
+  { key: 'axle', label: 'Axle VPP' }
 ]
+
+// --- Axle VPP token ---
+// The token lives only in this ref while the modal is open: it is never logged, stored or shown, and leaves the
+// page only encrypted to the house app's public key (utils/axleToken.js).
+const { formatTimeDisplay } = useFormatting()
+const houseId = getHouseId()
+// The connection belongs to the battery page; this modal only adds and removes its own handler, and must never
+// connect or disconnect it.
+const signalR = houseId ? useSignalR(houseId) : null
+
+const axleStatus = ref(null)
+const axleStatusLoaded = ref(false)
+const axleStatusFailed = ref(false)
+const axleToken = ref('')
+const axleSaving = ref(false)
+const axleRemoving = ref(false)
+const axleError = ref(null)
+const axleMessage = ref(null)
+const confirmingRemove = ref(false)
+let axleRefetchTimer = null
+
+const axleBusy = computed(() => axleSaving.value || axleRemoving.value)
+const axleCanSend = computed(() => !!axleStatus.value?.publicKey)
+const axleLines = computed(() => {
+  if (!axleStatusLoaded.value) return []
+  if (axleStatusFailed.value) return [{ text: "Couldn't load the app's Axle status.", tone: 'error' }]
+  return axleStatusLines(axleStatus.value, { formatClock: formatTimeDisplay })
+})
+
+async function loadAxleStatus() {
+  try {
+    axleStatus.value = await axleApi.getAxleStatus()
+    axleStatusFailed.value = false
+  } catch {
+    // axleApi has already shown an error toast.
+    axleStatusFailed.value = true
+  } finally {
+    axleStatusLoaded.value = true
+  }
+}
+
+// SignalR's axle-status-changed normally arrives first; this covers a page whose connection is down.
+function refetchAxleStatusSoon() {
+  clearTimeout(axleRefetchTimer)
+  axleRefetchTimer = setTimeout(loadAxleStatus, 5000)
+}
+
+async function saveAxleToken() {
+  if (!axleToken.value.trim() || axleBusy.value) return
+  axleSaving.value = true
+  axleError.value = null
+  axleMessage.value = null
+  try {
+    // The app's key can change while the modal sits open, so encrypt to the one it reports now.
+    const fresh = await axleApi.getAxleStatus()
+    axleStatus.value = fresh
+    axleStatusFailed.value = false
+    const encryptedToken = await encryptAxleToken(fresh?.publicKey, axleToken.value)
+    await axleApi.setAxleToken(encryptedToken)
+    axleToken.value = ''
+    axleMessage.value = 'Token sent. The app will start using it next time it checks in.'
+    await loadAxleStatus()
+    refetchAxleStatusSoon()
+  } catch (err) {
+    axleError.value = err instanceof AxleTokenError ? err.message : "The token wasn't saved. Try again."
+  } finally {
+    axleSaving.value = false
+  }
+}
+
+async function removeAxleToken() {
+  if (axleBusy.value) return
+  axleRemoving.value = true
+  axleError.value = null
+  axleMessage.value = null
+  try {
+    await axleApi.setAxleToken('')
+    confirmingRemove.value = false
+    axleMessage.value = "Token removed. The app will fall back to its config file's token, if it has one."
+    await loadAxleStatus()
+    refetchAxleStatusSoon()
+  } catch {
+    axleError.value = "The token wasn't removed. Try again."
+  } finally {
+    axleRemoving.value = false
+  }
+}
+
+// The app has reported: its status now says what happened to the token, so the "sent" note has done its job.
+function handleAxleStatusChanged() {
+  axleMessage.value = null
+  loadAxleStatus()
+}
+
+onMounted(() => {
+  signalR?.on('axle-status-changed', handleAxleStatusChanged)
+  loadAxleStatus()
+})
+
+onUnmounted(() => {
+  clearTimeout(axleRefetchTimer)
+  signalR?.off('axle-status-changed')
+  axleToken.value = ''
+})
 
 const sensorEntities = entitiesByDomain('sensor')
 const selectEntities = entitiesByDomain('select')
@@ -445,9 +622,15 @@ async function handleSave() {
   border-bottom: 1px solid var(--border-color);
   padding: 0 1.25rem;
   gap: 0.25rem;
+  overflow-x: auto;
+  /* Scrolls sideways when six tabs don't fit; a thin themed bar, not the browser's bright default. */
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-color) transparent;
 }
 
 .tab-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
   background: none;
   border: none;
   border-bottom: 2px solid transparent;
@@ -509,6 +692,74 @@ async function handleSave() {
 
 .text-input:focus {
   border-color: var(--color-primary);
+}
+
+.text-input:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.axle-status {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.axle-line {
+  font-size: 0.85rem;
+  line-height: 1.4;
+  color: var(--text-primary);
+}
+
+.axle-line.tone-muted {
+  color: var(--text-secondary);
+}
+
+.axle-line.tone-ok {
+  color: var(--color-success);
+}
+
+.axle-line.tone-warning {
+  color: var(--color-warning);
+}
+
+.axle-line.tone-error {
+  color: var(--color-danger);
+}
+
+.help-text {
+  margin: 0;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+
+.axle-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.35rem;
+}
+
+.confirm-text {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.btn-cancel:disabled,
+.btn-danger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.btn-danger {
+  background-color: var(--color-danger);
+  color: white;
+}
+
+.btn-danger:hover:not(:disabled) {
+  background-color: var(--color-danger-hover);
 }
 
 .error-message {

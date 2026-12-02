@@ -523,6 +523,78 @@ other, its runs are long enough to give it samples of its own; nothing is copied
   this; the shared `FakeTimeProvider` is hard-wired to GMT and can never show a summer-time bug, so do not
   use it for anything that depends on local time.
 
+## Battery: Axle VPP events (built 2026-12-01, not yet deployed or live)
+
+The owner joined Axle Energy's virtual power plant. Axle pays about £1 per kWh *net* exported during a "grid event"
+(usually an hour, announced the day before), on top of the export tariff. **Our battery code runs the export itself**
+(owner: Axle's Self Dispatch mode, not SolaXCloud), so nothing else may command the inverter. Background, sources and
+the Intelligent Octopus Go question are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
+
+- **The token** (owner, 2026-12-01: some owners can't reach their Home Assistant) is entered on the website, battery
+  setup → "Axle VPP". The page encrypts it in the browser to the app's RSA-4096 public key (RSA-OAEP SHA-256), so the
+  Functions app and anyone with the house ID only ever see ciphertext; the app is told over SignalR (`axle-token-set`),
+  fetches and decrypts it, and keeps it with its private key in `axle.json` in the local cache folder
+  ([AxleTokenStore](Backend/App/Services/Energy/Vpp/AxleTokenStore.cs)), in memory while running. It wins over
+  `Axle.Token` in `appsettings.secrets.*`, which still works. Losing the cache folder means a new key, and the token
+  must be entered again. The app reports `axle-status` (public key, token source, last poll) after every poll, which
+  the page shows. **No token, or a refused one, must leave the battery exactly as before:** nothing is read, known
+  events are kept, the error is reported (`VppTests` pin both).
+- **Reading events:** [VppEventService](Backend/App/Services/Energy/Vpp/VppEventService.cs) polls
+  `GET https://api.axle.energy/vpp/home-assistant/event` every 10 minutes with that token. Axle shows only the current
+  or next event, so every event seen is kept in `vpp-events.json` in the local cache folder and in the Functions
+  `vppevents` table, and read back from there at startup. An announced event that has not started and is no longer the
+  one Axle shows is marked `cancelled`. With no token it reads nothing and the battery behaves exactly as before.
+- **Planning:** [VppEventPlanner](Backend/App/Services/Energy/Vpp/VppEventPlanner.cs) (pure, `VppTests`). An event can
+  only use (export limit 3.68 kW + house load) × duration, about 24% of the battery for an hour, so the aim is to hold
+  that above the 20% floor at the start, not to fill the battery. It works backwards from the start: house drain adds
+  to what must be held, charging in a "cheap" slot (import price below export price, i.e. IOG's overnight window) takes
+  it off. Before that window nothing changes; after it, export zones may not go below the reserve; if short it stops
+  the battery, and charges at the peak rate only just in time, and only the shortfall. During an export event it
+  force-discharges to the floor whatever the zones and the car say (a charging car eats the export; it is logged).
+  `BatteryControlService` lays the plan over the zone decision (`ApplyVppPlan`) and re-evaluates at each event's exact
+  start and end. Import events are drawn but not acted on: no Axle user has reported one as of 2026-12-01.
+  Two thresholds, deliberately: export zones may not go below the **reserve** (event + house draw until then), but the
+  battery is only **stopped** below the **hold** level (the event alone), since a stopped battery feeds the house
+  nothing and stopping at the reserve would import at peak to protect energy the event can't use.
+- **Why the battery did what it did** (owner, 2026-12-01): every change of commanded state is recorded with a cause
+  (`zone`, `vpp`, `car`, `default`) and a reason (`RecordDecision`, Functions `battery-decisions`), and the plan's
+  reserve and hold levels up to the next event are published every 15 minutes (`battery-plan`). The battery chart
+  draws them as a history strip and dashed lines.
+- **Earnings:** each energy-history hour carries `vppExportKwh` (net export inside export events) and
+  `vppEarningsPence` (× 100p, an estimate from the inverter's readings, not the meter's), written by both the hourly
+  push and the backfill (which waits for the stored events, or a fresh cache folder would wipe them). The battery page
+  shows events as bands on its chart, a notice for the next one, and a "VPP" column in the cost table.
+- **Auto zones** (owner, 2026-12-01): a third zone action, `"auto"`, whose target is the least charge kept
+  ("Keep at least N%"); a manual zone overlapping it wins (`FindBestZone`). Inside one,
+  [AutoPlanner](Backend/App/Services/Energy/Auto/AutoPlanner.cs) (pure, `AutoPlannerTests`) plans half-hour slots to
+  the end of tomorrow by dynamic programming over the charge in 0.1 kWh steps: self-use, charge, hold, export, or
+  **feed-in first** (SolaX "Feedin Priority", `BatteryState.FeedInPriority`: solar to the house, then the grid up to the
+  export limit, and only the excess to the battery), with the inverter's real limits (export limit read live, 5 kW
+  charge, 8 kW discharge, 0.95 each way, solar beyond house + export + battery room lost). Self-use charges the battery
+  *first*, so on a sunny day it fills by late morning and the afternoon's solar is lost; feed-in first is what stopped
+  that (July 2026 replay: 77 → 7 kWh lost; with perfect forecasts 48 → 0). **No import-then-export** (owner, 2026-12-01:
+  "don't import then export during cheap periods just for a few pence, it's pointless"): battery energy sent to the grid
+  is weighed at a little under what it costs to buy back (cheapest import ahead, after losses), at any time of day, so
+  only a VPP event or solar that would otherwise be lost makes it worth exporting; the plan's decision cost therefore
+  differs from its real cost. Without it the plan cycled the battery all night, and charged to 100% overnight to export
+  at 12p in the morning, leaving no room for the sun. This forgoes the 12p-out/7.6p-in margin the owner's manual rules
+  earn each evening (~£17 in July 2026) for ~4× fewer battery cycles and almost no lost solar. Cost = imports − exports − 100p × net export in VPP events; charge left at the end is
+  worth the cheapest import price (valuing it at the last slot's price made it hoard and buy at the peak). Plans with
+  use × 1.1 and solar as forecast (solar × 0.9 lost ~50 kWh more solar in the replay; owner chose none, 2026-12-01), a 0.3p cost per change of action. Slots outside the Auto zone follow their zone (none:
+  self-use). [AutoPlanService](Backend/App/Services/Energy/Auto/AutoPlanService.cs) re-plans every pass, at most once a
+  minute (at once when the car starts or stops), from: the past week's solar and use from the stored energy history
+  (hourly), the car's own energy (charger current × 230 V, recorder) taken out of use, Open-Meteo's sunlight (hourly,
+  [OpenMeteoClient](Backend/App/Services/Energy/Auto/OpenMeteoClient.cs), `zone.home`'s location; none: last week's
+  solar alone), and Octopus's `planned_dispatches` (those slots priced at the cheap rate, battery may charge or hold
+  but never discharge into the car). The solar model ([Forecasters.cs](Backend/App/Services/Energy/Auto/Forecasters.cs))
+  won the backtest in `tools/ha/solar-backtest.cjs`: last week's solar per unit of sunlight × the sunlight forecast,
+  today's rest corrected halfway towards how today has gone. The decision is recorded with cause `auto`, and the plan is
+  published in `battery-plan` → `slots`. `Backend/Tests/AutoReplay.cs` (opt-in, `AUTO_REPLAY_INPUT`) replays the past
+  through it against the owner's rules.
+- **Deploy order:** Functions first (it links `VppEventDto`, `AxleStatusDto` and `BatteryDecisionDto`, and drops
+  unknown energy fields), then the NetDaemon app on each house (it then reports its public key), then the frontend,
+  then enter each house's token on the website.
+
 ## In-flight work
 
 - The **Heating 2** UI (`/heating2`, its components, `useHeatingConfig` and `heatingConfigApi`) was removed on

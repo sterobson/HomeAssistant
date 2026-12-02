@@ -11,6 +11,9 @@ namespace HomeAssistant.Devices.Batteries;
 
 public class SolaxInverter : IHomeBattery, ISolarPanels
 {
+    /// <summary>The use-mode option, as solax_modbus lists it on this X1-IES (read from HA, 2026-12-01).</summary>
+    internal const string FeedInPriorityMode = "Feedin Priority";
+
     private readonly IHaContext _ha;
     private readonly HistoryService _historyService;
     private readonly IDeviceSettingsPersistenceService _settingsPersistence;
@@ -243,6 +246,7 @@ public class SolaxInverter : IHomeBattery, ISolarPanels
         return chargerUseMode switch
         {
             "Smart Schedule" => BatteryState.NormalTOU,
+            FeedInPriorityMode => BatteryState.FeedInPriority,
             "Manual Mode" => chargerManualMode switch
             {
                 "Stop Charge and Discharge" => BatteryState.Stopped,
@@ -289,6 +293,7 @@ public class SolaxInverter : IHomeBattery, ISolarPanels
             BatteryState currentBatteryState = currentUseMode switch
             {
                 "Smart Schedule" => BatteryState.NormalTOU,
+                FeedInPriorityMode => BatteryState.FeedInPriority,
                 "Manual Mode" => currentManualMode switch
                 {
                     "Stop Charge and Discharge" => BatteryState.Stopped,
@@ -337,6 +342,10 @@ public class SolaxInverter : IHomeBattery, ISolarPanels
                 case BatteryState.NormalTOU:
                 case BatteryState.Unknown:
                     _chargerUseMode.CallService("select_option", new { option = "Smart Schedule" });
+                    break;
+
+                case BatteryState.FeedInPriority:
+                    _chargerUseMode.CallService("select_option", new { option = FeedInPriorityMode });
                     break;
 
                 case BatteryState.ForceCharging:

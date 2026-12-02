@@ -27,6 +27,18 @@
       @close="recalcToast = null"
     />
 
+    <div v-if="vppNotices.length > 0" class="vpp-notices">
+      <div
+        v-for="notice in vppNotices"
+        :key="notice.key"
+        :class="['vpp-notice', `vpp-notice-${notice.direction}`, { 'vpp-notice-opted-out': notice.optedOut }]"
+        :title="notice.direction === 'export' ? VPP_ESTIMATE_NOTE : 'Axle grid event'"
+      >
+        <span class="vpp-notice-dot" aria-hidden="true"></span>
+        {{ notice.text }}
+      </div>
+    </div>
+
     <div class="chart-wrapper">
       <BatteryChart
         :pricing-data="pricingData"
@@ -41,6 +53,13 @@
         :days-in-month="daysInMonth"
         :chart-mode="chartMode"
         :pending-rule-ids="savingRuleIds"
+        :vpp-bands="vppBands"
+        :decision-segments="decisionSegments"
+        :vpp-plan="vppPlanLines"
+        :date-key="dateString"
+        :planned-segments="plannedSegments"
+        :planned-battery-line="plannedBatteryLine"
+        :forecast-energy="forecastEnergy"
         @create-zone="handleCreateZone"
         @edit-zone="handleEditZone"
         @update-target="handleUpdateTarget"
@@ -64,6 +83,7 @@
       :resolved-zones="resolvedZones"
       :z-index="1000"
       @edit="handleEditZoneFromList"
+      @add-auto="handleAddAutoZone"
       @cancel="showZonesList = false"
     />
 
@@ -99,10 +119,37 @@ import ZonesListModal from '../components/ZonesListModal.vue'
 import BatterySetupModal from '../components/BatterySetupModal.vue'
 import Toast from '../components/Toast.vue'
 import { batteryApi } from '../services/batteryApi.js'
+import { batteryPlanApi } from '../services/batteryPlanApi.js'
 import { useBatteryRules } from '../composables/useBatteryRules.js'
+import { AUTO_DEFAULT_TARGET_PERCENT } from '../utils/batteryZones.js'
 import { useSignalR } from '../composables/useSignalR.js'
 import { getHouseId } from '../utils/cookies.js'
 import { getCache, setCache, pruneCache } from '../utils/apiCache.js'
+import { useFormatting } from '../composables/useFormatting.js'
+import {
+  normaliseVppEvents,
+  unfinishedVppEvents,
+  vppBandsForDay,
+  vppEarningsPence,
+  vppEventNotice,
+  vppEventsQueryRange,
+  vppExportKwh,
+  VPP_ESTIMATE_NOTE
+} from '../utils/vppEvents.js'
+import {
+  decisionSegmentsForDay,
+  decisionsQueryRange,
+  normaliseBatteryPlan,
+  normaliseDecisions,
+  planLinesForDay
+} from '../utils/batteryDecisions.js'
+import {
+  forecastEnergyByHour,
+  normaliseAutoPlan,
+  planReachesDay,
+  plannedBatteryLineForDay,
+  plannedSegmentsForDay
+} from '../utils/autoPlan.js'
 
 const props = defineProps({
   showEntitySettings: { type: Boolean, default: false }
@@ -124,13 +171,20 @@ function closeSetupModal() {
 // Date navigation
 const selectedDate = ref(new Date())
 
-const dateString = computed(() => {
-  const d = selectedDate.value
+function dateKeyOf(d) {
   const year = d.getFullYear()
   const month = String(d.getMonth() + 1).padStart(2, '0')
   const day = String(d.getDate()).padStart(2, '0')
   return `${year}-${month}-${day}`
-})
+}
+
+const dateString = computed(() => dateKeyOf(selectedDate.value))
+
+// A day after today has nothing recorded yet: only its prices, zones and the Auto plan are shown, and nothing asks
+// the app to backfill it. Read when called (not cached), since "today" moves on at midnight.
+function isFutureDate(dateKey) {
+  return dateKey > dateKeyOf(new Date())
+}
 
 const displayDate = computed(() => {
   const d = selectedDate.value
@@ -171,7 +225,8 @@ function goToPreviousDay() {
 }
 
 function goToNextDay() {
-  if (isToday.value) return
+  if (isFutureDate(dateString.value)) return
+  if (isToday.value && !canShowTomorrow.value) return
   const d = new Date(selectedDate.value)
   d.setDate(d.getDate() + 1)
   selectedDate.value = d
@@ -295,6 +350,7 @@ const backfillRequestedForDate = ref(null)
 
 function requestBackfillIfNeeded() {
   if (!houseId) return
+  if (isFutureDate(dateString.value)) return
   if (backfillRequestedForDate.value === dateString.value) return
   backfillRequestedForDate.value = dateString.value
   batteryApi.requestBackfill(dateString.value).catch(err => {
@@ -307,6 +363,7 @@ const energyBackfillRequested = new Set()
 
 function requestEnergyBackfillIfNeeded(date) {
   if (!houseId) return
+  if (isFutureDate(date)) return
   if (energyBackfillRequested.has(date)) return
   energyBackfillRequested.add(date)
   batteryApi.requestEnergyBackfill(date).catch(err => {
@@ -389,6 +446,10 @@ async function loadEnergyHistory() {
   if (!houseId) return
 
   const date = dateString.value
+  if (isFutureDate(date)) {
+    energyHistory.value = []
+    return
+  }
 
   // Show cached data immediately
   if (houseId) {
@@ -401,6 +462,8 @@ async function loadEnergyHistory() {
   // Fetch fresh data in background
   try {
     const response = await batteryApi.getEnergyHistory(date)
+    // The day moved on while this was loading (a future day loads nothing to overwrite it)
+    if (dateString.value !== date) return
     if (response && response.points && response.points.length > 0) {
       energyHistory.value = response.points
       if (houseId) {
@@ -463,7 +526,9 @@ async function loadDailyEnergy() {
           solarKwh: entry.solarKwh,
           houseKwh: entry.houseKwh,
           importCostPence: entry.importCostPence || 0,
-          exportCostPence: entry.exportCostPence || 0
+          exportCostPence: entry.exportCostPence || 0,
+          vppExportKwh: vppExportKwh(entry),
+          vppEarningsPence: vppEarningsPence(entry)
         })
       } else {
         missingDates.push(dateStr)
@@ -528,6 +593,8 @@ async function loadMonthlyEnergy() {
       houseKwh: 0,
       importCostPence: 0,
       exportCostPence: 0,
+      vppExportKwh: 0,
+      vppEarningsPence: 0,
       hasData: false
     }))
 
@@ -543,6 +610,8 @@ async function loadMonthlyEnergy() {
       b.houseKwh += entry.houseKwh
       b.importCostPence += entry.importCostPence || 0
       b.exportCostPence += entry.exportCostPence || 0
+      b.vppExportKwh += vppExportKwh(entry)
+      b.vppEarningsPence += vppEarningsPence(entry)
       b.hasData = true
     }
 
@@ -578,7 +647,9 @@ const navLabel = computed(() => {
 const atRangeEnd = computed(() => {
   if (isYearlyMode.value) return isCurrentYear.value
   if (isMonthlyMode.value) return isCurrentMonth.value
-  return isToday.value
+  // Tomorrow can be shown while the Auto plan reaches it; never further ahead
+  if (isFutureDate(dateString.value)) return true
+  return isToday.value && !canShowTomorrow.value
 })
 
 function goToPrevious() {
@@ -657,6 +728,12 @@ async function loadBatteryHistory() {
   if (!houseId) return
 
   const date = dateString.value
+  if (isFutureDate(date)) {
+    batteryHistory.value = []
+    previousDayLastPoint.value = null
+    nextDayFirstPoint.value = null
+    return
+  }
 
   // Show cached data immediately
   if (houseId) {
@@ -669,6 +746,8 @@ async function loadBatteryHistory() {
   // Fetch fresh data in background
   try {
     const response = await batteryApi.getHistory(date)
+    // The day moved on while this was loading (a future day loads nothing to overwrite it)
+    if (dateString.value !== date) return
     if (response && response.points && response.points.length > 0) {
       applyHistoryResponse(response)
       if (houseId) {
@@ -686,11 +765,116 @@ async function loadBatteryHistory() {
   }
 }
 
+// Axle VPP grid events: drawn as bands on the day's chart, and announced above it until they end.
+// Declared before the date watcher below, which loads them immediately.
+const vppEvents = ref([])
+let vppLoadSequence = 0
+
+async function loadVppEvents() {
+  if (!houseId) return
+  const sequence = ++vppLoadSequence
+  const range = vppEventsQueryRange(dateString.value)
+  try {
+    const response = await batteryApi.getVppEvents(range?.from, range?.to)
+    if (sequence !== vppLoadSequence) return
+    vppEvents.value = normaliseVppEvents(response && response.events)
+  } catch {
+    // Keep the events already shown
+  }
+}
+
+const vppBands = computed(() => vppBandsForDay(vppEvents.value, dateString.value))
+
+// Ticks once a minute so "in progress" and finished events update without a reload.
+const now = ref(new Date())
+const nowTimer = setInterval(() => { now.value = new Date() }, 60000)
+
+const { formatTimeDisplay } = useFormatting()
+
+const vppNotices = computed(() => unfinishedVppEvents(vppEvents.value, now.value).map(event => ({
+  key: event.start.toISOString() + event.direction,
+  text: vppEventNotice(event, now.value, formatTimeDisplay),
+  direction: event.direction,
+  optedOut: event.optedOut
+})))
+
+// What the battery controller decided over the shown day (the strip under the Battery % chart), and the plan it is
+// following for the next VPP export event (the reserve and hold lines). Declared before the date watcher below.
+const batteryDecisions = ref([])
+let decisionsLoadSequence = 0
+
+async function loadBatteryDecisions({ clear = false } = {}) {
+  if (!houseId) return
+  const sequence = ++decisionsLoadSequence
+  // On a new day, drop the old day's decisions at once: the one carried in from before it would otherwise be drawn
+  // on the new day until the fetch lands.
+  if (clear) batteryDecisions.value = []
+  const range = decisionsQueryRange(dateString.value)
+  if (!range) return
+  try {
+    const response = await batteryPlanApi.getDecisions(range.from, range.to)
+    if (sequence !== decisionsLoadSequence) return
+    batteryDecisions.value = normaliseDecisions(response && response.decisions)
+  } catch {
+    // Keep the decisions already shown
+  }
+}
+
+const decisionSegments = computed(() => decisionSegmentsForDay(batteryDecisions.value, dateString.value, now.value))
+
+const batteryPlan = ref(null)
+let planLoadSequence = 0
+
+// The Auto plan (the same response's `slots`): the app's slot-by-slot plan inside Auto zones, from now to the end
+// of tomorrow. Read apart from the VPP lines, so either can be there without the other.
+const autoPlan = ref(null)
+
+async function loadBatteryPlan() {
+  if (!houseId) return
+  const sequence = ++planLoadSequence
+  try {
+    const response = await batteryPlanApi.getPlan()
+    if (sequence !== planLoadSequence) return
+    batteryPlan.value = normaliseBatteryPlan(response)
+    autoPlan.value = normaliseAutoPlan(response)
+  } catch {
+    // Keep the plan already shown
+  }
+}
+
+const vppPlanLines = computed(() => planLinesForDay(batteryPlan.value, dateString.value))
+
+// The battery's charge now, for the start of the planned battery % line: the latest live reading, else today's last.
+const liveBatteryPercent = ref(null)
+const currentBatteryPercent = computed(() => {
+  if (Number.isFinite(liveBatteryPercent.value)) return liveBatteryPercent.value
+  if (!isToday.value) return null
+  const last = batteryHistory.value[batteryHistory.value.length - 1]
+  return last && Number.isFinite(last.batteryPercent) ? last.batteryPercent : null
+})
+
+const plannedSegments = computed(() => plannedSegmentsForDay(autoPlan.value, dateString.value, now.value))
+const plannedBatteryLine = computed(() =>
+  plannedBatteryLineForDay(autoPlan.value, dateString.value, currentBatteryPercent.value, now.value)
+)
+const forecastEnergy = computed(() => forecastEnergyByHour(autoPlan.value, dateString.value, now.value))
+
+// Tomorrow can be opened from today while the Auto plan reaches into it.
+const canShowTomorrow = computed(() => {
+  const tomorrow = new Date(now.value)
+  tomorrow.setDate(tomorrow.getDate() + 1)
+  return planReachesDay(autoPlan.value, dateKeyOf(tomorrow), now.value)
+})
+
+loadBatteryPlan()
+
 watch(dateString, () => {
   backfillRequestedForDate.value = null
   loadPricing()
   loadBatteryHistory()
   loadEnergyHistory()
+  loadVppEvents()
+  loadBatteryDecisions({ clear: true })
 }, { immediate: true })
 
 // SignalR connection for real-time battery updates
@@ -702,8 +886,10 @@ async function initializeSignalR() {
   try {
     await signalR.connect()
     signalR.on('battery-state-changed', (data) => {
-      if (!isToday.value) return
       if (data.batteryPercent == null) return
+      const percent = Number(data.batteryPercent)
+      if (Number.isFinite(percent)) liveBatteryPercent.value = percent
+      if (!isToday.value) return
 
       const newPoint = {
         timestamp: new Date().toISOString(),
@@ -747,6 +933,18 @@ async function initializeSignalR() {
         loadMonthlyEnergy()
       }
     })
+
+    signalR.on('vpp-events-changed', () => {
+      loadVppEvents()
+    })
+
+    signalR.on('battery-decisions-changed', () => {
+      loadBatteryDecisions()
+    })
+
+    signalR.on('battery-plan-changed', () => {
+      loadBatteryPlan()
+    })
   } catch (err) {
     console.error('Failed to connect to SignalR for battery updates:', err)
   }
@@ -759,11 +957,15 @@ onMounted(() => {
 
 onUnmounted(async () => {
   document.removeEventListener('visibilitychange', handleVisibilityChange)
+  clearInterval(nowTimer)
   if (signalR) {
     signalR.off('battery-state-changed')
     signalR.off('battery-history-replaced')
     signalR.off('energy-history-changed')
     signalR.off('energy-history-replaced')
+    signalR.off('vpp-events-changed')
+    signalR.off('battery-decisions-changed')
+    signalR.off('battery-plan-changed')
     await signalR.disconnect()
   }
 })
@@ -777,9 +979,13 @@ async function handleVisibilityChange() {
   }
 
   // Reload data to catch up on anything missed
+  now.value = new Date()
   loadPricing()
   loadBatteryHistory()
   loadEnergyHistory()
+  loadVppEvents()
+  loadBatteryDecisions()
+  loadBatteryPlan()
 }
 
 // Zone rules
@@ -848,6 +1054,19 @@ function handleCreateZone({ startMinutes, endMinutes, suggestedAction, suggested
   modalSuggestedTargetPercent.value = suggestedTargetPercent ?? null
   modalSuggestedStartRuleTypeKey.value = suggestedStartRuleTypeKey || null
   modalSuggestedEndRuleTypeKey.value = suggestedEndRuleTypeKey || null
+  showModal.value = true
+}
+
+// From the zones list: a new Auto zone, all day by default (00:00 to 00:00, which resolves to the whole day here and
+// in the app's BatteryZoneResolver alike), keeping at least 20%. No overlap check: an Auto zone may cover manual ones.
+function handleAddAutoZone() {
+  modalStartMinutes.value = 0
+  modalEndMinutes.value = 0
+  modalEditingRule.value = null
+  modalSuggestedAction.value = 'auto'
+  modalSuggestedTargetPercent.value = AUTO_DEFAULT_TARGET_PERCENT
+  modalSuggestedStartRuleTypeKey.value = null
+  modalSuggestedEndRuleTypeKey.value = null
   showModal.value = true
 }
 
@@ -979,6 +1198,45 @@ function handleDelete(ruleId) {
 .chart-wrapper {
   flex: 1;
   min-height: 0;
+}
+
+.vpp-notices {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.15rem;
+  padding: 0 1rem 0.25rem;
+}
+
+.vpp-notice {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: var(--text-primary);
+  text-align: center;
+}
+
+.vpp-notice-dot {
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 2px;
+  flex-shrink: 0;
+  background: var(--color-warning, #f39c12);
+}
+
+.vpp-notice-import .vpp-notice-dot {
+  background: var(--color-primary);
+}
+
+.vpp-notice-opted-out {
+  color: var(--text-secondary);
+}
+
+.vpp-notice-opted-out .vpp-notice-dot {
+  opacity: 0.45;
 }
 
 .overlap-toast {

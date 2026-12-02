@@ -148,6 +148,26 @@ over Modbus TCP through the same SolaX Wi-Fi dongle that carries the cloud link 
 - **The question for Axle:** can a SolaX X1-IES join in Self Dispatch (or grid services only) mode, with Home Assistant
   doing the export, and does that still need the SolaXCloud link and so the firmware upgrade? Not yet asked.
 
+## 2026-12-01: built, with our battery code doing the export
+
+The owner decided to go ahead, with the battery code controlling the battery during events ("Self Dispatch") and the
+app polling Axle itself rather than through HA's integration. What was learnt on the way:
+
+- **The API** (read from HA's integration and its library `aioaxlevpp` 0.2.0): `GET https://api.axle.energy/vpp/home-assistant/event`,
+  `Authorization: Bearer <token>`. Body: `start_time`, `end_time`, `import_export`, `updated_at` and optional
+  `opted_out`; no event id and no power figure. No event is `null`, `{}` or those fields null; what the live API
+  actually returns for "no event" has not been seen. Only the current or next event is shown.
+- **Import events:** the API can describe them, but no first-hand report of one was found (Predbat's maintainer,
+  2026-04-14: supported "but I haven't yet seen a session"; FoxESS and BuildHub users report only exports). How they
+  would be paid is unknown. The battery code draws them and does nothing else.
+- **Pay is on net export** in the event window (FoxESS forum reports): energy imported during it counts against.
+- **Measured from the recorder, 14 days to 2026-12-01:** grid export peaks at ~3.7 kW (the inverter's export limit,
+  3680 W, binds even while the battery discharges at 8.4 kW). So a 1-hour event uses about 24% of the 20.4 kWh battery
+  plus house load. The inverter's self-use floor is 20% (`number.solax_inverter_selfuse_discharge_min_soc`).
+- **Still open:** whether Axle offers Self Dispatch for a SolaX inverter without the SolaXCloud link (and so without
+  the firmware upgrade); the token generated in the Axle account; and the IOG question above. How it is built:
+  CLAUDE.md → "Battery: Axle VPP events".
+
 ## Sources
 
 - Axle: [SolaX VPP](https://vpp.axle.energy/batteries/solax), [Optimised mode](https://vpp.axle.energy/optimised),

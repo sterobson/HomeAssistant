@@ -8,9 +8,17 @@ namespace HomeAssistant.Services.Energy;
 
 public interface IEnergyHistoryApiClient
 {
-    Task PostEnergyHourAsync(string houseId, string date, int hour, double gridKwh, double batteryKwh, double solarKwh, double houseKwh, double importCostPence, double exportCostPence);
+    Task PostEnergyHourAsync(string houseId, string date, int hour, double gridKwh, double batteryKwh, double solarKwh, double houseKwh, double importCostPence, double exportCostPence, double vppExportKwh, double vppEarningsPence);
     Task ReplaceEnergyHistoryAsync(string houseId, string date, List<EnergyBackfillPoint> points);
     Task BulkReplaceEnergyHistoryAsync(string houseId, List<EnergyBackfillDateEntry> entries);
+
+    /// <summary>One local day's stored hours, or null if they could not be read.</summary>
+    Task<List<EnergyBackfillPoint>?> GetDayAsync(string houseId, string date);
+}
+
+public class EnergyHistoryDayResponse
+{
+    public List<EnergyBackfillPoint> Points { get; set; } = [];
 }
 
 public class EnergyBackfillDateEntry
@@ -28,6 +36,12 @@ public class EnergyBackfillPoint
     public double HouseKwh { get; set; }
     public double ImportCostPence { get; set; }
     public double ExportCostPence { get; set; }
+
+    /// <summary>Net kWh exported during Axle VPP export events in this hour.</summary>
+    public double VppExportKwh { get; set; }
+
+    /// <summary>Estimated Axle payment for this hour: <see cref="VppExportKwh"/> × 100p.</summary>
+    public double VppEarningsPence { get; set; }
 }
 
 public class EnergyHistoryApiClient : IEnergyHistoryApiClient
@@ -46,11 +60,11 @@ public class EnergyHistoryApiClient : IEnergyHistoryApiClient
         _logger = logger;
     }
 
-    public async Task PostEnergyHourAsync(string houseId, string date, int hour, double gridKwh, double batteryKwh, double solarKwh, double houseKwh, double importCostPence, double exportCostPence)
+    public async Task PostEnergyHourAsync(string houseId, string date, int hour, double gridKwh, double batteryKwh, double solarKwh, double houseKwh, double importCostPence, double exportCostPence, double vppExportKwh, double vppEarningsPence)
     {
         try
         {
-            object body = new { date, hour, gridKwh, batteryKwh, solarKwh, houseKwh, importCostPence, exportCostPence };
+            object body = new { date, hour, gridKwh, batteryKwh, solarKwh, houseKwh, importCostPence, exportCostPence, vppExportKwh, vppEarningsPence };
             string json = JsonSerializer.Serialize(body, _jsonOptions);
             StringContent content = new(json, Encoding.UTF8, "application/json");
 
@@ -65,6 +79,22 @@ public class EnergyHistoryApiClient : IEnergyHistoryApiClient
         {
             _logger.LogError(ex, "Error posting energy hour to API for house {HouseId} on {Date}", houseId, date);
             throw;
+        }
+    }
+
+    public async Task<List<EnergyBackfillPoint>?> GetDayAsync(string houseId, string date)
+    {
+        try
+        {
+            HttpResponseMessage response = await _httpClient.GetAsync($"/api/energy-history?houseId={Uri.EscapeDataString(houseId)}&date={date}");
+            response.EnsureSuccessStatusCode();
+            string json = await response.Content.ReadAsStringAsync();
+            return JsonSerializer.Deserialize<EnergyHistoryDayResponse>(json, _jsonOptions)?.Points ?? [];
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not read stored energy history for {Date}", date);
+            return null;
         }
     }
 

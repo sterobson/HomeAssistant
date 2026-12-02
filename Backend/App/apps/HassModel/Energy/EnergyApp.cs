@@ -1,5 +1,6 @@
 using HomeAssistant.Services;
 using HomeAssistant.Services.Energy;
+using HomeAssistant.Services.Energy.Vpp;
 using System.Reactive.Concurrency;
 using System.Threading;
 using System.Threading.Tasks;
@@ -19,9 +20,13 @@ internal class EnergyApp
         ElectricityRatePushService electricityRatePushService,
         EntityPushService entityPushService,
         PowerMonitorService powerMonitorService,
+        VppEventService vppEventService,
         IGracefulShutdownService shutdownService)
     {
         CancellationToken shutdownToken = shutdownService.ShutdownToken;
+
+        // Before the battery controller starts, so its first pass already knows any stored event.
+        vppEventService.Start();
 
         Task.Delay(1000, shutdownToken).ContinueWith(value => batteryControlService.Start(),
             TaskContinuationOptions.NotOnCanceled);

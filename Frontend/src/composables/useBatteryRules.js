@@ -11,28 +11,11 @@ import {
   findMinimaRegionBoundaries,
   findMaximaRegionBoundaries
 } from '../utils/priceAnalysis.js'
+import { hasOverlap } from '../utils/batteryZones.js'
 
-/**
- * Check if a minute value falls within a zone, handling zones where endMinutes > 1440 (midnight wrap).
- */
-export function isMinuteInZone(currentMinutes, startMinutes, endMinutes) {
-  if (endMinutes <= 1440) {
-    return currentMinutes >= startMinutes && currentMinutes < endMinutes
-  }
-  // Wrapped zone
-  return currentMinutes >= startMinutes || currentMinutes < (endMinutes - 1440)
-}
-
-/**
- * Get elapsed minutes since zone start, handling zones where endMinutes > 1440 (midnight wrap).
- */
-export function getElapsedMinutes(currentMinutes, startMinutes, endMinutes) {
-  if (currentMinutes >= startMinutes) {
-    return currentMinutes - startMinutes
-  }
-  // Morning portion of a wrapped zone
-  return (1440 - startMinutes) + currentMinutes
-}
+// The zone rules for minutes and overlaps live in utils/batteryZones.js (tested); re-exported for existing imports.
+// A rule's action is "import", "export" or "auto" (the app plans the battery; targetPercent is the floor it keeps).
+export { isMinuteInZone, getElapsedMinutes } from '../utils/batteryZones.js'
 
 const LEGACY_STORAGE_KEY = 'battery-zone-rules'
 const cachedHouseId = getHouseId()
@@ -274,40 +257,6 @@ function evaluateZoneRule(rule, pricingData) {
   }
 
   return zones
-}
-
-/**
- * Expand a zone into 1-2 [start, end) segments within [0, 1440).
- */
-function getSegments(zone) {
-  if (zone.endMinutes <= 1440) {
-    return [{ start: zone.startMinutes, end: zone.endMinutes }]
-  }
-  // Wrapped zone: split into evening + morning
-  return [
-    { start: zone.startMinutes, end: 1440 },
-    { start: 0, end: zone.endMinutes - 1440 }
-  ]
-}
-
-/**
- * Check if a proposed zone overlaps any existing resolved zones.
- */
-function hasOverlap(newZone, existingZones) {
-  const newSegs = getSegments(newZone)
-  for (const zone of existingZones) {
-    // Skip zones from the same rule (when editing)
-    if (newZone.ruleId && zone.ruleId === newZone.ruleId) continue
-    const existingSegs = getSegments(zone)
-    for (const a of newSegs) {
-      for (const b of existingSegs) {
-        if (a.start < b.end && a.end > b.start) {
-          return true
-        }
-      }
-    }
-  }
-  return false
 }
 
 export function useBatteryRules() {

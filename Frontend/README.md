@@ -26,7 +26,7 @@ For a local backend, `VITE_API_URL=http://localhost:7071/api` plus `VITE_LOCALHO
 | `npm run generate-icons` | Regenerate PWA icons from SVG via `sharp` |
 
 Tests are Vitest files next to the pure helpers in `src/utils/` (`energyDistribution`,
-`roomLayout`, `rooms`, `roomDevices`, `houseModel` and others). There are no component tests.
+`roomLayout`, `rooms`, `roomDevices`, `houseModel`, `vppEvents`, `batteryDecisions`, `autoPlan`, `batteryZones`, `axleToken` and others). There are no component tests.
 
 ## Routes
 
@@ -157,7 +157,32 @@ environments, `X-Localhost-Key` when the URL is localhost. Every call is scoped 
 `houseId` read from a cookie — if it is unset the service throws, and `HouseIdModal.vue`
 prompts for it.
 
-`appReleaseApi`, `batteryApi`, `deviceSettingsApi`, `heatingApi`, `houseDevicesApi`.
+`appReleaseApi`, `axleApi`, `batteryApi`, `batteryPlanApi`, `deviceSettingsApi`, `heatingApi`, `houseDevicesApi`.
+
+`batteryPlanApi` (since 2026-12-01) has `getDecisions(from, to)` (`GET battery-decisions`, ISO 8601 UTC, at most 40
+days: `{ decisions: [{ at, state, cause, reason, zoneRuleId, vppEventStart, batteryPercent }] }`, oldest first, the
+first possibly from before `from`) and `getPlan()` (`GET battery-plan`: `{ generatedAt, event, points: [{ at,
+reservePercent, holdPercent }] }`, or `null` on 204). A 404 from either reads as nothing, without a toast.
+
+`batteryApi.getVppEvents(from, to)` (since 2026-12-01) reads the Axle VPP grid events (`GET vpp-events`, optional
+ISO 8601 UTC `from`/`to`; the API defaults to 31 days ago → 2 days ahead). A 404 reads as no events, so a frontend
+deployed ahead of the Functions app shows nothing rather than an error toast.
+
+**The Axle token** (since 2026-12-01; battery page → gear → **Axle VPP** tab in `BatterySetupModal.vue`) lets an
+owner who cannot reach their Home Assistant give the house app its Axle API token. The site can never read a token
+back, and since every endpoint and SignalR broadcast is open to anyone with the house ID, the token is **encrypted in
+the browser** to the app's own RSA public key before it leaves the page: RSA-OAEP with SHA-256, the public key base64
+SPKI from the status, the ciphertext base64 (`encryptAxleToken` in [utils/axleToken.js](src/utils/axleToken.js),
+tested, including a decrypt with OpenSSL's OAEP SHA-256 as .NET's `RSAEncryptionPadding.OaepSHA256` does). A 2048-bit
+key fits at most 190 bytes of token; a longer one is refused with a message. The token is only ever in the input's
+`ref`: never logged, stored or shown. `services/axleApi.js` has `getAxleStatus()` (`GET axle-status`: `publicKey`,
+`tokenSource` none/settings/web, `lastPollAt`/`lastPollOk`/`lastError`, `reportedAt`, `pendingToken`; a 404 reads as
+`null` with no toast) and `setAxleToken(encryptedToken)` (`POST axle-token` with `{ encryptedToken }`; `""` removes
+the token set from the website, and the app falls back to its config file's). The status lines are
+`axleStatusLines` in the same util. With no `publicKey` the app has not reported in, so the input is disabled. The
+modal re-reads the status just before encrypting (the key may have changed), and refetches on
+`axle-status-changed` and 5 s after a save. It only adds and removes its own SignalR handler: the connection is the
+battery page's.
 
 ## Real-time updates
 
@@ -168,7 +193,9 @@ The events **this app consumes** are:
 
 `room-states-changed`, `schedules-changed`,
 `battery-state-changed`, `battery-history-replaced`, `energy-history-changed`,
-`energy-history-replaced`, `power-snapshot`, and for the 3D house `house-devices-changed`, `house-device-states` and
+`energy-history-replaced`, `vpp-events-changed` (the battery page refetches the VPP events),
+`battery-decisions-changed` and `battery-plan-changed` (it refetches the decisions or the VPP plan),
+`axle-status-changed` (the battery setup modal refetches the Axle status while open), `power-snapshot`, and for the 3D house `house-devices-changed`, `house-device-states` and
 `house-device-command-result`.
 
 The API emits several more — `battery-rules-changed`, `device-settings-changed`,
@@ -208,6 +235,75 @@ only. Boiler history only reaches back 31 days.
 `BatteryChart.vue` carries two custom plugins: `zoneRenderingPlugin` (`afterDatasetsDraw`,
 paints the coloured action zones and grey gaps) and `zoneInteractionPlugin`
 (drag-to-create, click-to-edit).
+
+**Axle VPP events** (since 2026-12-01). The house's battery is in Axle Energy's virtual power plant; during an
+*export* event every kWh exported earns £1 on top of the export tariff. All the pure logic is
+[utils/vppEvents.js](src/utils/vppEvents.js) (tested): it reads the API's instants (seven fractional digits),
+drops `cancelled` events (Axle stopped announcing them before they started), maps each event to minutes of the
+selected day in **Europe/London** explicitly (`vppBandsForDay`: clipped at local midnight, an event ending exactly at
+midnight is not on the next day, and on the clocks-back night an event in the repeated hour keeps its real length),
+writes the notice text (`vppEventNotice`) and works out costs (`netCostPence` = import − export − VPP, a missing
+`vppEarningsPence` counting as 0). `BatteryView.vue` loads the events with the day and on `vpp-events-changed`, shows
+one line per event that has not ended above the chart ("VPP export event: Wed 2 Dec, 17:00–18:00", "… in progress
+until 18:00", "(opted out)"), and passes the day's bands to `BatteryChart` as `vppBands`. There, `vppEventPlugin`
+draws them on the minutes-of-day charts (Battery %, hourly energy, hourly cost): full-height bands behind the zones,
+export in `--color-warning`, import in `--color-primary`, opted-out ones faded and hatched. On the hourly energy and
+cost charts the band is only a faint wash (alpha 0.06) with dashed edges and no hatching: filled, it looked like a cost
+bar in the event hour and the owner read the VPP income as a cost (2026-12-01). Each band is labelled in a strip
+the chart reserves above the plot (`layout.padding.top`) so it never sits on the zones' labels or edge icons. It has no
+event hooks, so the zone interactions are unchanged. The battery line still uses the browser's own clock, so the two
+agree only when the browser is in UK time.
+
+**What the battery did, and the VPP plan** (since 2026-12-01; owner: "so we can see WHY we imported before an
+export"). `BatteryView.vue` loads the controller's decisions for the shown day's Europe/London midnight-to-midnight
+window (`decisionsQueryRange`, 23 or 25 hours on clock-change days) whenever the date changes and on
+`battery-decisions-changed`, and the current plan for the next VPP export event on load and on `battery-plan-changed`.
+The pure logic is [utils/batteryDecisions.js](src/utils/batteryDecisions.js) (tested): `decisionSegmentsForDay` cuts the
+decisions into minutes of the day (each holds until the next; the first, carried in from before the day, starts at 0;
+the last runs to now on today, and on a past day is drawn to midnight with its end unknown), `planLinesForDay` clips the
+plan to the day (interpolated at midnight, the last values carried on to the event's start; a cancelled event's plan is
+dropped, an opted-out one's kept), plus the wording and tooltip text. In `BatteryChart.vue`, `batteryDecisionsPlugin`
+draws ([utils/batteryDecisionsCanvas.js](src/utils/batteryDecisionsCanvas.js), smoke-tested on a stub context) a strip
+**just below** the Battery % plot, in room the x axis leaves by pushing its labels down (tick marks off): charging in
+`--color-danger`, discharging in `--color-success` (the zones' red and green), holding (battery stopped) in
+`--text-secondary`, self-use a faint wash, and a decision made for the VPP hatched in `--color-warning` with "VPP" on it
+when wide enough. Hovering (or tapping) it shows an HTML tooltip (state, times, the controller's reason, "For the VPP
+event at 17:00") and clears Chart.js's own. Being outside the plot area, the zone drag and click never see it. The
+plan is drawn as a dashed "VPP reserve" and a dotted "Holds at" line in `--color-warning`, named in the legend by
+point-less datasets whose point style is a small canvas of the dash. Not yet seen rendered against real data.
+
+**Auto zones and the Auto plan** (built 2026-12-01, backend not yet live). A battery rule's `action` is `import`,
+`export` or **`auto`**: inside an Auto zone the NetDaemon app plans the battery itself, and `targetPercent` is the
+floor it keeps ("Keep at least", 20% for a new one); `rateMode` means nothing for it (hidden in the editor, saved as it
+was). A manual zone overlapping an Auto zone wins over it, so the zone rules in
+[utils/batteryZones.js](src/utils/batteryZones.js) (tested; `useBatteryRules` re-exports `isMinuteInZone` and uses its
+`hasOverlap`) never count an overlap with an Auto zone, a click opens the manual zone before the Auto one around it,
+and drag-to-create and the smart selection fit around manual zones only (so to add a zone inside an all-day Auto zone,
+drag across it; a click opens the Auto zone). Since the chart cannot start a zone on top of manual ones, an Auto zone
+is added from the zones list (**Add auto zone**: 00:00 to 00:00, which resolves to the whole day here and in the app's
+`BatteryZoneResolver`, keeping at least 20%). On the chart an Auto zone is drawn first, in `--color-auto` (a fixed
+indigo in `index.html`, never red or green), as a wash that is stronger below its floor line, labelled "Auto, keeps at
+least 20%", with no arrow ([utils/batteryZonesCanvas.js](src/utils/batteryZonesCanvas.js), smoke-tested), and
+it never starts a manual zone's trajectory. The zones list labels and colours it the same way. `GET battery-plan` also
+carries the plan's `slots` (every half hour from now to the end of tomorrow), read by `normaliseAutoPlan` in
+[utils/autoPlan.js](src/utils/autoPlan.js) (tested, GMT and BST days and midnight), separately from the VPP lines.
+Only what is still to come is drawn: on the Battery % chart a dashed "Planned battery %" line from the battery's
+charge now (the live SignalR reading, else today's last) through each slot's planned end, and the strip carried on
+past now in lighter fills with a dashed outline (`drawPlannedStrip`; consecutive slots with the same action and reason
+merged, tooltip "Planned: Charging", the stretch's times and the reason); on the hourly energy chart the plan's solar
+and house use per hour as faint outlined "Forecast solar" and "Forecast use" bars in the same stack, only in hours
+with no real data yet (the current hour shows the forecast for the rest of it). Because the plan reaches into
+tomorrow, the day navigation now goes **one day ahead while the plan reaches it**; a future day loads prices, zones,
+VPP events and the plan, never battery or energy history, and never asks the app to backfill. Only the zone editor
+has been seen rendered; the Auto zone on the chart, the planned line and strip and the forecast bars have not yet been
+drawn against real data.
+
+**VPP earnings in costs.** Energy history points (hours, and the days from `energy-history-range`) carry
+`vppExportKwh` (net export during VPP export events) and `vppEarningsPence` (an estimate: Axle pays on smart meter
+readings). `loadDailyEnergy` and `loadMonthlyEnergy` in `BatteryView.vue` carry and sum them, the cost table
+(`EnergyTable.vue`, cost variant) has a **VPP** column after Export with Net = import − export − VPP, and the cost
+charts, which draw one net bar per period, take VPP off the net and say how much of it was VPP in the tooltip, marked
+estimated.
 
 ## Conventions
 

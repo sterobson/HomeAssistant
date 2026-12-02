@@ -1033,6 +1033,16 @@ may need the "SolaX Cloud Remote Upgrade Declaration", requested from info@solax
 from SolaX support is the other route. Upgrades restart the inverter, and SolaX's UK export-limiting article lists
 export settings to re-check after a firmware update. See [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
 
+**What the battery and panels can do** (read from the recorder and the stored energy history, 2026-12-01; the battery
+code's constants are set from these):
+- **Export limit:** `number.solax_inverter_export_control_user_limit` is 3680 W. It binds: in 14 days of November, grid
+  export never went above about 3.7 kW, even with the battery discharging at 8.4 kW (the car took the rest).
+- **Self-use floor:** `number.solax_inverter_selfuse_discharge_min_soc` is 20%. The battery is 20.4 kWh (device settings).
+- **Panels in summer:** up to 6.4 kWh of solar in an hour (21 June 2026), so on sunny days export sat pinned at 3.7 kW
+  from 06:00 to 19:00 and the battery took the rest. Daily solar averaged 43 kWh in July and 7 kWh in November.
+  The array's size and orientation are not recorded anywhere.
+- **House use:** without the car, about 12.5 kWh a day (Mar–Nov 2026); the car's sessions add ~39 kWh each.
+
 **Car charging: Octopus plans a fixed amount, not "to the target"** (read from the recorder, 2026-11-24, after
 the owner reported the car "did not charge to 100%" overnight on Sunday 22 Nov). The Hypervolt Home 3 Pro is
 in activation mode `Octopus`, so Octopus Intelligent decides when it charges. It does this by switching

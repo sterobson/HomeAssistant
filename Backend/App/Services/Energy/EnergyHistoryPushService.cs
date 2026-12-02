@@ -1,3 +1,4 @@
+using HomeAssistant.Services.Energy.Vpp;
 using HomeAssistant.Shared;
 using System.Collections.Generic;
 using System.Threading;
@@ -15,6 +16,7 @@ internal class EnergyHistoryPushService
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<EnergyHistoryPushService> _logger;
     private readonly IGracefulShutdownService _shutdownService;
+    private readonly IVppEventSource _vppEvents;
 
     public EnergyHistoryPushService(
         HistoryService historyService,
@@ -24,8 +26,10 @@ internal class EnergyHistoryPushService
         WebSynchronisationConfiguration configuration,
         TimeProvider timeProvider,
         ILogger<EnergyHistoryPushService> logger,
-        IGracefulShutdownService shutdownService)
+        IGracefulShutdownService shutdownService,
+        IVppEventSource vppEvents)
     {
+        _vppEvents = vppEvents;
         _historyService = historyService;
         _rateHistory = rateHistory;
         _deviceSettings = deviceSettings;
@@ -182,16 +186,54 @@ internal class EnergyHistoryPushService
                 exportCostPence = IntegrateCostPence(await gridExportTask, exportRates.Entries, fromUtc, toUtc);
             }
 
-            await _apiClient.PostEnergyHourAsync(_configuration.HouseId, date, hour, gridKwh, batteryKwh, solarKwh, houseKwh, importCostPence, exportCostPence);
+            double vppExportKwh = VppNetExportKwh(await gridExportTask, await gridImportTask,
+                _vppEvents.EventsBetween(fromUtc, toUtc), fromUtc, toUtc);
+            double vppEarningsPence = vppExportKwh * VppPencePerKwh;
+
+            await _apiClient.PostEnergyHourAsync(_configuration.HouseId, date, hour, gridKwh, batteryKwh, solarKwh, houseKwh, importCostPence, exportCostPence,
+                Math.Round(vppExportKwh, 4), Math.Round(vppEarningsPence, 2));
 
             _logger.LogInformation(
-                "Pushed energy hour {Hour} for {Date}: solar={Solar:F3} battery={Battery:F3} grid={Grid:F3} house={House:F3} kWh, importCost={ImportCost:F2}p exportCost={ExportCost:F2}p",
-                hour, date, solarKwh, batteryKwh, gridKwh, houseKwh, importCostPence, exportCostPence);
+                "Pushed energy hour {Hour} for {Date}: solar={Solar:F3} battery={Battery:F3} grid={Grid:F3} house={House:F3} kWh, importCost={ImportCost:F2}p exportCost={ExportCost:F2}p vpp={VppEarnings:F2}p",
+                hour, date, solarKwh, batteryKwh, gridKwh, houseKwh, importCostPence, exportCostPence, vppEarningsPence);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error pushing energy history for hour {Hour} on {Date}", hour, date);
         }
+    }
+
+    /// <summary>What Axle pays per kWh exported during an export event (axle.energy, read 2026-11-26).</summary>
+    internal const double VppPencePerKwh = 100;
+
+    /// <summary>
+    /// Net kWh exported during Axle export events (not opted out) within [fromUtc, toUtc): for each event, export minus
+    /// import over the part of it inside the window, never below zero. Axle pays on the smart meter's net export over
+    /// the event (FoxESS forum reports, 2026), so energy imported in the window counts against it. An estimate: the
+    /// inverter's readings, not the meter's.
+    /// </summary>
+    internal static double VppNetExportKwh(IReadOnlyList<NumericHistoryEntry> gridExport, IReadOnlyList<NumericHistoryEntry> gridImport,
+        IReadOnlyList<VppEvent> events, DateTime fromUtc, DateTime toUtc)
+    {
+        double total = 0;
+        foreach (VppEvent vppEvent in events)
+        {
+            if (vppEvent.Direction != VppEventDirection.Export || vppEvent.OptedOut)
+            {
+                continue;
+            }
+
+            DateTime from = vppEvent.Start.UtcDateTime > fromUtc ? vppEvent.Start.UtcDateTime : fromUtc;
+            DateTime to = vppEvent.End.UtcDateTime < toUtc ? vppEvent.End.UtcDateTime : toUtc;
+            if (to <= from)
+            {
+                continue;
+            }
+
+            total += Math.Max(0, IntegrateToKwh(gridExport, from, to) - IntegrateToKwh(gridImport, from, to));
+        }
+
+        return total;
     }
 
     /// <summary>

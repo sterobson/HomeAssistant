@@ -2,6 +2,10 @@ using HomeAssistant.apps.Energy;
 using HomeAssistant.Devices.Batteries;
 using HomeAssistant.Devices.CarChargers;
 using HomeAssistant.Devices.Meters;
+using HomeAssistant.Services.Energy.Auto;
+using HomeAssistant.Services.Energy.Vpp;
+using HomeAssistant.Shared;
+using HomeAssistant.Shared.Energy;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reactive.Concurrency;
@@ -22,6 +26,40 @@ internal class BatteryControlService
     private readonly IElectricityRatesReader _ratesReader;
     private readonly IDeviceSettingsPersistenceService _deviceSettingsPersistence;
     private readonly IGracefulShutdownService _shutdownService;
+    private readonly IVppEventSource _vppEvents;
+
+    /// <summary>
+    /// What the house is assumed to draw from the battery while waiting for, and during, a VPP event. A round, slightly
+    /// high figure: holding a little too much back costs ~12p a kWh, running short costs ~£1.
+    /// </summary>
+    internal const double VppHouseLoadKw = 1.0;
+
+    /// <summary>
+    /// How fast the battery is assumed to charge when the planner works out how late it can leave charging. The
+    /// battery has been seen taking 8.4 kW, but the car charger takes headroom from it, so this is cautious.
+    /// </summary>
+    internal const double VppMaxChargeKw = 5.0;
+
+    /// <summary>Used when the export limit cannot be read: the value set on the inverter on 2026-12-01.</summary>
+    internal const double VppDefaultExportLimitW = 3680;
+
+    /// <summary>Used when device settings give no <c>minDischargePercent</c>: the inverter's own self-use floor on 2026-12-01.</summary>
+    internal const double VppDefaultFloorPercent = 20;
+
+    private readonly IAutoPlanService _autoPlans;
+    private AutoPlan? _publishedAutoPlan;
+    private VppEvent? _lastPlanEvent;
+    private VppBatteryFacts? _lastPlanFacts;
+    private IReadOnlyList<PricePoint>? _lastPlanPrices;
+    private readonly IBatteryDecisionApiClient _decisionApi;
+    private readonly WebSynchronisationConfiguration _webConfiguration;
+    private readonly List<BatteryDecisionDto> _pendingDecisions = [];
+    private DateTimeOffset? _publishedPlanEventStart;
+    private DateTimeOffset _publishedPlanAt = DateTimeOffset.MinValue;
+    private readonly List<IDisposable> _vppTriggers = [];
+    private bool _vppHolding;
+    private VppPlanAction _previousVppAction = VppPlanAction.None;
+    private DateTimeOffset? _vppCarWarnedFor;
 
     private BatteryZoneRules _currentRules = new();
     private List<EnergyRate> _cachedImportRates = [];
@@ -54,8 +92,16 @@ internal class BatteryControlService
                                  IBatteryRulesPersistenceService rulesPersistence,
                                  IElectricityRatesReader ratesReader,
                                  IDeviceSettingsPersistenceService deviceSettingsPersistence,
-                                 IGracefulShutdownService shutdownService)
+                                 IGracefulShutdownService shutdownService,
+                                 IVppEventSource vppEvents,
+                                 IBatteryDecisionApiClient decisionApi,
+                                 WebSynchronisationConfiguration webConfiguration,
+                                 IAutoPlanService autoPlans)
     {
+        _autoPlans = autoPlans;
+        _vppEvents = vppEvents;
+        _decisionApi = decisionApi;
+        _webConfiguration = webConfiguration;
         _scheduler = scheduler;
         _electricityMeter = electricityMeter;
         _homeBattery = homeBattery;
@@ -153,6 +199,22 @@ internal class BatteryControlService
                 _logger.LogError(ex, "Error handling battery use mode change");
             }
         });
+
+        // A VPP event announced, changed or cancelled: re-plan now, and act at its exact start and end rather than at
+        // the next 10-minute check (an event is often only an hour long).
+        _vppEvents.EventsChanged += async () =>
+        {
+            try
+            {
+                ScheduleVppTriggers();
+                await SetBatteryState("VPP events changed");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error handling a VPP event change");
+            }
+        };
+        ScheduleVppTriggers();
 
         // Listen for the import unit rate changing
         _electricityMeter.OnCurrentRatePerKwhChanged(async change =>
@@ -305,6 +367,13 @@ internal class BatteryControlService
                 continue;
             }
 
+            // Priority 0: any manual zone overrides an Auto zone, so a zone drawn by hand always wins.
+            if ((zone.Action == BatteryZoneAction.Auto) != (best.Action == BatteryZoneAction.Auto))
+            {
+                if (best.Action == BatteryZoneAction.Auto) best = zone;
+                continue;
+            }
+
             // Priority 1: Smart zones override fixed zones
             if (zone.IsSmart != best.IsSmart)
             {
@@ -354,7 +423,7 @@ internal class BatteryControlService
 
             // Graduated target: interpolate from initial battery % toward target over zone duration
             double effectiveTargetPercent = activeZone?.TargetPercent ?? 0;
-            if (activeZone != null && activeZone.GraduatedTarget && homeBatteryChargePct.HasValue)
+            if (activeZone != null && activeZone.GraduatedTarget && activeZone.Action != BatteryZoneAction.Auto && homeBatteryChargePct.HasValue)
             {
                 // Only capture the initial percent when first entering this zone
                 if (activeZoneRuleId != _previousActiveZoneRuleId || !_graduatedInitialPercent.HasValue)
@@ -369,6 +438,27 @@ internal class BatteryControlService
                 int totalDuration = activeZone.EndMinutes - activeZone.StartMinutes;
                 double progress = Math.Clamp((double)elapsed / totalDuration, 0.0, 1.0);
                 effectiveTargetPercent = _graduatedInitialPercent.Value + (activeZone.TargetPercent - _graduatedInitialPercent.Value) * progress;
+            }
+
+            // An Axle VPP event: while one is coming the zones may not export what it needs, and the plan may charge or
+            // hold the battery for it; while an export event runs, it discharges whatever the zones say.
+            VppPlan vppPlan = await BuildVppPlanAsync(homeBatteryChargePct);
+            bool isAuto = activeZone?.Action == BatteryZoneAction.Auto;
+            if (isAuto && vppPlan.Action != VppPlanAction.Discharge)
+            {
+                // The Auto plan prices VPP events itself; only the discharge during an event is laid over it.
+                vppPlan = VppPlan.Nothing("Auto zone: the plan prepares for VPP events itself");
+            }
+
+            double zoneOwnTargetPercent = effectiveTargetPercent;
+            if (vppPlan.Action is VppPlanAction.Reserve or VppPlanAction.Hold or VppPlanAction.Charge
+                && activeZone?.Action == BatteryZoneAction.Export)
+            {
+                effectiveTargetPercent = Math.Max(effectiveTargetPercent, vppPlan.ReservePercent);
+            }
+            else if (vppPlan.Action == VppPlanAction.Charge && activeZone?.Action == BatteryZoneAction.Import)
+            {
+                effectiveTargetPercent = Math.Max(effectiveTargetPercent, vppPlan.TargetPercent);
             }
 
             bool isBatteryAtTarget = true;
@@ -446,9 +536,26 @@ internal class BatteryControlService
                 desiredHomeBatteryState = BatteryState.NormalTOU;
             }
 
+            // An Auto zone: the plan for now decides.
+            PlannedSlot? autoSlot = null;
+            if (isAuto && homeBatteryChargePct.HasValue)
+            {
+                autoSlot = await GetAutoSlotAsync(activeZone!, resolvedZones, homeBatteryChargePct.Value, currentHomeBatteryState,
+                    isCarCharging, force: isCarCharging != _previousIsCarCharging);
+                if (autoSlot != null)
+                {
+                    desiredHomeBatteryState = ToBatteryState(autoSlot.Action, isCarCharging);
+                }
+            }
+
+            BatteryState zoneDesiredState = desiredHomeBatteryState;
+            desiredHomeBatteryState = ApplyVppPlan(vppPlan, desiredHomeBatteryState, currentHomeBatteryState, homeBatteryChargePct, isCarCharging);
+
             if (desiredHomeBatteryState != currentHomeBatteryState)
             {
                 _homeBattery.SetHomeBatteryState(desiredHomeBatteryState);
+                RecordDecision(desiredHomeBatteryState, zoneDesiredState, vppPlan, activeZone, zoneOwnTargetPercent,
+                    effectiveTargetPercent, homeBatteryChargePct, isCarCharging, autoSlot);
 
                 _logger.LogInformation(
                     "Battery state changed:\n" +
@@ -458,6 +565,7 @@ internal class BatteryControlService
                     " * Current unit price £{CurrentUnitPriceRate} (was £{PreviousUnitPriceRate})\n" +
                     " * Hypervolt current {HypervoltCurrent}A\n" +
                     " * Zone rules: {ZoneRuleCount}, resolved zones: {ResolvedZoneCount}\n" +
+                    " * VPP: {VppPlan}\n" +
                     " * Triggered by {TriggeredBy}",
                     homeBatteryChargePct?.ToString("F0"),
                     _previousHomeBatteryChargePct?.ToString("F0"),
@@ -471,6 +579,7 @@ internal class BatteryControlService
                     hypervoltCurrent.ToString("F0"),
                     _currentRules.Rules.Count,
                     resolvedZones.Count,
+                    vppPlan.Reason,
                     trigger
                 );
             }
@@ -485,6 +594,391 @@ internal class BatteryControlService
         finally
         {
             _setBatteryStateSemaphore.Release();
+        }
+    }
+
+    private async Task<VppPlan> BuildVppPlanAsync(double? stateOfChargePercent)
+    {
+        DateTimeOffset nowUtc = _timeProvider.GetUtcNow();
+        VppEvent? nextEvent = _vppEvents.NextEvent(nowUtc);
+        if (nextEvent == null)
+        {
+            (_lastPlanEvent, _lastPlanFacts, _lastPlanPrices) = (null, null, null);
+            PublishPlanIfDue(null, null, null);
+            return VppPlan.Nothing("no event");
+        }
+
+        DeviceSettingsDto? settings = await _deviceSettingsPersistence.GetSettingsAsync();
+        double floorPercent = settings?.Battery?.MinDischargePercent ?? VppDefaultFloorPercent;
+        double exportLimitW = _homeBattery.MaximumExportRateW > 0 ? _homeBattery.MaximumExportRateW : VppDefaultExportLimitW;
+        VppBatteryFacts facts = new(_homeBattery.BatteryCapacitykWh, exportLimitW, floorPercent, VppHouseLoadKw, VppMaxChargeKw);
+        List<PricePoint> prices = BuildPricePoints();
+        (_lastPlanEvent, _lastPlanFacts, _lastPlanPrices) = (nextEvent, facts, prices);
+        PublishPlanIfDue(nextEvent, facts, prices);
+
+        if (!stateOfChargePercent.HasValue)
+        {
+            return VppPlan.Nothing("battery charge unknown");
+        }
+
+        VppPlan plan = VppEventPlanner.Plan(nowUtc, nextEvent, stateOfChargePercent.Value, prices, facts, _timeProvider.LocalTimeZone);
+        if (plan.Action != _previousVppAction)
+        {
+            _logger.LogInformation("VPP plan: {Action}, {Reason}", plan.Action, plan.Reason);
+            _previousVppAction = plan.Action;
+        }
+
+        return plan;
+    }
+
+    /// <summary>The cached pricing slots (yesterday to tomorrow, minutes from today's local midnight) as instants.</summary>
+    private List<PricePoint> BuildPricePoints()
+    {
+        TimeZoneInfo zone = _timeProvider.LocalTimeZone;
+        DateTime localMidnight = _timeProvider.GetLocalNow().DateTime.Date;
+        List<PricePoint> points = [];
+        foreach (PricingSlot slot in GetExtendedPricingSlots())
+        {
+            DateTime local = localMidnight.AddMinutes(slot.TimeMinutes);
+            if (zone.IsInvalidTime(local))
+            {
+                local = local.AddHours(1);
+            }
+
+            points.Add(new PricePoint(new DateTimeOffset(TimeZoneInfo.ConvertTimeToUtc(local, zone), TimeSpan.Zero), slot.ImportPrice, slot.ExportPrice));
+        }
+
+        return points;
+    }
+
+    /// <summary>
+    /// Lays the VPP plan over what the zones decided. During an export event it discharges to the floor, whatever the
+    /// zones and the car say; before one it may charge, or stop the battery to keep the reserve.
+    /// </summary>
+    private BatteryState ApplyVppPlan(VppPlan plan, BatteryState zoneState, BatteryState currentState, double? stateOfChargePercent, bool isCarCharging)
+    {
+        if (!stateOfChargePercent.HasValue)
+        {
+            return zoneState;
+        }
+
+        double soc = stateOfChargePercent.Value;
+        BatteryState idle = isCarCharging ? BatteryState.Stopped : BatteryState.NormalTOU;
+
+        switch (plan.Action)
+        {
+            case VppPlanAction.Discharge:
+                _vppHolding = false;
+                if (isCarCharging && plan.Event != null && _vppCarWarnedFor != plan.Event.Start)
+                {
+                    _logger.LogWarning("The car is charging during a VPP export event: the battery feeds the car first, so little reaches the grid and the event earns less");
+                    _vppCarWarnedFor = plan.Event.Start;
+                }
+
+                bool keepDischarging = currentState == BatteryState.ForceDischarging && soc > plan.TargetPercent;
+                bool startDischarging = soc >= plan.TargetPercent + HysteresisPercent;
+                return keepDischarging || startDischarging ? BatteryState.ForceDischarging : idle;
+
+            case VppPlanAction.Charge:
+                _vppHolding = false;
+                if (currentState == BatteryState.ForceCharging ? soc < plan.TargetPercent : soc <= plan.TargetPercent - 1)
+                {
+                    return BatteryState.ForceCharging;
+                }
+
+                // Close enough not to start charging: keep what there is instead.
+                return zoneState == BatteryState.ForceCharging ? zoneState : BatteryState.Stopped;
+
+            case VppPlanAction.Hold:
+                if (zoneState == BatteryState.ForceCharging)
+                {
+                    return zoneState;
+                }
+
+                _vppHolding = true;
+                return BatteryState.Stopped;
+
+            case VppPlanAction.Reserve:
+                // Having stopped at what the event needs, don't start drawing on it again until a little above it, or
+                // the battery would flip between stopped and self-use as the figure shrinks towards the event.
+                if (_vppHolding && currentState == BatteryState.Stopped && zoneState != BatteryState.ForceCharging
+                    && soc < plan.HoldPercent + HysteresisPercent)
+                {
+                    return BatteryState.Stopped;
+                }
+
+                _vppHolding = false;
+                return zoneState;
+
+            default:
+                _vppHolding = false;
+                return zoneState;
+        }
+    }
+
+    /// <summary>
+    /// Records a change of commanded state and why, for the battery page's history strip (owner, 2026-12-01). The VPP is
+    /// the cause when it changed the zones' decision, or kept an export zone from exporting.
+    /// </summary>
+    private void RecordDecision(BatteryState state, BatteryState zoneState, VppPlan plan, ResolvedZone? activeZone,
+        double zoneOwnTargetPercent, double effectiveTargetPercent, double? soc, bool isCarCharging, PlannedSlot? autoSlot)
+    {
+        bool vppHeldAnExportZone = activeZone?.Action == BatteryZoneAction.Export && effectiveTargetPercent > zoneOwnTargetPercent
+            && soc > zoneOwnTargetPercent && state != BatteryState.ForceDischarging;
+        string cause;
+        string reason;
+        if (state != zoneState || vppHeldAnExportZone)
+        {
+            cause = "vpp";
+            reason = plan.Reason;
+        }
+        else if (autoSlot != null)
+        {
+            cause = "auto";
+            reason = isCarCharging && autoSlot.Action is AutoAction.SelfUse or AutoAction.Export
+                ? "Battery paused while the car charges"
+                : autoSlot.Reason;
+        }
+        else if (activeZone != null)
+        {
+            cause = "zone";
+            string action = activeZone.Action == BatteryZoneAction.Import ? "charge" : "export";
+            reason = $"Battery rule: {action} to {effectiveTargetPercent:F0}% between {FormatMinutes(activeZone.StartMinutes)} and {FormatMinutes(activeZone.EndMinutes)}";
+        }
+        else if (isCarCharging)
+        {
+            cause = "car";
+            reason = "Battery paused while the car charges";
+        }
+        else
+        {
+            cause = "default";
+            reason = "No battery rule active: normal self-use";
+        }
+
+        BatteryDecisionDto decision = new()
+        {
+            At = _timeProvider.GetUtcNow().UtcDateTime.ToString("O"),
+            State = state.ToString(),
+            Cause = cause,
+            Reason = reason,
+            ZoneRuleId = activeZone?.RuleId,
+            VppEventStart = cause == "vpp" ? plan.Event?.Start.UtcDateTime.ToString("O") : null,
+            BatteryPercent = soc
+        };
+
+        lock (_pendingDecisions)
+        {
+            _pendingDecisions.Add(decision);
+        }
+
+        _ = FlushDecisionsAsync();
+    }
+
+    private static string FormatMinutes(int minutes) => $"{minutes % 1440 / 60:00}:{minutes % 60:00}";
+
+    private async Task FlushDecisionsAsync()
+    {
+        if (string.IsNullOrEmpty(_webConfiguration.HouseId))
+        {
+            return;
+        }
+
+        List<BatteryDecisionDto> toSend;
+        lock (_pendingDecisions)
+        {
+            if (_pendingDecisions.Count == 0)
+            {
+                return;
+            }
+
+            toSend = [.. _pendingDecisions];
+            _pendingDecisions.Clear();
+        }
+
+        if (!await _decisionApi.PostDecisionsAsync(_webConfiguration.HouseId, toSend))
+        {
+            // Kept for the next change; a short gap in a history strip is all that is lost if the app restarts first.
+            lock (_pendingDecisions)
+            {
+                _pendingDecisions.InsertRange(0, toSend.TakeLast(100));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Publishes the reserve and hold levels from now to the next event, for the chart: when the event changes, and at
+    /// most every 15 minutes while one is coming (the levels fall as the event nears). Once there is no event, publishes
+    /// an empty plan once.
+    /// </summary>
+    private void PublishPlanIfDue(VppEvent? nextEvent, VppBatteryFacts? facts, IReadOnlyList<PricePoint>? prices)
+    {
+        if (string.IsNullOrEmpty(_webConfiguration.HouseId))
+        {
+            return;
+        }
+
+        DateTimeOffset now = _timeProvider.GetUtcNow();
+        DateTimeOffset? eventStart = nextEvent?.Start;
+        AutoPlan? auto = _currentRules.Rules.Any(r => r.Action == BatteryZoneAction.Auto) ? _autoPlans.Latest : null;
+        bool changed = eventStart != _publishedPlanEventStart;
+        bool autoChanged = auto != _publishedAutoPlan
+            && (auto == null || _publishedAutoPlan == null || now - _publishedPlanAt >= TimeSpan.FromMinutes(5));
+        bool stale = eventStart != null && now - _publishedPlanAt >= TimeSpan.FromMinutes(15);
+        if (!changed && !autoChanged && !stale)
+        {
+            return;
+        }
+
+        _publishedPlanEventStart = eventStart;
+        _publishedPlanAt = now;
+        _publishedAutoPlan = auto;
+
+        BatteryPlanDto plan = new() { GeneratedAt = now.UtcDateTime.ToString("O") };
+        if (auto != null && _homeBattery.BatteryCapacitykWh > 0)
+        {
+            double capacity = _homeBattery.BatteryCapacitykWh;
+            plan.Slots = [.. auto.Slots.Select(s => new BatteryPlanSlotDto
+            {
+                At = s.Start.UtcDateTime.ToString("O"),
+                Hours = Math.Round(s.Hours, 3),
+                Action = s.Action switch
+                {
+                    AutoAction.Charge => "charge",
+                    AutoAction.Hold => "hold",
+                    AutoAction.Export => "export",
+                    AutoAction.FeedIn => "feedIn",
+                    _ => "selfUse",
+                },
+                SocPercent = Math.Round(s.SocEndKwh / capacity * 100, 1),
+                SolarKwh = Math.Round(s.SolarKwh, 3),
+                LoadKwh = Math.Round(s.LoadKwh, 3),
+                ImportKwh = Math.Round(s.ImportKwh, 3),
+                ExportKwh = Math.Round(s.ExportKwh, 3),
+                ClippedKwh = Math.Round(s.ClippedKwh, 3),
+                Reason = s.Reason
+            })];
+        }
+        if (nextEvent != null && facts != null && prices != null)
+        {
+            plan.Event = new VppEventDto
+            {
+                Start = nextEvent.Start.UtcDateTime.ToString("O"),
+                End = nextEvent.End.UtcDateTime.ToString("O"),
+                Direction = nextEvent.Direction == VppEventDirection.Export ? "export" : "import",
+                OptedOut = nextEvent.OptedOut
+            };
+            plan.Points = [.. VppEventPlanner.Forecast(now, nextEvent, prices, facts, TimeSpan.FromMinutes(15))
+                .Select(p => new BatteryPlanPointDto
+                {
+                    At = p.At.UtcDateTime.ToString("O"),
+                    ReservePercent = Math.Round(p.ReservePercent, 1),
+                    HoldPercent = Math.Round(p.HoldPercent, 1)
+                })];
+        }
+
+        _ = _decisionApi.PostPlanAsync(_webConfiguration.HouseId, plan);
+    }
+
+    /// <summary>
+    /// The Auto plan's slot for now. Slots outside the Auto zone follow the battery rule there (no rule: self-use);
+    /// the Auto zone's target is the least charge the plan keeps.
+    /// </summary>
+    private async Task<PlannedSlot?> GetAutoSlotAsync(ResolvedZone autoZone, List<ResolvedZone> zones, double soc, BatteryState state,
+        bool isCarCharging, bool force)
+    {
+        double capacity = _homeBattery.BatteryCapacitykWh;
+        if (capacity <= 0)
+        {
+            return null;
+        }
+
+        DateTimeOffset nowUtc = _timeProvider.GetUtcNow();
+        DateTime localMidnight = _timeProvider.GetLocalNow().DateTime.Date;
+        double floor = autoZone.TargetPercent > 0 ? autoZone.TargetPercent : VppDefaultFloorPercent;
+
+        SlotRule RuleAt(DateTime local)
+        {
+            int minute = (int)Math.Floor((local - localMidnight).TotalMinutes) % 1440;
+            ResolvedZone? zone = FindBestZone(zones, minute < 0 ? minute + 1440 : minute);
+            return zone?.Action switch
+            {
+                BatteryZoneAction.Auto => new SlotRule.Free(),
+                BatteryZoneAction.Import => new SlotRule.ChargeTo(capacity * zone.TargetPercent / 100),
+                BatteryZoneAction.Export => new SlotRule.ExportTo(capacity * zone.TargetPercent / 100),
+                _ => new SlotRule.SelfUseOnly(),
+            };
+        }
+
+        AutoAction current = state switch
+        {
+            BatteryState.ForceCharging => AutoAction.Charge,
+            BatteryState.ForceDischarging => AutoAction.Export,
+            BatteryState.Stopped => AutoAction.Hold,
+            BatteryState.FeedInPriority => AutoAction.FeedIn,
+            _ => AutoAction.SelfUse,
+        };
+
+        double exportLimitW = _homeBattery.MaximumExportRateW > 0 ? _homeBattery.MaximumExportRateW : VppDefaultExportLimitW;
+        AutoPlanRequest request = new(nowUtc, soc, current, floor, BuildPricePoints(), _vppEvents.EventsBetween(nowUtc, nowUtc.AddDays(2)),
+            RuleAt, isCarCharging, capacity, exportLimitW, VppMaxChargeKw, AutoDischargeKw);
+        AutoPlan? plan = await _autoPlans.GetPlanAsync(request, force);
+        PublishPlanIfDue(_lastPlanEvent, _lastPlanFacts, _lastPlanPrices);
+        return plan?.First;
+    }
+
+    /// <summary>The inverter's own limit on discharge (SolaX X1-IES-8.0kW).</summary>
+    internal const double AutoDischargeKw = 8.0;
+
+    /// <summary>An Auto action as a battery state. The battery never feeds the car: while it charges, only charging or stopping.</summary>
+    internal static BatteryState ToBatteryState(AutoAction action, bool isCarCharging) => action switch
+    {
+        AutoAction.Charge => BatteryState.ForceCharging,
+        AutoAction.Hold => BatteryState.Stopped,
+        AutoAction.Export => isCarCharging ? BatteryState.Stopped : BatteryState.ForceDischarging,
+        AutoAction.FeedIn => isCarCharging ? BatteryState.Stopped : BatteryState.FeedInPriority,
+        _ => isCarCharging ? BatteryState.Stopped : BatteryState.NormalTOU,
+    };
+
+    /// <summary>Re-evaluates at the next event's start and end, so an event does not wait for the 10-minute check.</summary>
+    private void ScheduleVppTriggers()
+    {
+        foreach (IDisposable trigger in _vppTriggers)
+        {
+            trigger.Dispose();
+        }
+
+        _vppTriggers.Clear();
+
+        DateTimeOffset now = _timeProvider.GetUtcNow();
+        VppEvent? next = _vppEvents.NextEvent(now);
+        if (next == null)
+        {
+            return;
+        }
+
+        foreach ((DateTimeOffset at, string trigger) in new[] { (next.Start, "VPP event starting"), (next.End, "VPP event ending") })
+        {
+            if (at <= now)
+            {
+                continue;
+            }
+
+            _vppTriggers.Add(_scheduler.Schedule(at - now + TimeSpan.FromSeconds(1), async () =>
+            {
+                try
+                {
+                    await SetBatteryState(trigger);
+                    if (trigger == "VPP event ending")
+                    {
+                        ScheduleVppTriggers();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Error at a VPP event boundary");
+                }
+            }));
         }
     }
 

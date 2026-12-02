@@ -20,7 +20,7 @@
           @click="emit('edit', item.rule.id)"
         >
           <div class="zone-item-action">
-            <span class="action-label">{{ actionLabel(item.rule.action) }} to {{ item.rule.targetPercent }}%</span>
+            <span class="action-label">{{ zoneActionLabel(item.rule) }}</span>
             <span class="rule-type">{{ describeRuleType(item.rule) }}</span>
           </div>
           <div class="zone-item-times">
@@ -31,6 +31,12 @@
           </div>
         </button>
       </div>
+
+      <!-- An Auto zone may cover manual zones, which the chart's click and drag cannot start, so it is added here:
+           all day (00:00 to 00:00) by default, editable like any zone. -->
+      <div class="zones-list-footer">
+        <button type="button" class="add-auto-btn" @click="emit('add-auto')">Add auto zone</button>
+      </div>
     </div>
   </div>
 </template>
@@ -38,6 +44,7 @@
 <script setup>
 import { computed } from 'vue'
 import { formatMinutesAsTime } from '../utils/time.js'
+import { zoneActionLabel } from '../utils/batteryZones.js'
 
 const props = defineProps({
   rules: {
@@ -54,13 +61,7 @@ const props = defineProps({
   }
 })
 
-const emit = defineEmits(['cancel', 'edit'])
-
-function actionLabel(action) {
-  if (action === 'import') return 'Import'
-  if (action === 'export') return 'Export'
-  return action
-}
+const emit = defineEmits(['cancel', 'edit', 'add-auto'])
 
 const ruleTypeLabels = {
   'fixed-time': 'Fixed time',
@@ -224,6 +225,10 @@ const items = computed(() => {
   border-left-color: #27ae60;
 }
 
+.zone-item.action-auto {
+  border-left-color: var(--color-auto, #7986cb);
+}
+
 .zone-item-action {
   display: flex;
   flex-direction: column;
@@ -265,6 +270,29 @@ const items = computed(() => {
   font-size: 0.78rem;
   font-variant-numeric: tabular-nums;
   color: var(--text-primary);
+}
+
+.zones-list-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding: 0.6rem 1rem 0.9rem;
+  border-top: 1px solid var(--border-color);
+}
+
+.add-auto-btn {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  border: 1px solid var(--border-color);
+  border-left: 4px solid var(--color-auto, #7986cb);
+  border-radius: 8px;
+  padding: 0.45rem 0.9rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.add-auto-btn:hover {
+  background: var(--bg-secondary);
 }
 
 .not-active {

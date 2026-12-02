@@ -100,7 +100,15 @@ in the schedules blob are synthesized into the response with the default name
 | POST | `battery-history-replace` | Replace a range |
 | GET/POST | `battery-pricing` | Octopus price history |
 | GET/POST | `battery-rules` | Battery zone rules |
-| GET | `energy-history` | One day of hourly energy data |
+| GET | `vpp-events` | Axle VPP grid events overlapping `from`–`to` (ISO 8601; default 31 days ago to 2 days ahead, at most 400 days): `{ events: [{ start, end, direction, optedOut, cancelled, firstSeen, updatedAt }] }` (since 2026-12-01) |
+| POST | `vpp-events` | The NetDaemon app uploads each event it sees from Axle, `{ events: [...] }`; stored by start time, so a re-upload replaces |
+| GET | `axle-status` | The house's app's Axle status: `{ publicKey, tokenSource, tokenSetAt, lastPollAt, lastPollOk, lastError, reportedAt, pendingToken }` (since 2026-12-01) |
+| POST | `axle-status` | From the NetDaemon app, after each Axle poll; broadcasts `axle-status-changed` |
+| POST | `axle-token` | From the website: `{ encryptedToken }`, the Axle token encrypted in the browser to the app's `publicKey` (RSA-OAEP SHA-256); `""` removes it. Stored only encrypted; broadcasts `axle-token-set` (no payload) |
+| GET | `axle-token` | For the app: the stored `{ encryptedToken, setAt }`, or 204 |
+| GET/POST | `battery-decisions` | What the battery controller told the inverter and why: `{ decisions: [{ at, state, cause, reason, zoneRuleId, vppEventStart, batteryPercent }] }`; GET takes `from`/`to` (≤ 40 days) and adds the decision in force at `from`. POST from the app broadcasts `battery-decisions-changed` |
+| GET/POST | `battery-plan` | The controller's plan: for the next VPP event, `{ generatedAt, event, points: [{ at, reservePercent, holdPercent }] }` every 15 minutes to its start; and, with an Auto zone, `slots: [{ at, hours, action, socPercent, solarKwh, loadKwh, importKwh, exportKwh, clippedKwh, reason }]` every half hour to the end of tomorrow (204 if none). POST from the app broadcasts `battery-plan-changed` |
+| GET | `energy-history` | One day of hourly energy data. Each hour also carries `vppExportKwh` (net kWh exported during Axle export events) and `vppEarningsPence` (that × 100p, an estimate), since 2026-12-01; older hours lack them |
 | GET | `energy-history-range` | A date range |
 | POST | `energy-history` | Push one hour |
 | POST | `energy-history-replace` | Replace one day |
@@ -193,6 +201,16 @@ press, which keeps the belief, is not a change). Inferred rows are a backfill wo
 (`tools/ha/boiler-history-backfill.cjs`, which never writes at or after the app's first own row and replaces its own
 earlier rows on each `--apply`).
 
+`vppevents` (since 2026-12-01) is partitioned by house ID with the event's UTC start as `yyyyMMddHHmmss` row key:
+`Start`, `End`, `Direction`, `OptedOut`, `Cancelled`, `FirstSeen`, `UpdatedAt`. Axle's API shows only the current or
+next event, so this table is the only history of them; the NetDaemon app reads it back at startup to price past hours.
+The DTO is the shared `Backend/App/Shared/Energy/VppEventDto.cs`.
+
+`batterydecisions` (since 2026-12-01) is partitioned by house ID with the decision's UTC time as
+`yyyyMMddHHmmssfff` row key: one row per change of the battery's commanded state, with its `Cause` and `Reason`.
+Blob containers `axle` (`{houseId}.json`: the app's Axle status and public key, and the website's token, encrypted to
+that key; never in the clear) and `battery-plan` (`{houseId}.json`, the current VPP plan) are from the same day.
+
 ## SignalR
 
 Clients join a group named `house-{houseId}` via `signalr/negotiate` and
@@ -214,6 +232,11 @@ Events emitted by this project, in full:
 | `energy-history-changed` | `PostEnergyHour` |
 | `energy-history-replaced` | `ReplaceEnergyHistory`, `BulkReplaceEnergyHistory` |
 | `backfill-energy-history` | `RequestEnergyHistoryBackfill` |
+| `vpp-events-changed` | `PostVppEvents`, when an event is new or changed |
+| `axle-status-changed` | `SetAxleStatus` |
+| `axle-token-set` | `SetAxleToken` (the app then fetches `axle-token`) |
+| `battery-decisions-changed` | `PostBatteryDecisions` |
+| `battery-plan-changed` | `SetBatteryPlan` |
 | `start-power-monitor` | `StartPowerMonitor` |
 | `power-snapshot` | `PostPowerSnapshot` |
 | `update-available` | `SetDesiredAppVersion` |

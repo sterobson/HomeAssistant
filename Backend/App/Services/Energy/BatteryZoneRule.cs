@@ -20,7 +20,13 @@ public class BatteryZoneRule
 public enum BatteryZoneAction
 {
     Import,
-    Export
+    Export,
+
+    /// <summary>
+    /// The battery is planned by <see cref="Auto.AutoPlanner"/> inside this zone (owner, 2026-12-01); the zone's
+    /// target is the least charge it keeps. A manual zone overlapping it wins.
+    /// </summary>
+    Auto
 }
 
 public class TimeDefinition

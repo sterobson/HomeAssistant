@@ -209,6 +209,36 @@ export const batteryApi = {
     }
   },
 
+  // Axle VPP grid events overlapping [from, to] (ISO 8601 UTC instants, both optional: the API defaults to
+  // 31 days ago → 2 days ahead), ordered by start. Returns { events: [{ start, end, direction, optedOut,
+  // firstSeen, updatedAt }] }. A 404 means the Functions app does not have the endpoint yet, which is not worth
+  // an error toast on every battery page load, so it reads as no events.
+  async getVppEvents(from, to) {
+    try {
+      const houseId = getCurrentHouseId()
+      let url = `${API_BASE_URL}/vpp-events?houseId=${houseId}`
+      if (from) url += `&from=${encodeURIComponent(from)}`
+      if (to) url += `&to=${encodeURIComponent(to)}`
+      const response = await fetch(url, {
+        headers: getApiHeaders()
+      })
+
+      if (response.status === 404) {
+        return { events: [] }
+      }
+
+      if (!response.ok) {
+        throw new Error(`Failed to fetch VPP events: ${response.statusText}`)
+      }
+
+      return await response.json()
+    } catch (error) {
+      console.error('Error fetching VPP events:', error)
+      reportApiError('Failed to load VPP events')
+      throw error
+    }
+  },
+
   // Per-hour upsert for a single day. Used by the manual-import page to push
   // a reconstructed 24-hour set. Hours not in the array are left untouched.
   async replaceEnergyHistoryDay(date, points) {

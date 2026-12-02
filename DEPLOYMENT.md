@@ -119,7 +119,8 @@ in the order that works:
 3. **NetDaemon app.** `dotnet test`, then `dotnet publish Backend/App -c Release --self-contained false
    -p:DebugType=none -p:DebugSymbols=false -o publish\hardware-app`. Copy everything **except
    `appsettings.*.json`** to the share (the real `appsettings.secrets.all.json` and
-   `appsettings.production.json` live only on the host and must never be overwritten), verify
+   `appsettings.production.json` live only on the host and must never be overwritten; the Axle VPP token, `Axle.Token`,
+   goes in `appsettings.secrets.all.json` there, since 2026-12-01), verify
    `HomeAssistant.dll` byte-for-byte, upload the OTA zip, then **restart the NetDaemon add-on yourself**:
    the tool does not, and the running app keeps the old code in memory until it restarts. Confirm via
    `GET /api/app-release/running?houseId=1234567` reporting the new `version.txt`.

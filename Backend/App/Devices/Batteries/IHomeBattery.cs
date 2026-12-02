@@ -12,6 +12,12 @@ public enum BatteryState
     ForceCharging,
     ForceDischarging,
     Stopped,
+
+    /// <summary>
+    /// SolaX "Feedin Priority": solar serves the house, then the grid up to the export limit, and only the excess
+    /// charges the battery. Used by Auto zones on big solar days so the battery isn't full by noon (2026-12-01).
+    /// </summary>
+    FeedInPriority,
     Unknown
 }
 
