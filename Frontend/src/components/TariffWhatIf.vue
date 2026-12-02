@@ -26,7 +26,36 @@
           <option v-for="option in REGIONS" :key="option.value" :value="option.value">{{ option.label }}</option>
         </select>
       </label>
-      <button class="run-btn" type="submit" :disabled="model.busy">{{ model.busy ? 'Working it out…' : result ? 'Work it out again' : 'Work it out' }}</button>
+      <details class="picker">
+        <summary>
+          <span class="field-label">Import tariffs</span>
+          <span class="picker-count">{{ tariffChoiceSummary(ALL_TARIFF_IDS.filter(isChosen)) }}</span>
+        </summary>
+        <div class="chips" role="group" aria-label="Import tariffs to compare">
+          <label
+            v-for="choice in TARIFF_CHOICES"
+            :key="choice.id"
+            class="chip"
+            :class="{ 'chip-on': isChosen(choice.id), 'chip-locked': isOwn(choice.id) }"
+          >
+            <input
+              type="checkbox"
+              :checked="isChosen(choice.id)"
+              :disabled="model.busy || isOwn(choice.id)"
+              @change="setChosen(choice.id, $event.target.checked)"
+            />
+            <span>{{ choice.name }}</span>
+            <small v-if="isOwn(choice.id)">Yours</small>
+          </label>
+          <button v-if="ALL_TARIFF_IDS.some(id => !isChosen(id))" type="button" class="link-btn" :disabled="model.busy" @click="model.tariffs = ALL_TARIFF_IDS.slice()">Choose all</button>
+        </div>
+        <p class="picker-note">
+          The house's own tariff is always in the table, chosen or not: every saving is measured against it. Each uses the product Octopus
+          offered at the start of the month (the variable one, if it has one).
+        </p>
+      </details>
+      <button class="run-btn" type="submit" :disabled="model.busy || !model.canRun">{{ model.busy ? 'Working it out…' : result ? 'Work it out again' : 'Work it out' }}</button>
+      <p v-if="!model.canRun" class="picker-warning" role="status">Choose at least one import tariff.</p>
     </form>
 
     <p v-if="model.status === 'working'" class="status status-busy" role="status">
@@ -163,8 +192,10 @@ import { Line } from 'vue-chartjs'
 import { CategoryScale, Chart as ChartJS, Legend, LineElement, LinearScale, PointElement, Tooltip } from 'chart.js'
 import { chartPixelRatioGuard } from '../utils/chartPixelRatioGuard.js'
 import {
+  ALL_TARIFF_IDS,
   EXPORT_CHOICES,
   REGIONS,
+  TARIFF_CHOICES,
   dailyChartData,
   dataQualityText,
   formatPounds,
@@ -172,7 +203,8 @@ import {
   missingDayText,
   monthLabel,
   ratesSummary,
-  savingText
+  savingText,
+  tariffChoiceSummary
 } from '../utils/tariffWhatIf.js'
 
 // The battery page's "Tariff what-if" panel (owner, 2026-12-02). Presentational: it shows the choices, what the app is doing and the
@@ -189,6 +221,15 @@ ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Tooltip,
 
 const result = computed(() => props.model.result)
 const openId = ref(null)
+
+// The tariff picker. Once an answer has come back the house's own tariff is known, and its chip is ticked and locked: the app prices it
+// whatever was chosen (every saving is measured on it), so offering to untick it would promise something that does not happen.
+const isOwn = id => result.value?.currentId === id
+const isChosen = id => isOwn(id) || props.model.tariffs.includes(id)
+function setChosen(id, on) {
+  const others = props.model.tariffs.filter(t => t !== id)
+  props.model.tariffs = ALL_TARIFF_IDS.filter(t => t === id ? on : others.includes(t))
+}
 
 const colors = ref({ text: '#666666', grid: 'rgba(128, 128, 128, 0.15)', actual: '#888888', repriced: '#1976d2', planned: '#2e7d32' })
 onMounted(() => {
@@ -308,6 +349,81 @@ const chartOptions = computed(() => ({
   color: var(--text-primary);
   font-size: 0.9rem;
   min-width: 0;
+}
+
+.picker {
+  grid-column: 1 / -1;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-tertiary);
+}
+
+.picker summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.1rem 0.6rem;
+  min-height: 2.5rem;
+  box-sizing: border-box;
+  padding: 0.4rem 0.6rem;
+  cursor: pointer;
+}
+
+.picker-count {
+  font-size: 0.9rem;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  padding: 0 0.6rem 0.4rem;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 2.25rem;
+  box-sizing: border-box;
+  padding: 0.2rem 0.7rem 0.2rem 0.5rem;
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  background: var(--bg-secondary);
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.chip input {
+  margin: 0;
+}
+
+.chip small {
+  font-size: 0.65rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.chip-on {
+  border-color: var(--color-primary);
+}
+
+.chip-locked {
+  cursor: default;
+}
+
+.picker-note {
+  margin: 0;
+  padding: 0 0.6rem 0.5rem;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+}
+
+.picker-warning {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--color-danger);
 }
 
 .run-btn {

@@ -75,6 +75,26 @@ public sealed class TariffRegionAndCatalogTests
         new TariffWhatIfRequestDto { Month = "2026-11", Export = "agile" }.IsValid().ShouldBeFalse();
     }
 
+    [TestMethod]
+    public void TheTariffsAsked_AreKnownIdsEachOnce_AndNoneOrAnEmptyListMeansAll()
+    {
+        new TariffWhatIfRequestDto { Month = "2026-11", Tariffs = null }.IsValid().ShouldBeTrue();
+        new TariffWhatIfRequestDto { Month = "2026-11", Tariffs = [] }.IsValid().ShouldBeTrue();
+        new TariffWhatIfRequestDto { Month = "2026-11", Tariffs = ["go", "agile"] }.IsValid().ShouldBeTrue();
+        new TariffWhatIfRequestDto { Month = "2026-11", Tariffs = [.. TariffWhatIfRequestDto.KnownTariffIds] }.IsValid().ShouldBeTrue();
+        new TariffWhatIfRequestDto { Month = "2026-11", Tariffs = ["go", "go"] }.IsValid().ShouldBeFalse();
+        new TariffWhatIfRequestDto { Month = "2026-11", Tariffs = ["economy7"] }.IsValid().ShouldBeFalse();
+        new TariffWhatIfRequestDto { Month = "2026-11", Tariffs = ["GO"] }.IsValid().ShouldBeFalse();
+        new TariffWhatIfRequestDto { Month = "2026-11", Tariffs = [.. TariffWhatIfRequestDto.KnownTariffIds, "go"] }.IsValid().ShouldBeFalse();
+    }
+
+    [TestMethod]
+    public void TheIdsTheFunctionsAppChecksAgainst_AreTheCatalogsOwn_InTheOrderOfTheTable()
+    {
+        // The Functions app links the DTO and cannot see the catalog, so its list of ids is a copy: this is what keeps the two together.
+        TariffCatalog.Choose(NovemberFirst(), TariffWhatIfRequestDto.ExportOutgoing).Select(o => o.Id).ShouldBe(TariffWhatIfRequestDto.KnownTariffIds);
+    }
+
     // ----- Rate series -----
 
     private static OctopusTariffRate Rate(double pence, string from, string? to, string? payment = null) => new()

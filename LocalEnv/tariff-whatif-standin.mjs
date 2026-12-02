@@ -38,16 +38,25 @@ const connection = new signalR.HubConnectionBuilder()
   .configureLogging(signalR.LogLevel.Error)
   .build();
 
+// Like the real service, a request that names `tariffs` gets those rows and the house's own (`current`), in the table's order; none means all.
+// What the request carried is printed, so a field that the page or the Functions relay dropped is seen here and not guessed at.
+const chosen = (request) => (Array.isArray(request.tariffs) && request.tariffs.length > 0 ? request.tariffs : null);
+
 connection.on('tariff-whatif-request', async (request) => {
-  console.log(`request ${request.requestId}: month ${request.month}, region ${request.region ?? '(house)'}, export ${request.export}; replaying ${messages.length} recorded messages`);
+  const wanted = chosen(request);
+  console.log(`request ${request.requestId}: month ${request.month}, region ${request.region ?? '(house)'}, export ${request.export}, tariffs ${wanted ? wanted.join(',') : '(all)'}; replaying ${messages.length} recorded messages`);
   for (const message of messages) {
     await sleep(Number(gap) * 1000);
+    const body = { ...message, requestId: request.requestId };
+    if (wanted && Array.isArray(message.tariffs)) {
+      body.tariffs = message.tariffs.filter((t) => t.current || wanted.includes(t.id));
+    }
     const res = await fetch(`${api}/tariff-whatif/result?houseId=${encodeURIComponent(houseId)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...message, requestId: request.requestId }),
+      body: JSON.stringify(body),
     });
-    console.log(`  posted (final ${message.final}) -> ${res.status}`);
+    console.log(`  posted (final ${message.final}, ${Array.isArray(body.tariffs) ? body.tariffs.length : 0} rows) -> ${res.status}`);
   }
 });
 

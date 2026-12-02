@@ -138,8 +138,9 @@ internal class TariffWhatIfService
                 result.Tariffs.Count(t => t.Planned != null), result.Final, sent ? "posted" : "NOT posted");
         }
 
-        _logger.LogInformation("Tariff what-if {RequestId} asked for by the page: {Month}, region {Region}, export {Export}", request.RequestId, request.Month,
-            string.IsNullOrEmpty(request.Region) ? "from the house's tariff" : request.Region, request.Export);
+        _logger.LogInformation("Tariff what-if {RequestId} asked for by the page: {Month}, region {Region}, export {Export}, tariffs {Tariffs}", request.RequestId, request.Month,
+            string.IsNullOrEmpty(request.Region) ? "from the house's tariff" : request.Region, request.Export,
+            request.Tariffs is { Count: > 0 } ? string.Join(",", request.Tariffs) : "all");
         if (!request.IsValid())
         {
             await Publish(new TariffWhatIfResultDto { RequestId = request.RequestId, Final = true, Error = "That request is outside what the app will price" });
@@ -219,9 +220,15 @@ internal class TariffWhatIfService
             return;
         }
 
-        List<TariffOption> options = TariffCatalog.Choose(products, request.Export);
         string? currentId = TariffCatalog.FamilyOf(importCode);
         result.CurrentId = currentId;
+
+        // The tariffs the page chose (none: all seven), plus the house's own whether or not it was chosen: every saving, the standing
+        // charge added to what was paid and the repricing check are measured on that row. A chosen tariff Octopus cannot supply stays in
+        // as an unavailable row with its reason, so it is filtered after Choose, not before.
+        HashSet<string> wanted = request.Tariffs is { Count: > 0 } ? [.. request.Tariffs] : [.. TariffWhatIfRequestDto.KnownTariffIds];
+        bool ownTariffAdded = currentId != null && wanted.Add(currentId);
+        List<TariffOption> options = [.. TariffCatalog.Choose(products, request.Export).Where(o => wanted.Contains(o.Id))];
 
         Dictionary<string, PricedTariff> priced = [];
         foreach (TariffOption option in options)
@@ -266,7 +273,7 @@ internal class TariffWhatIfService
         }
 
         result.Actual = BuildActual(month, currentId != null && priced.TryGetValue(currentId, out PricedTariff? own) ? own : null, currentId, options, zone);
-        result.Notes = BuildNotes(request, month, unreadable, result.Actual, currentId, options);
+        result.Notes = BuildNotes(request, month, unreadable, result.Actual, currentId, options, ownTariffAdded);
         result.Ok = true;
         AutoBattery? battery = _autoPlans.CurrentBattery;
         bool anyToPlan = priced.Count > 0 && battery != null;
@@ -370,7 +377,8 @@ internal class TariffWhatIfService
         return actual;
     }
 
-    private static List<string> BuildNotes(TariffWhatIfRequestDto request, MonthInputs month, int unreadable, TariffActualDto actual, string? currentId, List<TariffOption> options)
+    private static List<string> BuildNotes(TariffWhatIfRequestDto request, MonthInputs month, int unreadable, TariffActualDto actual, string? currentId, List<TariffOption> options,
+        bool ownTariffAdded)
     {
         TariffDataQualityDto q = month.Quality;
         List<string> notes =
@@ -388,6 +396,12 @@ internal class TariffWhatIfService
                 ? "Export is paid at Outgoing Fixed (the current 12-month Smart Export Guarantee product), except Flux and Agile, which use their own export."
                 : "Export is paid at Outgoing Octopus (the flat variable rate), except Flux and Agile, which use their own export.",
         ];
+
+        if (ownTariffAdded)
+        {
+            string own = options.First(o => o.Id == currentId).Name;
+            notes.Add($"{own}, the house's own tariff, is in the table although it was not chosen: every saving is measured against it.");
+        }
 
         if (q.MissingHours > 0)
         {

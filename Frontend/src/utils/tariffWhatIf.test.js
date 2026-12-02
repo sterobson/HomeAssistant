@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
+  ALL_TARIFF_IDS,
+  TARIFF_CHOICES,
   createTariffRunner,
   dailyChartData,
   dataQualityText,
@@ -14,6 +16,7 @@ import {
   repricingCheck,
   requestBody,
   savingText,
+  tariffChoiceSummary,
   tariffTable
 } from './tariffWhatIf.js'
 
@@ -228,6 +231,26 @@ describe('the request', () => {
     expect(requestBody({ month: '2026-11', region: '', exportChoice: 'outgoing' })).toEqual({ month: '2026-11', export: 'outgoing' })
     expect(requestBody({ month: '2026-11', region: 'F', exportChoice: 'fixed' })).toEqual({ month: '2026-11', export: 'fixed', region: 'F' })
     expect(requestBody({ month: '2026-11', exportChoice: 'agile' }).export).toBe('outgoing')
+  })
+
+  it('names the tariffs only when some are left out, in the table\'s order, and never an id that is not one', () => {
+    const base = { month: '2026-11', region: '', exportChoice: 'outgoing' }
+    expect(requestBody({ ...base, tariffs: ['agile', 'go'] }).tariffs).toEqual(['go', 'agile'])
+    expect(requestBody({ ...base, tariffs: ['go', 'economy7'] }).tariffs).toEqual(['go'])
+    // Every tariff chosen is what the app does without the field, and an empty choice would read as "all" there, so neither names any.
+    expect(requestBody({ ...base, tariffs: [...ALL_TARIFF_IDS] })).not.toHaveProperty('tariffs')
+    expect(requestBody({ ...base, tariffs: [] })).not.toHaveProperty('tariffs')
+    expect(requestBody(base)).not.toHaveProperty('tariffs')
+  })
+
+  it('offers the seven tariffs the app knows, each once, and says how many are chosen', () => {
+    expect(ALL_TARIFF_IDS).toEqual(['iog', 'go', 'flux', 'agile', 'cosy', 'tracker', 'flexible'])
+    expect(new Set(TARIFF_CHOICES.map(t => t.name)).size).toBe(7)
+    expect(tariffChoiceSummary([...ALL_TARIFF_IDS])).toBe('All 7 tariffs')
+    expect(tariffChoiceSummary(['go', 'agile', 'cosy'])).toBe('3 of 7 tariffs')
+    expect(tariffChoiceSummary(['go'])).toBe('1 of 7 tariffs')
+    expect(tariffChoiceSummary([])).toBe('No tariffs chosen')
+    expect(tariffChoiceSummary(['economy7'])).toBe('No tariffs chosen')
   })
 })
 

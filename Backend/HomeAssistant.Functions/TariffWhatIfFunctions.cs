@@ -27,7 +27,7 @@ public class TariffWhatIfFunctions
     }
 
     /// <summary>
-    /// POST /api/tariff-whatif?houseId=... with { month, region?, export }: from the page. Returns { requestId } at once; the answers come
+    /// POST /api/tariff-whatif?houseId=... with { month, region?, export, tariffs? }: from the page. Returns { requestId } at once; the answers come
     /// over SignalR as <c>tariff-whatif-result</c>.
     /// </summary>
     [Function("RequestTariffWhatIf")]
@@ -42,7 +42,7 @@ public class TariffWhatIfFunctions
         TariffWhatIfRequestDto? request = await ReadBodyAsync<TariffWhatIfRequestDto>(req);
         if (request == null || !request.IsValid())
         {
-            return new BadRequestObjectResult(new { error = "Expected month as yyyy-MM, an optional region letter A-P, and export outgoing or fixed" });
+            return new BadRequestObjectResult(new { error = "Expected month as yyyy-MM, an optional region letter A-P, export outgoing or fixed, and optionally tariffs: a list of " + string.Join(", ", TariffWhatIfRequestDto.KnownTariffIds) });
         }
 
         string requestId = Guid.NewGuid().ToString("N");
@@ -53,7 +53,9 @@ public class TariffWhatIfFunctions
                 requestId,
                 month = request.Month,
                 region = request.Region,
-                export = request.Export
+                export = request.Export,
+                // Written out by hand like the rest: a field left off here is dropped without any error.
+                tariffs = request.Tariffs
             });
         }
         catch (Exception ex)

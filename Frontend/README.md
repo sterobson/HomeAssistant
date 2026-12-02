@@ -666,7 +666,11 @@ replace yours; use a host like `scenario.localhost:3000` and `VITE_API_URL` in a
 **"Tariff what-if"** (owner, 2026-12-02; seen against the local Functions app and SignalR emulator with a stand-in house app that replays messages recorded from the real
 service, at 375x812 and desktop width; not against the NetDaemon app itself). A **Tariff what-if** button in the same row opens
 [TariffWhatIf.vue](src/components/TariffWhatIf.vue), an inline panel (a table needs the width, so it is not a sheet): choose a month (the last twelve that are over),
-what export is paid at (Outgoing Octopus or Outgoing Fixed) and the region (default: read from the house's tariff), then "Work it out". The table has
+what export is paid at (Outgoing Octopus or Outgoing Fixed), the region (default: read from the house's tariff) and **which import tariffs to compare** (a closed
+"Import tariffs" disclosure showing "All 7 tariffs" or "3 of 7 tariffs"; open, a pill with a checkbox per tariff and "Choose all"), then "Work it out". Until the owner
+unticks some, all seven are compared; with none ticked the button is disabled and says to choose one (the app reads an empty list as all). Once an answer is in, the
+house's own tariff's pill is ticked and locked ("Yours"): the app prices it whatever was chosen, since every saving is measured on it. A request names `tariffs` only when
+some are left out; the products themselves (variable before 12-month fixed) are still the app's choice. The table has
 what was paid, then a row per tariff with the repriced and planned cost and the saving against the house's own tariff in the same column; tap a row for the rates,
 the figures behind the total, the car's cost, a daily chart (Chart.js `Line`; a day with no data is a gap, never a zero) and the rules that are listed, not
 modelled. It says how many hours were missing (and which days), has "How these figures are made" for the caveats, and shows how close repricing comes to the bill
@@ -675,7 +679,7 @@ under their own labels.
 State is in memory only (`useTariffWhatIf`, one per page). The pricing is C# in the app, so the page only asks: `tariffWhatIfApi.request` POSTs `tariff-whatif`
 (404 reads as "The server does not have the tariff what-if yet") and the answers arrive over SignalR as **several** `tariff-whatif-result` messages with the same
 `requestId`: the first has the repriced figures, then one per tariff as its planned figure is worked out, the last with `final: true`; each replaces the last.
-The pure part, with tests, is [utils/tariffWhatIf.js](src/utils/tariffWhatIf.js): `monthOptions`, `normaliseResult` (a missing figure stays `null` and shows as "-"),
+The pure part, with tests, is [utils/tariffWhatIf.js](src/utils/tariffWhatIf.js): `TARIFF_CHOICES` / `ALL_TARIFF_IDS` (a copy of the catalog's ids: change them with `TariffWhatIfRequestDto.KnownTariffIds`), `requestBody`, `monthOptions`, `normaliseResult` (a missing figure stays `null` and shows as "-"),
 `tariffTable` (savings against the own-tariff row, or against what was paid when it has none), `repricingCheck`, `dailyChartData`, and `createTariffRunner`: one request at a
 time, an answer that beats the POST's reply kept until the id is known, a busy app asked again 3 times 6 s apart, 90 s to the first message and 60 s between the rest
 before "The house app did not answer". Back-end: see "Tariff what-if" in the root `CLAUDE.md`. The page's SignalR handler is the one extra `signalR.on` in `BatteryView.vue`.

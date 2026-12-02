@@ -451,6 +451,82 @@ public sealed class TariffWhatIfServiceTests
     }
 
     [TestMethod]
+    public async Task OnlyTheTariffsTheRequestNames_ArePriced_AndAChosenOneThatCannotBeKeepsItsReason()
+    {
+        (TariffWhatIfService sut, List<TariffWhatIfResultDto> posted) = CreateService();
+        // The camelCase array the Functions app relays over SignalR.
+        JsonElement message = JsonSerializer.SerializeToElement(new { requestId = "h1", month = "2026-11", region = "F", export = "outgoing", tariffs = new[] { "tracker", "go", "agile" } });
+
+        await sut.HandleAsync(message);
+
+        posted.Count.ShouldBe(1 + 1); // repriced, then Go planned: Agile is not offered in the region and Tracker is not listed
+        TariffWhatIfResultDto last = posted[^1];
+        last.Ok.ShouldBeTrue();
+        last.Final.ShouldBeTrue();
+        last.Tariffs.Select(t => t.Id).ShouldBe(["go", "agile", "tracker"]); // the table's own order, not the request's
+        last.Tariffs.Single(t => t.Id == "go").Planned.ShouldNotBeNull();
+        last.Tariffs.Single(t => t.Id == "tracker").Reason.ShouldContain("no Tracker product");
+        last.Tariffs.Single(t => t.Id == "agile").Reason.ShouldContain("Not offered in region F");
+        last.Tariffs.Where(t => !t.Available).ShouldAllBe(t => t.Repriced == null && t.Planned == null);
+        last.Notes.ShouldNotContain(n => n.Contains("although it was not chosen"));
+    }
+
+    [TestMethod]
+    public async Task TheHousesOwnTariff_IsPricedEvenWhenItWasNotChosen_SoThereIsAlwaysABaseline()
+    {
+        (TariffWhatIfService sut, _) = CreateService(ha: HaWithOctopusEntities());
+        TariffWhatIfResultDto? last = null;
+        TariffWhatIfRequestDto request = Request();
+        request.Region = null;
+        request.Tariffs = ["go", "flexible"];
+
+        await sut.AnswerAsync(request, result =>
+        {
+            last = JsonSerializer.Deserialize<TariffWhatIfResultDto>(JsonSerializer.Serialize(result));
+            return Task.CompletedTask;
+        }, "TEST-HOUSE");
+
+        last!.Tariffs.Select(t => t.Id).ShouldBe(["iog", "go", "flexible"]);
+        last.CurrentId.ShouldBe("iog");
+        last.Tariffs.Single(t => t.Current).Id.ShouldBe("iog");
+        last.Tariffs.Single(t => t.Id == "iog").Planned.ShouldNotBeNull();
+        last.Actual!.StandingFrom.ShouldBe("Intelligent Go");
+        last.Actual.Cost.StandingPence.ShouldBe(30 * 50);
+        last.Notes.ShouldContain(n => n.Contains("Intelligent Go") && n.Contains("although it was not chosen"));
+    }
+
+    [TestMethod]
+    public async Task AnEmptyChoice_MeansAllSeven_AsAnOlderPageSends()
+    {
+        (TariffWhatIfService sut, _) = CreateService();
+        TariffWhatIfResultDto? last = null;
+        TariffWhatIfRequestDto request = Request();
+        request.Tariffs = [];
+
+        await sut.AnswerAsync(request, result =>
+        {
+            last = JsonSerializer.Deserialize<TariffWhatIfResultDto>(JsonSerializer.Serialize(result));
+            return Task.CompletedTask;
+        }, "TEST-HOUSE");
+
+        last!.Tariffs.Select(t => t.Id).ShouldBe(TariffWhatIfRequestDto.KnownTariffIds);
+    }
+
+    [TestMethod]
+    public async Task ARequestForATariffTheAppDoesNotKnow_IsAnsweredAsOutsideWhatItWillPrice()
+    {
+        (TariffWhatIfService sut, List<TariffWhatIfResultDto> posted) = CreateService();
+        JsonElement message = JsonSerializer.SerializeToElement(new { requestId = "h1", month = "2026-11", region = "F", export = "outgoing", tariffs = new[] { "go", "economy7" } });
+
+        await sut.HandleAsync(message);
+
+        posted.Count.ShouldBe(1);
+        posted[0].Ok.ShouldBeFalse();
+        posted[0].Final.ShouldBeTrue();
+        posted[0].Tariffs.ShouldBeEmpty();
+    }
+
+    [TestMethod]
     public async Task ASecondRequestRightAfterTheFirst_IsRefusedAsTooSoon_WithTheRetryFlag()
     {
         (TariffWhatIfService sut, List<TariffWhatIfResultDto> posted) = CreateService();
