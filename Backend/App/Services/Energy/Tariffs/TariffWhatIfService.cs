@@ -313,8 +313,9 @@ internal class TariffWhatIfService
     }
 
     /// <summary>
-    /// Planning a month takes seconds of one core per tariff. It runs on a thread of its own at the lowest priority, so it can never hold up
-    /// the battery controller or the heating on the same small machine.
+    /// Planning a month takes seconds of one core per tariff. It runs on a thread of its own, one tariff at a time, so it uses at most one core, and
+    /// asks for the lowest priority (which Linux, where the add-on runs, may ignore: .NET cannot lower a thread's priority there without privileges).
+    /// It is not shown to hold up the battery controller or the heating on a small machine: that has not been measured on the house's host.
     /// </summary>
     internal static Task<T> RunAtLowPriorityAsync<T>(Func<T> work)
     {
@@ -378,6 +379,9 @@ internal class TariffWhatIfService
             "Repriced keeps the energy exactly as it happened, car included. Rates are Octopus's published direct debit rates including VAT, from the products on offer at the start of the month.",
             "Planned runs the real solar and house use of the month through the Auto planner for each tariff, planning every 6 hours with perfect knowledge of the next 48 hours, so it flatters the battery by a few percent. Every tariff starts the month at the same charge, and the charge left at the end is valued at the cheapest import price. The last day or so is planned with a shorter look-ahead.",
             $"The car's energy is estimated: an hour with more than 3 kWh counts as car charging (the history keeps no car figure). Planned charges it in each tariff's cheapest half hours between noon and noon, at up to 7 kW, with the battery held meanwhile; {q.CarHours} hours and {q.CarKwh:F0} kWh this month.",
+            currentId == "iog"
+                ? "Intelligent Go is repriced assuming the house was on it all month: the hours billed at its night rate during smart charging are read from what each hour really cost, so that row is partly derived from the bill it is compared with."
+                : "Intelligent Go is repriced with the hours the car charged in at its night rate; the published rates do not contain smart-charging dispatches.",
             "Standing charges are included for every day of the month, including days with no data.",
             "Tariff rules that are listed under each tariff are not modelled.",
             request.Export == TariffWhatIfRequestDto.ExportFixed

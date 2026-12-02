@@ -194,16 +194,26 @@ export function tariffTable(result) {
 }
 
 /**
- * How well repricing reproduces the bill on the house's own tariff: the gap between the repriced figure for its own row and what
- * was actually paid (history costs plus standing charge). Netting inside an hour, a different version of the product and prices the
- * dispatches only approximately all go in this gap, so it is the error bar to read the other rows by. Null without both figures.
+ * How close repricing comes to the bill on the house's own tariff: the repriced figure for its own row against what was actually paid
+ * (history costs plus standing charge). This is NOT an independent error bar: the own row's smart-charging hours are read from what each
+ * hour really cost, so it is partly derived from the bill it is compared with. What the gap does measure is netting inside each hour and
+ * the product version (7.9p night against the 7.6p paid). The export figures are the independent part: export is priced at a flat rate
+ * on both sides and the dispatch inference does not touch it, so the difference between them is the netting alone. Null without both figures.
  */
 export function repricingCheck(result) {
   const own = result?.tariffs.find(t => t.current && t.available)
   const repriced = own?.repriced?.totalPence
   const actual = result?.actual?.cost?.totalPence
   if (repriced == null || actual == null || !result.actual?.standingFrom) return null
-  return { name: own.name, repricedPence: repriced, actualPence: actual, gapPence: repriced - actual, percent: percentDifference(repriced, actual) }
+  return {
+    name: own.name,
+    repricedPence: repriced,
+    actualPence: actual,
+    gapPence: repriced - actual,
+    percent: percentDifference(repriced, actual),
+    exportRepricedPence: own.repriced.exportPence,
+    exportActualPence: result.actual.cost.exportPence
+  }
 }
 
 /** The data-quality line: "All 720 hours" or "698 of 720 hours: 22 missing on 3 days, left out of every figure". */

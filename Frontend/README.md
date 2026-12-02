@@ -490,8 +490,8 @@ service, at 375x812 and desktop width; not against the NetDaemon app itself). A 
 what export is paid at (Outgoing Octopus or Outgoing Fixed) and the region (default: read from the house's tariff), then "Work it out". The table has
 what was paid, then a row per tariff with the repriced and planned cost and the saving against the house's own tariff in the same column; tap a row for the rates,
 the figures behind the total, the car's cost, a daily chart (Chart.js `Line`; a day with no data is a gap, never a zero) and the rules that are listed, not
-modelled. It says how many hours were missing (and which days), has "How these figures are made" for the caveats, and shows how far repricing is from the bill
-on the house's own tariff, as the error bar. A tariff that cannot be priced says why and has no figures. On a phone each row becomes a card with its figures
+modelled. It says how many hours were missing (and which days), has "How these figures are made" for the caveats, and shows how close repricing comes to the bill
+on the house's own tariff, saying that this is close by construction for that row (not a measured error), with the independent export figures beside it. A tariff that cannot be priced says why and has no figures. On a phone each row becomes a card with its figures
 under their own labels.
 State is in memory only (`useTariffWhatIf`, one per page). The pricing is C# in the app, so the page only asks: `tariffWhatIfApi.request` POSTs `tariff-whatif`
 (404 reads as "The server does not have the tariff what-if yet") and the answers arrive over SignalR as **several** `tariff-whatif-result` messages with the same

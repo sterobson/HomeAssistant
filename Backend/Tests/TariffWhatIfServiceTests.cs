@@ -8,6 +8,7 @@ using HomeAssistant.Shared.Energy;
 using Microsoft.Extensions.Logging;
 using NetDaemon.HassModel;
 using NetDaemon.HassModel.Entities;
+using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 using Shouldly;
 using System.Net;
@@ -54,10 +55,10 @@ public sealed class TariffWhatIfServiceTests
         StubHandler handler = new(r => r.RequestUri!.AbsolutePath switch
         {
             "/v1/products/IOG-SMB-FIX-12M-26-10-27/" => Json(IogDetail),
-            var p when p.EndsWith("/standard-unit-rates/") => Json("""{"count":0,"next":null,"results":[]}"""),
-            var p when p.EndsWith("/day-unit-rates/") => Json("""{"count":1,"next":null,"results":[{"value_inc_vat":37.2179,"valid_from":"2026-10-27T00:00:00Z","valid_to":null,"payment_method":null}]}"""),
-            var p when p.EndsWith("/night-unit-rates/") => Json("""{"count":1,"next":null,"results":[{"value_inc_vat":7.9,"valid_from":"2026-10-27T00:00:00Z","valid_to":null,"payment_method":null}]}"""),
-            var p when p.EndsWith("/standing-charges/") => Json("""{"count":1,"next":null,"results":[{"value_inc_vat":60.97,"valid_from":"2026-10-27T00:00:00Z","valid_to":null,"payment_method":null}]}"""),
+            string p when p.EndsWith("/standard-unit-rates/") => Json("""{"count":0,"next":null,"results":[]}"""),
+            string p when p.EndsWith("/day-unit-rates/") => Json("""{"count":1,"next":null,"results":[{"value_inc_vat":37.2179,"valid_from":"2026-10-27T00:00:00Z","valid_to":null,"payment_method":null}]}"""),
+            string p when p.EndsWith("/night-unit-rates/") => Json("""{"count":1,"next":null,"results":[{"value_inc_vat":7.9,"valid_from":"2026-10-27T00:00:00Z","valid_to":null,"payment_method":null}]}"""),
+            string p when p.EndsWith("/standing-charges/") => Json("""{"count":1,"next":null,"results":[{"value_inc_vat":60.97,"valid_from":"2026-10-27T00:00:00Z","valid_to":null,"payment_method":null}]}"""),
             _ => Json("{}", HttpStatusCode.NotFound),
         });
 
@@ -206,7 +207,7 @@ public sealed class TariffWhatIfServiceTests
         }
     }
 
-    private static (TariffWhatIfService Sut, List<TariffWhatIfResultDto> Published) CreateService(bool withBattery = true, IHaContext? ha = null)
+    private static (TariffWhatIfService Sut, List<TariffWhatIfResultDto> Published) CreateService(bool withBattery = true, IHaContext? ha = null, IOctopusTariffSource? octopusSource = null)
     {
         IAutoPlanService plans = Substitute.For<IAutoPlanService>();
         plans.CurrentBattery.Returns(withBattery ? new AutoBattery(20.4, 4.08, 5, 8, 3.68) : null);
@@ -232,9 +233,20 @@ public sealed class TariffWhatIfServiceTests
             return Task.FromResult<List<EnergyBackfillPoint>?>(points);
         });
 
+        // What the service posts to the Functions app, copied as it goes (the service keeps changing its own result).
         List<TariffWhatIfResultDto> published = [];
-        TariffWhatIfService sut = new(Substitute.For<ISignalRConnectionService>(), plans, new FakeOctopus(), history, ha ?? Substitute.For<IHaContext>(),
-            Substitute.For<ITariffWhatIfApiClient>(), new WebSynchronisationConfiguration { HouseId = "TEST-HOUSE" }, new LondonClock(), Substitute.For<ILogger<TariffWhatIfService>>());
+        ITariffWhatIfApiClient api = Substitute.For<ITariffWhatIfApiClient>();
+        api.PostResultAsync(Arg.Any<string>(), Arg.Any<TariffWhatIfResultDto>()).Returns(call =>
+        {
+            lock (published)
+            {
+                published.Add(JsonSerializer.Deserialize<TariffWhatIfResultDto>(JsonSerializer.Serialize(call[1]))!);
+            }
+
+            return Task.FromResult(true);
+        });
+        TariffWhatIfService sut = new(Substitute.For<ISignalRConnectionService>(), plans, octopusSource ?? new FakeOctopus(), history, ha ?? Substitute.For<IHaContext>(),
+            api, new WebSynchronisationConfiguration { HouseId = "TEST-HOUSE" }, new LondonClock(), Substitute.For<ILogger<TariffWhatIfService>>());
         return (sut, published);
     }
 
@@ -403,6 +415,127 @@ public sealed class TariffWhatIfServiceTests
         messages.Count.ShouldBe(1);
         messages[0].Final.ShouldBeTrue();
         messages[0].Tariffs.Where(t => t.Available).ShouldAllBe(t => t.Repriced != null && t.Planned == null && t.PlannedReason != null);
+    }
+
+    // ----- The message the SignalR event delivers, and what the service posts back -----
+
+    private static JsonElement RequestJson(string month = "2026-11", string requestId = "h1") =>
+        JsonSerializer.SerializeToElement(new { requestId, month, region = "F", export = "outgoing" });
+
+    [TestMethod]
+    public async Task ARequestMessage_IsAnsweredByOnePostPerStep_ToTheFunctionsAppWithTheHouseId()
+    {
+        (TariffWhatIfService sut, List<TariffWhatIfResultDto> posted) = CreateService();
+
+        await sut.HandleAsync(RequestJson());
+
+        posted.Count.ShouldBe(6); // repriced, then one per tariff that can be planned
+        posted.ShouldAllBe(p => p.RequestId == "h1" && p.Ok);
+        posted.Take(5).ShouldAllBe(p => !p.Final);
+        posted[^1].Final.ShouldBeTrue();
+        posted[^1].Tariffs.Where(t => t.Available).ShouldAllBe(t => t.Planned != null);
+    }
+
+    [TestMethod]
+    public async Task ARequestOutsideWhatTheAppWillPrice_IsStillAnswered_AndNothingIsFetched()
+    {
+        (TariffWhatIfService sut, List<TariffWhatIfResultDto> posted) = CreateService();
+
+        await sut.HandleAsync(RequestJson(month: "2026-13"));
+
+        posted.Count.ShouldBe(1);
+        posted[0].Ok.ShouldBeFalse();
+        posted[0].Final.ShouldBeTrue();
+        posted[0].Error.ShouldNotBeNullOrEmpty();
+        posted[0].Tariffs.ShouldBeEmpty();
+    }
+
+    [TestMethod]
+    public async Task ASecondRequestRightAfterTheFirst_IsRefusedAsTooSoon_WithTheRetryFlag()
+    {
+        (TariffWhatIfService sut, List<TariffWhatIfResultDto> posted) = CreateService();
+
+        await sut.HandleAsync(RequestJson(requestId: "first"));
+        posted.Clear();
+        await sut.HandleAsync(RequestJson(requestId: "second")); // the clock is fixed, so no time has passed
+
+        posted.Count.ShouldBe(1);
+        posted[0].RequestId.ShouldBe("second");
+        posted[0].Ok.ShouldBeFalse();
+        posted[0].Retry.ShouldBeTrue();
+        posted[0].Error!.ShouldContain("Too soon");
+    }
+
+    /// <summary>A source that holds the first request inside the product list until released.</summary>
+    private sealed class BlockedOctopus : IOctopusTariffSource
+    {
+        public TaskCompletionSource Entered { get; } = new();
+
+        public TaskCompletionSource Release { get; } = new();
+
+        public async Task<IReadOnlyList<OctopusProduct>?> GetProductsAsync(DateTimeOffset availableAt, CancellationToken cancellationToken)
+        {
+            Entered.TrySetResult();
+            await Release.Task;
+            return await new FakeOctopus().GetProductsAsync(availableAt, cancellationToken);
+        }
+
+        public Task<TariffRatesResult> GetRatesAsync(string productCode, string region, DateTimeOffset from, DateTimeOffset to, CancellationToken cancellationToken) =>
+            new FakeOctopus().GetRatesAsync(productCode, region, from, to, cancellationToken);
+    }
+
+    [TestMethod]
+    public async Task ARequestWhileAnotherIsBeingWorkedOut_IsRefusedAtOnce_AndTheFirstStillFinishes()
+    {
+        BlockedOctopus blocked = new();
+        (TariffWhatIfService sut, List<TariffWhatIfResultDto> posted) = CreateService(octopusSource: blocked);
+
+        Task first = sut.HandleAsync(RequestJson(requestId: "first"));
+        await blocked.Entered.Task;
+        await sut.HandleAsync(RequestJson(requestId: "second"));
+        TariffWhatIfResultDto refused = posted.Single();
+        blocked.Release.SetResult();
+        await first;
+
+        refused.RequestId.ShouldBe("second");
+        refused.Retry.ShouldBeTrue();
+        refused.Error!.ShouldContain("still being worked out");
+        posted.Last().RequestId.ShouldBe("first");
+        posted.Last().Final.ShouldBeTrue();
+    }
+
+    [TestMethod]
+    public async Task AMessageThatIsNotARequest_IsIgnored()
+    {
+        (TariffWhatIfService sut, List<TariffWhatIfResultDto> posted) = CreateService();
+
+        await sut.HandleAsync(JsonSerializer.SerializeToElement(new { month = "2026-11" })); // no requestId, so nobody to answer
+        await sut.HandleAsync(JsonSerializer.SerializeToElement("not an object"));
+
+        posted.ShouldBeEmpty();
+    }
+
+    [TestMethod]
+    public void TheRegistrations_ResolveTheService_FromWhatTheBatteryServicesAlreadyHave()
+    {
+        // EnergyApp takes the service in its constructor, so a registration that cannot be resolved would stop the battery controller starting.
+        // program.cs registers the rest; the stand-ins here are the things it registers that the service needs.
+        ServiceCollection services = new();
+        services.AddLogging();
+        services.AddSingleton(Substitute.For<ISignalRConnectionService>());
+        services.AddSingleton(Substitute.For<IAutoPlanService>());
+        services.AddSingleton(Substitute.For<IEnergyHistoryApiClient>());
+        services.AddSingleton(Substitute.For<IHaContext>());
+        services.AddSingleton<TimeProvider>(new LondonClock());
+        services.AddSingleton(new WebSynchronisationConfiguration { HouseId = "TEST-HOUSE", ScheduleApiUrl = "http://localhost:1/" });
+        services.AddTariffWhatIf();
+
+        using ServiceProvider provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
+        using IServiceScope scope = provider.CreateScope();
+
+        scope.ServiceProvider.GetRequiredService<TariffWhatIfService>().ShouldNotBeNull();
+        scope.ServiceProvider.GetRequiredService<ITariffWhatIfApiClient>().ShouldBeOfType<TariffWhatIfApiClient>();
+        scope.ServiceProvider.GetRequiredService<IOctopusTariffSource>().ShouldBeOfType<OctopusTariffClient>();
     }
 
     [TestMethod]

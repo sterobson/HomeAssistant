@@ -161,19 +161,7 @@ try
                 .Services
                 .AddScoped<BatteryScenarioService>()
                 // The battery page's "Tariff what-if": what a past month would have cost on another Octopus tariff (owner, 2026-12-02).
-                .AddHttpClient<ITariffWhatIfApiClient, TariffWhatIfApiClient>((serviceProvider, client) =>
-                {
-                    WebSynchronisationConfiguration config = serviceProvider.GetRequiredService<WebSynchronisationConfiguration>();
-                    if (!string.IsNullOrEmpty(config.ScheduleApiUrl))
-                    {
-                        client.BaseAddress = new Uri(config.ScheduleApiUrl);
-                    }
-                })
-                .Services
-                .AddHttpClient<IOctopusTariffSource, OctopusTariffClient>((httpClient, serviceProvider) => new OctopusTariffClient(httpClient,
-                    serviceProvider.GetRequiredService<ILogger<OctopusTariffClient>>(), LocalStorageFolder.Resolve(), serviceProvider.GetRequiredService<TimeProvider>()))
-                .Services
-                .AddScoped<TariffWhatIfService>()
+                .AddTariffWhatIf()
                 .AddScoped<VppEventService>()
                 .AddScoped<IVppEventSource>(provider => provider.GetRequiredService<VppEventService>())
                 .AddHttpClient<IBatteryRulesApiClient, BatteryRulesApiClient>((serviceProvider, client) =>

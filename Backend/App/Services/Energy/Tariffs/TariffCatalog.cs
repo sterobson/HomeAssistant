@@ -92,7 +92,7 @@ public static class TariffCatalog
                 && !p.DisplayName.Contains("Flux", StringComparison.OrdinalIgnoreCase),
             null, null, true,
             [
-                "Night rate 23:30-05:30. Octopus bills the house at the night rate whenever it smart-charges the car, so here the hours the car charged in are priced at the night rate.",
+                "Night rate 23:30-05:30. Octopus bills the house at the night rate whenever it smart-charges the car, whenever that is; the published rates do not contain those dispatches, so repricing finds the hours from what the house really paid (or, without that, from the hours the car charged in).",
                 "The tariff's cap on smart-charging hours a day (6) is not modelled.",
                 "Needs a compatible car or charger, as the house has."
             ]),

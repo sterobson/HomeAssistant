@@ -161,12 +161,18 @@ describe('the table', () => {
 })
 
 describe('the repricing check', () => {
-  it('compares the own tariff row with the bill, as the error bar for the other rows', () => {
-    const check = repricingCheck(normaliseResult(result()))
+  it('compares the own tariff row with the bill, and gives the independent export figures beside it', () => {
+    const raw = result()
+    raw.tariffs[0].repriced.exportPence = 1885
+    raw.actual.cost.exportPence = 2039
+
+    const check = repricingCheck(normaliseResult(raw))
 
     expect(check.gapPence).toBe(5703 - 5434)
     expect(check.percent).toBe('+5%')
     expect(check.name).toBe('Intelligent Go')
+    expect(check.exportRepricedPence).toBe(1885)
+    expect(check.exportActualPence).toBe(2039)
   })
 
   it('is not given when the bill has no standing charge to compare with, or the own tariff has no row', () => {

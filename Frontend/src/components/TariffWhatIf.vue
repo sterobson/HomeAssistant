@@ -141,8 +141,10 @@
       </div>
 
       <p v-if="model.check" class="check">
-        On {{ model.check.name }}, the house's own tariff, repricing comes to {{ formatPounds(model.check.repricedPence) }} against {{ formatPounds(model.check.actualPence) }} actually paid
-        ({{ model.check.percent }}). Read the other rows with that margin: netting inside each hour and the version of the product account for it.
+        Repricing the house's own tariff ({{ model.check.name }}) comes to {{ formatPounds(model.check.repricedPence) }} against {{ formatPounds(model.check.actualPence) }} actually paid
+        ({{ model.check.percent }}). That is not a measured margin of error: this row's smart-charging hours are read from what was paid, so it is close by construction. The
+        gap is netting inside each hour and the product version. Export, which that does not touch, is {{ formatPounds(model.check.exportRepricedPence) }} repriced against
+        {{ formatPounds(model.check.exportActualPence) }} paid at the same rate: that difference is the netting alone.
       </p>
 
       <details class="notes">
