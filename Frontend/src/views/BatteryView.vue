@@ -32,6 +32,14 @@
       <span v-if="inverterProblem.detail"> {{ inverterProblem.detail }}</span>
     </div>
 
+    <ScenarioBanner
+      v-if="whatIf.active && !isYearlyMode && !isMonthlyMode"
+      :label="whatIf.label"
+      :working="whatIf.status === 'calculating'"
+      @edit="whatIf.panelOpen = true"
+      @back="whatIf.reset()"
+    />
+
     <div v-if="vppNotices.length > 0" class="vpp-notices">
       <div
         v-for="notice in vppNotices"
@@ -100,7 +108,21 @@
       </button>
       <button class="outlook-toggle" @click="showCarModal = true">Expected car charging</button>
       <button class="outlook-toggle" @click="showBoostModal = true">Add usage {{ BOOST_WORD }}</button>
+      <button class="outlook-toggle" :class="{ 'whatif-on': whatIf.active }" :aria-expanded="whatIf.panelOpen" @click="whatIf.panelOpen = !whatIf.panelOpen">
+        What if?
+      </button>
     </div>
+    <ScenarioPanel
+      v-if="whatIf.panelOpen && !isYearlyMode && !isMonthlyMode"
+      :scenario="whatIf.scenario"
+      :status="whatIf.status"
+      :error="whatIf.error"
+      :z-index="1000"
+      @change="whatIf.setScenario($event)"
+      @reset="whatIf.reset()"
+      @retry="whatIf.retry()"
+      @close="whatIf.panelOpen = false"
+    />
     <BatteryOutlook v-if="showOutlook && outlook && !isYearlyMode && !isMonthlyMode" :model="outlook" :mode="outlookMode" :days="outlookDays" :date-key="dateString" @select-day="showDay" />
 
     <div v-if="overlapError" class="overlap-toast">
@@ -150,8 +172,11 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, computed, reactive, watch, onMounted, onUnmounted } from 'vue'
 import { pricingEventIsForDay, reconnectDetector } from '../utils/liveRefresh.js'
+import ScenarioPanel from '../components/ScenarioPanel.vue'
+import ScenarioBanner from '../components/ScenarioBanner.vue'
+import { useBatteryScenario } from '../composables/useBatteryScenario.js'
 import BatteryChart from '../components/BatteryChart.vue'
 import ZoneEditorModal from '../components/ZoneEditorModal.vue'
 import ZonesListModal from '../components/ZonesListModal.vue'
@@ -935,15 +960,20 @@ const currentBatteryPercent = computed(() => {
   return last && Number.isFinite(last.batteryPercent) ? last.batteryPercent : null
 })
 
+// The "What if?" panel (owner, 2026-12-02): while a what-if is on, the prediction below is the app's re-plan with the
+// sliders' inputs, drawn in place of the live one. `projection` itself is never touched, so going back is instant.
+const whatIf = reactive(useBatteryScenario())
+const shownProjection = computed(() => whatIf.projection || projection.value)
+
 // What is predicted: the projection (what is still to come, to today + 7), else the Auto plan from an older app.
-const predicted = computed(() => projectionToShow(projection.value, now.value) || autoPlan.value)
+const predicted = computed(() => projectionToShow(shownProjection.value, now.value) || autoPlan.value)
 
 const plannedSegments = computed(() => plannedSegmentsForDay(predicted.value, dateString.value, now.value))
 const plannedBatteryLine = computed(() =>
   plannedBatteryLineForDay(predicted.value, dateString.value, currentBatteryPercent.value, now.value)
 )
 const forecastEnergy = computed(() => forecastEnergyByHour(predicted.value, dateString.value, now.value))
-const forecastCost = computed(() => forecastCostByHour(projection.value, dateString.value, now.value))
+const forecastCost = computed(() => forecastCostByHour(shownProjection.value, dateString.value, now.value))
 
 // Forecast vs actual on a past day: the prediction kept for it, drawn over the real hourly bars with a summary beneath
 const forecastRecap = useForecastRecap(dateString, chartMode, energyHistory, now)
@@ -955,9 +985,9 @@ watch(showOutlook, (on) => localStorage.setItem('battery-show-outlook', on ? '1'
 // It follows the chart above: the battery % line, or one bar per day of the energy (hourly energy chart) or of the
 // net cost (hourly cost chart).
 const outlookMode = computed(() => (chartMode.value === 'energy' ? 'energy' : chartMode.value === 'cost-hourly' ? 'cost' : 'battery'))
-const outlookDays = computed(() => dailyProjectionTotals(projection.value, now.value))
+const outlookDays = computed(() => dailyProjectionTotals(shownProjection.value, now.value))
 const outlook = computed(() =>
-  outlookModel(projection.value, vppEvents.value, Number.isFinite(liveBatteryPercent.value) ? liveBatteryPercent.value : null, now.value,
+  outlookModel(shownProjection.value, vppEvents.value, Number.isFinite(liveBatteryPercent.value) ? liveBatteryPercent.value : null, now.value,
     undefined, liveBoosts.value)
 )
 
@@ -1055,6 +1085,11 @@ async function initializeSignalR() {
     signalR.on('battery-pricing-changed', (data) => {
       if (pricingEventIsForDay(data, dateString.value)) loadPricing()
     })
+
+    // The app's answer to a "What if?" request (matched to it by requestId in useBatteryScenario)
+    signalR.on('battery-scenario-result', (data) => {
+      whatIf.handleResult(data)
+    })
   } catch (err) {
     console.error('Failed to connect to SignalR for battery updates:', err)
   }
@@ -1077,6 +1112,7 @@ onUnmounted(async () => {
     signalR.off('battery-decisions-changed')
     signalR.off('battery-plan-changed')
     signalR.off('battery-pricing-changed')
+    signalR.off('battery-scenario-result')
     await signalR.disconnect()
   }
 })
@@ -1354,6 +1390,11 @@ function handleDelete(ruleId) {
 .outlook-toggle:hover {
   color: var(--text-primary);
   background: var(--bg-tertiary);
+}
+
+.outlook-toggle.whatif-on {
+  border-color: var(--color-warning);
+  color: var(--text-primary);
 }
 
 .inverter-warning {

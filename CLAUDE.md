@@ -695,6 +695,34 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   `BatteryProjectionPointDto`). Tests: `UsageBoostTests` (including the controller re-planning). The frontend is in
   [Frontend/README.md](Frontend/README.md) ("Usage boosts"). Not seen with a real inverter or house; replayed only against a
   stub API in the browser.
+- **"What if?" scenarios** (owner, 2026-12-02; built, not yet deployed; **run end to end on 2026-12-02 in LocalEnv**: a
+  slider in the web page, the local Functions app on Azurite and the SignalR emulator, and the real NetDaemon app on the
+  real devices behind the guard, which planned the week with the changed inputs in 10–16 ms in a Release build and answered
+  through the Functions app to the page, which drew it; each request is logged by the app as "What-if … asked for by the
+  page" / "planned N slots … in N ms" / "answered (ok); result posted"; the guard saw no command from it): the battery page's "What if?" panel re-plans the 7 days with use ×0.5–2, solar ×0–1.5 and/or export off, and
+  draws that in place of the live prediction. The planner is C# and cannot run in the browser, so the page asks the app:
+  `POST battery-scenario` (Functions; checks the ranges, returns `{ requestId }`) relays `battery-scenario-request` over
+  SignalR, [BatteryScenarioService](Backend/App/Services/Energy/Auto/BatteryScenarioService.cs) (started from `EnergyApp`,
+  so it shares the controller's `AutoPlanService`) answers through `POST battery-scenario/result`, which relays
+  `battery-scenario-result` with the same hourly `projection` points as `battery-plan`. Nothing is stored. The page matches
+  the answer by `requestId` and says "The house app did not answer" after 20 s. **It cannot disturb the battery:**
+  `AutoPlanService.GetScenarioProjectionAsync` plans from a copy of the controller's last projection request, scales the slots
+  after they are built ([ProjectionScenario](Backend/App/Services/Energy/Auto/ProjectionScenario.cs)), and never sets `Latest`,
+  `LatestProjection` or the intervals (`AScenario_NeverTouchesTheLiveProjectionOrPlan`); the shared lock is held only while
+  the slots are built, and planning runs outside it. One at a time (an overlapping request is refused with `retry`), at
+  least 3 s apart, and only from a request under 30 minutes old; every refusal is still answered, with a reason. **"No
+  export" is the inverter's export limit set to 0, not a price:** forced exports (a VPP event, an export zone) are rewritten
+  too (`IsVppExport` off, `ExportTo` → `SelfUseOnly`), because the planner's Export action against a closed grid would clip
+  the solar surplus instead of storing it and still call the hour a "VPP export event" (`NoExport_AMiddayVppEventWith…`).
+  With the grid closed, "feed-in" and "export" hours are simulated exactly as self-use, so the plan's labels are renamed
+  to self-use (`ProjectionScenario.Relabel`; a feed-in start is also taken as self-use, or the planner's cost for changing
+  action keeps every hour "feed-in": "Sending solar to the grid first" with no grid; `NoExport_NeverLabels…`).
+  The owner's expected car charging stays in a what-if, unscaled: "use" scales the house only (`Apply(slots, carKwh)` takes
+  the car's energy out of each slot's use first, and the result keeps `carKwh`).
+  Not changed by a scenario: prices, Octopus dispatches, the starting charge and the 1.1× use margin. The day charts'
+  VPP bands and the planned-VPP lines still come from the real events while a no-export what-if is shown. Tests:
+  `BatteryScenarioTests`, `scenario.test.js`. The DTO is [BatteryScenarioDto.cs](Backend/App/Shared/Energy/BatteryScenarioDto.cs),
+  linked into Functions (it re-checks the ranges). Frontend: see [Frontend/README.md](Frontend/README.md) ("What if?").
 - **The battery notices an inverter that ignores its commands** (2026-12-02, after the night of 1-2 December:
   HOME-ASSISTANT.md gotcha 40). [BatteryWriteGuard](Backend/App/Services/Energy/BatteryWriteGuard.cs) is asked on **every**
   pass of `SetBatteryState` with the state wanted and the state read. A command is judged only 30 s after it was sent (the

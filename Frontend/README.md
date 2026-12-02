@@ -459,6 +459,31 @@ Chart.js sizes a canvas to its parent, so with the toggles in the same parent th
 as the toggles are tall (two rows on a phone), which put the legend under whatever sat beneath it ("Show next 7 days").
 Seen rendered only against a made-up mock API at 375×812 and 1280×800, not against real data.
 
+**"What if?"** (owner, 2026-12-02; seen only against a stub API with a minimal SignalR server, not the real app). A
+**What if?** button beside "Show next 7 days" opens [ScenarioPanel.vue](src/components/ScenarioPanel.vue), a sheet at the
+bottom of the screen (not a modal, so the chart above stays visible; z-index 1000) with presets (Use +20%, Cloudy week,
+No export), sliders for use (−50% to +100%) and solar (0 to 150% of the forecast), an "Allow export to the grid" switch,
+the status ("Calculating…", an error with "Try again", or "Showing this what-if on the charts") and Reset. The sliders
+ask when let go (`change`), not while dragged. While a what-if is on, [ScenarioBanner.vue](src/components/ScenarioBanner.vue)
+("What-if: use +20%, solar 40%", amber, with "Change" and "Show real forecast") sits under the date bar, and the day
+charts and the 7-day overview draw the what-if's prediction in place of the live one: `BatteryView` has one swap,
+`shownProjection = whatIf.projection || projection`, used wherever it read `projection.value`, and `projection` itself is
+never written by a what-if, so going back is instant. State is in memory only (`useBatteryScenario`, one per page):
+a reload always shows the real forecast. The planner is C# in the app, so the page only asks: `batteryScenarioApi.request`
+POSTs `battery-scenario` (404 reads as "The server does not have what-if yet") and the answer arrives over SignalR as
+`battery-scenario-result`, handled by the page's existing connection (`useSignalR` keeps one handler per event name and
+`BatteryView` disconnects on unmount, so the panel never opens a connection of its own). The pure logic and the request
+runner are in [utils/scenario.js](src/utils/scenario.js) with tests: one request at a time (the newest wish wins), the
+answer matched by `requestId` (one that beats the POST's reply is kept until the id is known), a busy or too-soon app
+asked again every 3.5 s up to 4 times, and "The house app did not answer. Is it running?" after 20 s. The result has the same
+points as `battery-plan`'s `projection`, so `normaliseProjection`, `projectionToShow`, `dailyProjectionTotals` and the
+chart code are reused unchanged. Back-end: see "What if? scenarios" in the root `CLAUDE.md`.
+`useSignalR`'s `ensureConnected()` (called when a phone's tab becomes visible again) used to lose every handler registered
+with `on()` when it had to reconnect, because `disconnect()` forgets them; it now keeps the instance's handlers across
+the reconnect (found while adding this; it affected the battery page's other events too).
+**Testing it locally:** the browser's cookie jar is shared across `localhost` ports, so another page's house ID can
+replace yours; use a host like `scenario.localhost:3000` and `VITE_API_URL` in a git-ignored `.env.local`.
+
 **"Why?", tap-to-select and "This week"** (owner, 2026-12-02). *Why:* the tooltip on the dashed predicted battery % line
 (tap on a phone) says what the battery does there, the planner's reason (a plain sentence for the action when it gave
 none), the price context (buying vs the peak later, the export rate, or what importing would cost) and that hour's solar

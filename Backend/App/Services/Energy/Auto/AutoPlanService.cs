@@ -41,7 +41,18 @@ public interface IAutoPlanService
 
     /// <summary>The newest projection made.</summary>
     AutoProjection? LatestProjection { get; }
+
+    /// <summary>
+    /// A one-off "what if?" projection (owner, 2026-12-02): the same inputs as the live one, from the controller's latest
+    /// request, with <paramref name="scenario"/> applied to the slots. Never changes <see cref="Latest"/>,
+    /// <see cref="LatestProjection"/> or what the controller does. Refuses (with a reason) while another is being worked out,
+    /// too soon after the last, or before the controller has made a request.
+    /// </summary>
+    Task<ScenarioOutcome> GetScenarioProjectionAsync(ProjectionScenario scenario);
 }
+
+/// <summary>A scenario's projection, or why there is none. <paramref name="Retry"/>: asking again shortly is likely to work.</summary>
+public record ScenarioOutcome(AutoProjection? Projection, string? Error, bool Retry = false);
 
 /// <summary>
 /// Builds the Auto zone's plan each pass (owner, 2026-12-01): slots every half hour from now to the end of tomorrow,
@@ -73,6 +84,12 @@ internal class AutoPlanService : IAutoPlanService
     private static readonly TimeSpan ProjectionInterval = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan HistoryInterval = TimeSpan.FromHours(1);
 
+    /// <summary>A scenario may start no sooner than this after the last (planning 7 days takes about a second).</summary>
+    internal static readonly TimeSpan ScenarioMinInterval = TimeSpan.FromSeconds(3);
+
+    /// <summary>A scenario plans from the controller's latest request, which must be no older than this.</summary>
+    internal static readonly TimeSpan ScenarioMaxRequestAge = TimeSpan.FromMinutes(30);
+
     private readonly ISunlightForecast _sunlight;
     private readonly IEnergyHistoryApiClient _history;
     private readonly HistoryService _recorder;
@@ -89,6 +106,12 @@ internal class AutoPlanService : IAutoPlanService
     private DateTimeOffset _historyReadAt = DateTimeOffset.MinValue;
     private DateTimeOffset _plannedAt = DateTimeOffset.MinValue;
     private DateTimeOffset _projectedAt = DateTimeOffset.MinValue;
+
+    // The newest request the controller made for the projection, which a "what if?" re-plans from. Kept apart from the
+    // live projection's own fields so a scenario can never disturb them.
+    private AutoPlanRequest? _lastProjectionRequest;
+    private readonly SemaphoreSlim _scenarioGate = new(1, 1);
+    private DateTimeOffset _scenarioAt = DateTimeOffset.MinValue;
 
     public AutoPlan? Latest { get; private set; }
 
@@ -140,8 +163,69 @@ internal class AutoPlanService : IAutoPlanService
         }
     }
 
+    public async Task<ScenarioOutcome> GetScenarioProjectionAsync(ProjectionScenario scenario)
+    {
+        if (!await _scenarioGate.WaitAsync(0))
+        {
+            return new ScenarioOutcome(null, "Another what-if is still being worked out", Retry: true);
+        }
+
+        try
+        {
+            AutoPlanRequest? request = _lastProjectionRequest;
+            DateTimeOffset now = _timeProvider.GetUtcNow();
+            if (request == null || now - request.Now > ScenarioMaxRequestAge)
+            {
+                return new ScenarioOutcome(null, "The battery controller has not made its forecast recently");
+            }
+
+            if (now - _scenarioAt < ScenarioMinInterval)
+            {
+                return new ScenarioOutcome(null, "Too soon after the last what-if", Retry: true);
+            }
+
+            _scenarioAt = now;
+
+            // The lock only guards reading the history and building the slots (it is shared with the plan the battery is
+            // controlled by); the planning itself, the long part, runs outside it.
+            List<AutoSlot> slots;
+            List<double>? carKwh;
+            TimeZoneInfo zone;
+            await _lock.WaitAsync();
+            try
+            {
+                // The owner's expected car charging is in, as in the live projection.
+                (slots, carKwh, zone) = await BuildSlotsAsync(request, ProjectionDays, includeExpectedCar: true);
+            }
+            finally
+            {
+                _lock.Release();
+            }
+
+            if (slots.Count == 0)
+            {
+                return new ScenarioOutcome(null, "There is nothing to plan from yet");
+            }
+
+            List<AutoSlot> scaled = scenario.Apply(slots, carKwh);
+            AutoPlan plan = await PlanOnLargeStackAsync(scaled, scenario.Apply(BatteryFor(request)), request.CapacityKwh * request.SocPercent / 100,
+                scenario.StartingAction(request.CurrentAction), zone);
+            return new ScenarioOutcome(new AutoProjection(scaled, scenario.Relabel(plan), now, carKwh), null);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Could not make the what-if battery projection");
+            return new ScenarioOutcome(null, "The app could not work that out");
+        }
+        finally
+        {
+            _scenarioGate.Release();
+        }
+    }
+
     public async Task<AutoProjection?> GetProjectionAsync(AutoPlanRequest request, bool force)
     {
+        _lastProjectionRequest = request;
         if (!force && LatestProjection != null && request.Now - _projectedAt < ProjectionInterval)
         {
             return LatestProjection;
