@@ -107,6 +107,10 @@ internal partial class HeatingControlService
     private readonly IBatteryOverview? _batteryOverview;
     private string? _uploadedBatteries;
 
+    // Whether the relay was available (null: not in relay mode) in the last boiler state uploaded, so the website's status
+    // page hears of an outage that began between passes (comparing the boiler before and after one pass cannot see that).
+    private bool? _uploadedRelayAvailable;
+
     // How fast each radiator valve has warmed its room (owner, 2026-10-20), which an Auto pre-heat is worked out from.
     // Optional so tests need not supply it; without it every Auto valve uses the 30-minute fallback.
     private readonly IWarmUpRates? _warmUpRates;
@@ -363,7 +367,9 @@ internal partial class HeatingControlService
 
             // Upload to API (SignalR notification will be broadcast automatically)
             List<BatteryDeviceDto>? batteries = ReadBatteries();
-            await _statePersistence.SetStatesAsync(_roomStates, DescribeBoiler(), batteries);
+            BoilerStateDto boilerToUpload = DescribeBoiler();
+            await _statePersistence.SetStatesAsync(_roomStates, boilerToUpload, batteries);
+            _uploadedRelayAvailable = boilerToUpload.RelayAvailable;
             _uploadedBatteries = DescribeBatteries(batteries);
             _logger.LogDebug("Updated room states");
         }
@@ -466,7 +472,8 @@ internal partial class HeatingControlService
             BoilerStateDto boilerAfter = DescribeBoiler();
             hasStateChanged |= boilerAfter.AppControlsBoiler != boilerBefore.AppControlsBoiler
                 || boilerAfter.BelievedOn != boilerBefore.BelievedOn
-                || boilerAfter.Since != boilerBefore.Since;
+                || boilerAfter.Since != boilerBefore.Since
+                || boilerAfter.RelayAvailable != _uploadedRelayAvailable;
 
             // So does a battery level, area or name changing (checked every pass; levels move slowly).
             hasStateChanged |= _batteryOverview != null && DescribeBatteries(ReadBatteries()) != _uploadedBatteries;
@@ -2078,7 +2085,8 @@ internal partial class HeatingControlService
         {
             AppControlsBoiler = appControls,
             BelievedOn = appControls && _boilerOn,
-            Since = appControls ? _boilerOnSince?.ToString("O") : null
+            Since = appControls ? _boilerOnSince?.ToString("O") : null,
+            RelayAvailable = appControls ? ReadRelayState() != null : null
         };
     }
 

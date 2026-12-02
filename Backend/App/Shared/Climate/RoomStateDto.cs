@@ -50,6 +50,14 @@ public class BoilerStateDto
 
     /// <summary>Since when, ISO 8601, or null when it does not know.</summary>
     public string? Since { get; set; }
+
+    /// <summary>
+    /// Whether Home Assistant reports the boiler relay as on or off (2026-12-02, for the website's status page): false
+    /// when it is unavailable or unknown, so the app cannot switch the boiler. Null when the app does not run the boiler
+    /// (<see cref="AppControlsBoiler"/> false), and absent from an older app, which the page reads as "not reported".
+    /// Linked into the Functions app, which stores it as it is: deploy it first or an older build drops the field.
+    /// </summary>
+    public bool? RelayAvailable { get; set; }
 }
 
 public class RoomStateDto

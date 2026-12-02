@@ -24,6 +24,12 @@ const routes = [
     component: () => import('./views/House3DView.vue')
   },
   {
+    // "Is everything OK?": one row per thing worth checking, green, amber, red or not reported (utils/health.js).
+    path: '/status',
+    name: 'status',
+    component: () => import('./views/StatusView.vue')
+  },
+  {
     // The page a heating zone's QR code opens. Reached by guests who know only the token, so it
     // must not depend on the house ID; App.vue shows nothing but this view on it.
     path: '/r/:token',
