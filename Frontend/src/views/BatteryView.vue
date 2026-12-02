@@ -72,7 +72,7 @@
       />
     </div>
 
-    <ForecastRecap :active="forecastRecap.active.value" :loading="forecastRecap.loading.value" :comparison="forecastRecap.comparison.value" />
+    <ForecastRecap :active="forecastRecap.active.value" :loading="forecastRecap.loading.value" :failed="forecastRecap.failed.value" :comparison="forecastRecap.comparison.value" />
 
     <div v-if="outlook && !isYearlyMode && !isMonthlyMode" class="outlook-toggle-row">
       <button class="outlook-toggle" :aria-expanded="showOutlook" @click="showOutlook = !showOutlook">

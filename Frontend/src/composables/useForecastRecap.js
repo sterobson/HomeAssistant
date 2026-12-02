@@ -15,15 +15,20 @@ const remembered = new Map()
  * @param {import('vue').Ref<string>} chartMode - the page's chart mode ('energy' and 'cost-hourly' show the recap)
  * @param {import('vue').Ref<Array>} energyHistory - the day's real hourly points
  * @param {import('vue').Ref<Date>} now - the page's clock
- * @returns {{ recapEnergy, recapCost, comparison, loading, active }} refs: the dashed bars for the chart (empty when the
- *   recap is off or none was kept), the comparison for the summary (null when off), whether it is being fetched, and
- *   whether the recap applies to what is on screen
+ * @returns {{ recapEnergy, recapCost, comparison, loading, failed, active }} refs: the dashed bars for the chart (empty
+ *   when the recap is off or none was kept), the comparison for the summary (null while anything it needs is loading),
+ *   whether something is still loading, whether the prediction could not be fetched, and whether the recap applies to
+ *   what is on screen
  */
 export function useForecastRecap(dateKey, chartMode, energyHistory, now) {
   const snapshot = ref(null)
-  const loading = ref(false)
-  // The day the `snapshot` ref belongs to, so a slow answer for a day already left is ignored
+  // The day `snapshot` belongs to, and the day whose fetch failed, so an answer for a day already left is ignored
   const loadedFor = ref('')
+  const failedFor = ref('')
+  // The day the real hours in `energyHistory` are for: the page assigns a new array when a day's history arrives (from
+  // its cache, or the API, or empty), so the day shown at that moment is the day they are for.
+  const historyFor = ref(dateKey.value)
+  watch(energyHistory, () => { historyFor.value = dateKey.value })
 
   const active = computed(() =>
     (chartMode.value === 'energy' || chartMode.value === 'cost-hourly') && dateKey.value < wallClock(now.value).date
@@ -37,37 +42,39 @@ export function useForecastRecap(dateKey, chartMode, energyHistory, now) {
     }
     snapshot.value = null
     loadedFor.value = ''
-    loading.value = true
+    failedFor.value = ''
     try {
-      const raw = await batteryPlanApi.getForecastSnapshot(day)
-      const normalised = normaliseSnapshot(raw)
+      const normalised = normaliseSnapshot(await batteryPlanApi.getForecastSnapshot(day))
       remembered.set(day, normalised)
       if (dateKey.value !== day) return
       snapshot.value = normalised
       loadedFor.value = day
     } catch {
-      // Not remembered, so the next visit to the day tries again; meanwhile it reads as no prediction.
-      if (dateKey.value === day) loadedFor.value = day
-    } finally {
-      if (dateKey.value === day) loading.value = false
+      // Not remembered, so the next visit to the day tries again
+      if (dateKey.value === day) failedFor.value = day
     }
   }
 
   watch([dateKey, active], ([day, on]) => {
     if (on) load(day)
-    else loading.value = false
   }, { immediate: true })
 
   const ready = computed(() => active.value && loadedFor.value === dateKey.value)
+  const failed = computed(() => active.value && failedFor.value === dateKey.value)
+  const loading = computed(() => active.value && !ready.value && !failed.value)
 
   const bars = computed(() => (ready.value ? recapBars(snapshot.value, dateKey.value) : { energy: [], cost: [] }))
-  const comparison = computed(() => (ready.value ? compareForecast(snapshot.value, energyHistory.value, dateKey.value) : null))
+  // Held back until the real hours are the shown day's, or a slow load would compare one day's prediction with another's
+  const comparison = computed(() =>
+    ready.value && historyFor.value === dateKey.value ? compareForecast(snapshot.value, energyHistory.value, dateKey.value) : null
+  )
 
   return {
     recapEnergy: computed(() => bars.value.energy),
     recapCost: computed(() => bars.value.cost),
     comparison,
     loading,
+    failed,
     active
   }
 }

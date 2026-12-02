@@ -5,8 +5,8 @@
       <span v-if="madeAtLabel" class="recap-made">{{ madeAtLabel }}</span>
     </header>
 
-    <p v-if="loading" class="recap-message">Loading the prediction…</p>
-    <p v-else-if="!comparison" class="recap-message">Loading the prediction…</p>
+    <p v-if="failed" class="recap-message recap-none">Could not load the prediction for this day.</p>
+    <p v-else-if="loading || !comparison" class="recap-message">Loading the prediction…</p>
     <p v-else-if="comparison.status !== 'ok'" class="recap-message recap-none">{{ comparison.message }}</p>
     <template v-else>
       <p class="recap-headline">{{ comparison.headline }}</p>
@@ -46,6 +46,7 @@ import { useFormatting } from '../composables/useFormatting.js'
 const props = defineProps({
   active: { type: Boolean, default: false },
   loading: { type: Boolean, default: false },
+  failed: { type: Boolean, default: false },
   comparison: { type: Object, default: null }
 })
 
@@ -112,6 +113,7 @@ const madeAtLabel = computed(() => {
 
 .recap-table {
   width: 100%;
+  max-width: 560px;
   border-collapse: collapse;
   font-size: 0.8rem;
 }
