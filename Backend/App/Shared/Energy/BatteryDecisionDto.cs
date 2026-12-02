@@ -104,6 +104,14 @@ public class BatteryProjectionPointDto
     /// <summary>Predicted charge at the end of the hour.</summary>
     public double SocPercent { get; set; }
 
+    /// <summary>
+    /// Predicted charge half way through the hour (at :30), when a slot ends there; null when none does (the first, part
+    /// past, hour). Only for drawing (2026-12-02): the plan's slots are half hours, so a charge that stops at 11:30 was drawn
+    /// as a straight line from 11:00 to 12:00 and looked like it ran half an hour too long. The older Functions app drops it,
+    /// so deploy that first; without it the page draws the hourly line as before.
+    /// </summary>
+    public double? SocMidPercent { get; set; }
+
     /// <summary>Forecast solar and house use in the hour, as planned (use ×1.1; the owner's expected car charging is added to the use exactly, see <see cref="CarKwh"/>).</summary>
     public double SolarKwh { get; set; }
 

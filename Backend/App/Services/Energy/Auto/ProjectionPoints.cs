@@ -52,6 +52,10 @@ internal static class ProjectionPoints
             {
                 At = hour.UtcDateTime.ToString("O"),
                 SocPercent = Math.Round(planned[inHour[^1]].SocEndKwh / capacityKwh * 100, 1),
+                SocMidPercent = inHour
+                    .Where(k => Math.Abs((planned[k].Start.AddHours(planned[k].Hours) - hour.AddMinutes(30)).TotalSeconds) < 1)
+                    .Select(k => (double?)Math.Round(planned[k].SocEndKwh / capacityKwh * 100, 1))
+                    .FirstOrDefault(),
                 SolarKwh = Math.Round(inHour.Sum(k => planned[k].SolarKwh), 3),
                 LoadKwh = Math.Round(inHour.Sum(k => planned[k].LoadKwh), 3),
                 CarKwh = Math.Round(inHour.Sum(k => projection.CarKwh != null && k < projection.CarKwh.Count ? projection.CarKwh[k] : 0), 3),

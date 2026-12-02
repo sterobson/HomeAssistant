@@ -64,6 +64,8 @@ export function normaliseProjection(raw) {
         action: p.action ? String(p.action) : 'selfUse',
         reason: p.reason ? String(p.reason) : '',
         socPercent: finiteOrNull(p.socPercent),
+        // The charge half way through the hour, when the app sent one: lets a line show a charge stopping at :30.
+        midSocPercent: finiteOrNull(p.socMidPercent),
         solarKwh: finiteOrNull(p.solarKwh) ?? 0,
         loadKwh: finiteOrNull(p.loadKwh) ?? 0,
         carKwh: Math.max(0, finiteOrNull(p.carKwh) ?? 0),

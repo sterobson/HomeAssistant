@@ -348,8 +348,9 @@ internal class ElectricityRatePushService
             DateTime dayEndUtc = TimeZoneInfo.ConvertTimeToUtc(now.Date.AddDays(1), TimeZoneInfo.Local);
             List<EnergyRate> importRates = await _ratesReader.GetElectricityImportRatesAsync(dayStartUtc, dayEndUtc);
 
+            List<EnergyRate>? dispatchAwareRates = await _ratesReader.GetDispatchAwareImportRatesAsync(dayStartUtc, dayEndUtc.AddDays(1));
             int revertMinute = PriceAnalysis.DetermineOverrideEndMinutes(
-                importRates, now, sensorPencePerKwh);
+                importRates, now, sensorPencePerKwh, dispatchAwareRates: dispatchAwareRates);
 
             // Push today's pricing with the override
             await PushOverrideForDateAsync(now.Date, currentMinute, revertMinute, sensorPencePerKwh);

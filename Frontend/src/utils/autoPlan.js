@@ -197,7 +197,17 @@ export function plannedBatteryLineForDay(plan, dateKey, startPercent = null, now
   // already happened is the real line's.
   const nowMs = now instanceof Date ? now.getTime() : -Infinity
   const series = [{ atMs: Math.max(slots[0].start.getTime(), nowMs), percent: first }]
-  for (const slot of slots) series.push({ atMs: slot.end.getTime(), percent: slot.socPercent })
+  for (const slot of slots) {
+    // A projection hour that also knows its charge half way (midSocPercent): without it a charge that stops at :30
+    // is drawn as a straight climb to the end of the hour, half an hour longer than the plan charges.
+    if (slot.midSocPercent != null) {
+      const midMs = slot.start.getTime() + 30 * 60000
+      if (midMs > series[series.length - 1].atMs && midMs < slot.end.getTime()) {
+        series.push({ atMs: midMs, percent: slot.midSocPercent })
+      }
+    }
+    series.push({ atMs: slot.end.getTime(), percent: slot.socPercent })
+  }
   if (series[series.length - 1].atMs <= dayStart || series[0].atMs >= dayEnd) return []
 
   const at = (a, b, atMs) => {

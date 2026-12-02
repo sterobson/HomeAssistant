@@ -1333,8 +1333,11 @@ internal class BatteryControlService
 
             List<PricingSlot> slots = PricingSlot.FromEnergyRatesExact(_cachedImportRates, _cachedExportRates, now);
 
+            // Home Assistant's half hours know where a smart-charge dispatch stops; the published rates do not.
+            List<EnergyRate>? dispatchAwareRates = await _ratesReader.GetDispatchAwareImportRatesAsync(
+                now.Date.ToUniversalTime(), now.Date.AddDays(2).ToUniversalTime());
             int overrideEndMinutes = PriceAnalysis.DetermineOverrideEndMinutes(
-                _cachedImportRates, now, sensorPencePerKwh);
+                _cachedImportRates, now, sensorPencePerKwh, dispatchAwareRates: dispatchAwareRates);
 
             _activeOverride = new ActiveRateOverride(currentMinutes, overrideEndMinutes, sensorPencePerKwh, now.Date);
             _cachedPricingSlots = ApplyRateOverride(slots, currentMinutes, overrideEndMinutes, sensorPencePerKwh);

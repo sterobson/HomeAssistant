@@ -146,6 +146,46 @@ describe('the projection through the day-chart functions', () => {
     expect(line[line.length - 1].x).toBe(1440)
   })
 
+  it('draws a charge that stops at half past as stopping there, from the half-way charge each hour carries', () => {
+    // 2026-12-02: charging 22% to 34% in 11:00-11:30, then holding. One point at the end of 11:00-12:00 (34%) drew a straight
+    // climb to 12:00, as if the charge ran half an hour longer than the plan's.
+    const now = new Date('2026-12-02T11:00:00Z')
+    const projection = projectionOf([
+      point('2026-12-02T10:00:00.0000000Z', { socPercent: 22.4, socMidPercent: 22.4 }),
+      point('2026-12-02T11:00:00.0000000Z', { socPercent: 34, socMidPercent: 34, action: 'charge' }),
+      point('2026-12-02T12:00:00.0000000Z', { socPercent: 31 })
+    ], '2026-12-02T11:00:00Z')
+
+    const line = plannedBatteryLineForDay(projectionToShow(projection, now), '2026-12-02', 22.4, now)
+
+    expect(line).toEqual([
+      { x: 11 * 60, y: 22.4 }, { x: 11 * 60 + 30, y: 34 }, { x: 12 * 60, y: 34 }, { x: 13 * 60, y: 31 }
+    ])
+  })
+
+  it('draws the hourly line as before when the app sends no half-way charge', () => {
+    const now = new Date('2026-12-02T11:00:00Z')
+    const projection = projectionOf([
+      point('2026-12-02T11:00:00.0000000Z', { socPercent: 34 }),
+      point('2026-12-02T12:00:00.0000000Z', { socPercent: 31 })
+    ], '2026-12-02T11:00:00Z')
+
+    expect(plannedBatteryLineForDay(projectionToShow(projection, now), '2026-12-02', 22.4, now)).toEqual([
+      { x: 11 * 60, y: 22.4 }, { x: 12 * 60, y: 34 }, { x: 13 * 60, y: 31 }
+    ])
+  })
+
+  it('leaves out a half-way charge that is not after where the line already is (now is past it)', () => {
+    const now = new Date('2026-12-02T11:40:00Z')
+    const projection = projectionOf([
+      point('2026-12-02T11:00:00.0000000Z', { socPercent: 34, socMidPercent: 30 })
+    ], '2026-12-02T11:00:00Z')
+
+    expect(plannedBatteryLineForDay(projectionToShow(projection, now), '2026-12-02', 31, now)).toEqual([
+      { x: 11 * 60 + 40, y: 31 }, { x: 12 * 60, y: 34 }
+    ])
+  })
+
   it('draws a future day from midnight to midnight, interpolating the value at midnight', () => {
     const shown = projectionToShow(week(), NOW)
     const line = plannedBatteryLineForDay(shown, '2026-12-05', 55, NOW)

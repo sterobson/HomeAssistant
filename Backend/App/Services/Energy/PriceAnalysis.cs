@@ -19,7 +19,8 @@ public static class PriceAnalysis
         DateTime localNow,
         double newImportRate,
         int alignmentToleranceMinutes = 5,
-        int defaultOverrideMinutes = 60)
+        int defaultOverrideMinutes = 60,
+        IReadOnlyList<EnergyRate>? dispatchAwareRates = null)
     {
         DateTime dayStart = localNow.Date;
         int currentMinutes = localNow.Hour * 60 + localNow.Minute;
@@ -66,8 +67,58 @@ public static class PriceAnalysis
             return 1440;
         }
 
-        // Not aligned: default override duration, clamped to end of day
+        // Not aligned with anything published. That is a smart-charge dispatch, which the published rates know nothing of
+        // (2026-12-02: a 30-minute dispatch was believed cheap for an hour). Home Assistant's half hours do know where it stops.
+        int? dispatchEnd = FindEndOfRate(dispatchAwareRates, localNow, newImportRate, localZone);
+        if (dispatchEnd.HasValue)
+        {
+            return dispatchEnd.Value;
+        }
+
+        // Nothing says how long it lasts: default override duration, clamped to end of day
         return Math.Min(currentMinutes + defaultOverrideMinutes, 1440);
+    }
+
+    /// <summary>
+    /// When the run of half hours at <paramref name="rate"/> that covers <paramref name="localNow"/> ends, as minutes from
+    /// local midnight (1440 if it goes on past the end of the day). Null when the rates have no half hour covering now at
+    /// that rate, or run out of today first, so that nothing is claimed that is not known. Not the end of that half hour:
+    /// a dispatch of several leaves the rate sensor at one value, so it reports no change at each half-hour boundary.
+    /// </summary>
+    private static int? FindEndOfRate(IReadOnlyList<EnergyRate>? rates, DateTime localNow, double rate, TimeZoneInfo zone)
+    {
+        if (rates == null || rates.Count == 0)
+        {
+            return null;
+        }
+
+        DateTime nowUtc = TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(localNow, DateTimeKind.Unspecified), zone);
+        List<EnergyRate> ordered = [.. rates.OrderBy(r => r.StartTimeUtc)];
+        int index = ordered.FindIndex(r => r.StartTimeUtc <= nowUtc && r.EndTimeUtc > nowUtc && Math.Abs(r.RateIncVat - rate) < 0.001);
+        if (index < 0)
+        {
+            return null;
+        }
+
+        DateTime endUtc = ordered[index].EndTimeUtc;
+        for (int i = index + 1; i < ordered.Count; i++)
+        {
+            // A gap or a different rate: the run stops where this one starts being known.
+            if (ordered[i].StartTimeUtc != endUtc || Math.Abs(ordered[i].RateIncVat - rate) >= 0.001)
+            {
+                break;
+            }
+
+            endUtc = ordered[i].EndTimeUtc;
+        }
+
+        DateTime endLocal = TimeZoneInfo.ConvertTimeFromUtc(endUtc, zone);
+        if (endLocal.Date > localNow.Date)
+        {
+            return 1440;
+        }
+
+        return endLocal.Hour * 60 + endLocal.Minute;
     }
 
     private static bool ExceedsWithThreshold(double a, double b, string? thresholdType, double? thresholdValue)

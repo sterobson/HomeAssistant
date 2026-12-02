@@ -302,6 +302,43 @@ public sealed class ProjectionTests
         points[1].SocPercent.ShouldBe(20);
         points[1].Action.ShouldBe("export");
         points[1].CostPence.ShouldBe(-44);
+        // The charge half way through each hour, from the slot that ends at :30.
+        points[0].SocMidPercent.ShouldBe(25);
+        points[1].SocMidPercent.ShouldBe(40);
+    }
+
+    [TestMethod]
+    public void AChargeThatStopsAtHalfPast_IsDrawnWithTheChargeAtHalfPast()
+    {
+        // 2026-12-02: the plan charged 22.4% to 34.0% in the half hour 11:00 to 11:30 and held to 12:00. With one point an hour
+        // (34.0% at the end of the hour) the page drew a straight line from 11:00 to 12:00, as if it charged until 12:00.
+        DateTimeOffset h = new(2026, 12, 2, 11, 0, 0, TimeSpan.Zero);
+        AutoProjection projection = new(
+            [SlotOf(h, 0.5), SlotOf(h.AddMinutes(30), 0.5)],
+            new AutoPlan(
+            [
+                PlannedOf(h, 0.5, AutoAction.Charge, 20.4 * 0.34, 0, 0, 0, 0, 0, 0, "charging"),
+                PlannedOf(h.AddMinutes(30), 0.5, AutoAction.Hold, 20.4 * 0.34, 0, 0, 0, 0, 0, 0, "holding"),
+            ], 0),
+            h);
+
+        BatteryProjectionPointDto point = ProjectionPoints.Hourly(projection, 20.4).Single();
+
+        point.SocMidPercent.ShouldBe(34);
+        point.SocPercent.ShouldBe(34);
+    }
+
+    [TestMethod]
+    public void AnHourWithNoSlotEndingAtHalfPast_HasNoMidCharge()
+    {
+        // The first hour, part gone: 11:37 to 12:00 is the only slot, so nothing ends at :30.
+        DateTimeOffset start = new(2026, 12, 2, 11, 37, 0, TimeSpan.Zero);
+        AutoProjection projection = new(
+            [SlotOf(start, 23.0 / 60)],
+            new AutoPlan([PlannedOf(start, 23.0 / 60, AutoAction.Charge, 5, 0, 0, 0, 0, 0, 0, "x")], 0),
+            start);
+
+        ProjectionPoints.Hourly(projection, 20.4).Single().SocMidPercent.ShouldBeNull();
     }
 
     [TestMethod]

@@ -557,6 +557,16 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   Two thresholds, deliberately: export zones may not go below the **reserve** (event + house draw until then), but the
   battery is only **stopped** below the **hold** level (the event alone), since a stopped battery feeds the house
   nothing and stopping at the reserve would import at peak to protect energy the event can't use.
+- **A rate the live sensor switches to lasts as long as Home Assistant's half hours say** (2026-12-02, HOME-ASSISTANT.md
+  gotcha 41). The prices the battery plans with are Octopus's published rates (REST, three blocks on IOG) with the live
+  import-rate sensor laid over them as an *override* when it differs (`ReactToRateChangeAsync`). A smart-charge dispatch is
+  in neither the published rates nor a boundary, so the override used to be guessed at 60 minutes, and a 30-minute dispatch
+  (10:30-11:00) was planned as 7.6p until 11:30. `PriceAnalysis.DetermineOverrideEndMinutes` now scans HA's half hours
+  (`IElectricityRatesReader.GetDispatchAwareImportRatesAsync`) for where that rate stops, and also does so for the pushed
+  price history (`ElectricityRatePushService`). Not the sensor's own `end`: a multi-slot dispatch leaves the sensor at one
+  value and it reports no change at each half hour. Tests: `DetermineOverrideEndMinutes_ADispatch*`,
+  `ReactToRateChangeAsync_ADispatchOverride_*`. Still not done: `BuildSlots` prices a whole half hour cheap if a dispatch
+  touches any of it (`import = Math.Min(import, cheapest)`), which Octopus's half-hour dispatches never make a difference to.
 - **Why the battery did what it did** (owner, 2026-12-01): every change of commanded state is recorded with a cause
   (`zone`, `vpp`, `car`, `default`) and a reason (`RecordDecision`, Functions `battery-decisions`), and the plan's
   reserve and hold levels up to the next event are published every 15 minutes (`battery-plan`). The battery chart
