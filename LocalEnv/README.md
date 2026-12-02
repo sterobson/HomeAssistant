@@ -137,6 +137,12 @@ Never allow the SolaX inverter entities, the boiler relay (`switch.den_boiler_re
   app, and seed a few days of made-up `energy-history-replace` so the solar and use forecasts have numbers. The browser's
   cookie jar is shared across `localhost` ports, so use a host like `scenario.localhost:3000` for the page.
 
+- **Looking at a page without the NetDaemon app (2026-12-02, the tariff what-if).** `node LocalEnv/tariff-whatif-standin.mjs <messages.json> <house id> [api] [seconds]` joins a house's SignalR
+  group on the local Functions host like the page and answers a `tariff-whatif-request` by posting recorded messages to `tariff-whatif/result` (the real relay code), so the page shows its working, planning and ready
+  states. The messages come from `TariffReplayRun.RecordTheServicesMessages` (the real service on a saved month and Octopus's live rates). It needs no Home Assistant token. It refuses a non-localhost API.
+  It cannot prove the NetDaemon side: do that with the full stack above. Two traps met: the browser's `localhost` cookie jar is shared with every other session's page (the house ID cookie was changed to another
+  house between two runs: check `document.cookie` if a request seems to vanish), and a SignalR **reconnection is a new connection in no group** until it is added again.
+
 ## Stop
 
 ```powershell

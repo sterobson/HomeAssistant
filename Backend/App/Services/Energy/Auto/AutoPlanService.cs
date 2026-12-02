@@ -57,6 +57,13 @@ public interface IAutoPlanService
     /// too soon after the last, or before the controller has made a request.
     /// </summary>
     Task<ScenarioOutcome> GetScenarioProjectionAsync(ProjectionScenario scenario);
+
+    /// <summary>
+    /// The battery as the controller last described it (size, floor, charge and discharge power, export limit), or null before it has made
+    /// a request or when that is more than <see cref="AutoPlanService.ScenarioMaxRequestAge"/> old. The tariff what-if replays a past
+    /// month against it; it reads this and nothing else.
+    /// </summary>
+    AutoBattery? CurrentBattery { get; }
 }
 
 /// <summary>A scenario's projection, or why there is none. <paramref name="Retry"/>: asking again shortly is likely to work.</summary>
@@ -124,6 +131,15 @@ internal class AutoPlanService : IAutoPlanService
     public AutoPlan? Latest { get; private set; }
 
     public AutoProjection? LatestProjection { get; private set; }
+
+    public AutoBattery? CurrentBattery
+    {
+        get
+        {
+            AutoPlanRequest? request = _lastProjectionRequest;
+            return request == null || _timeProvider.GetUtcNow() - request.Now > ScenarioMaxRequestAge ? null : BatteryFor(request);
+        }
+    }
 
     public AutoPlanService(ISunlightForecast sunlight, IEnergyHistoryApiClient history, HistoryService recorder, IHaContext ha,
         IDeviceSettingsPersistenceService settings, WebSynchronisationConfiguration configuration, TimeProvider timeProvider,

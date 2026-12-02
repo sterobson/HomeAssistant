@@ -104,7 +104,9 @@
       <button class="outlook-toggle" :class="{ 'whatif-on': whatIf.active }" :aria-expanded="whatIf.panelOpen" @click="whatIf.panelOpen = !whatIf.panelOpen">
         What if?
       </button>
+      <button class="outlook-toggle" :aria-expanded="tariffWhatIf.panelOpen" @click="tariffWhatIf.panelOpen = !tariffWhatIf.panelOpen">Tariff what-if</button>
     </div>
+    <TariffWhatIf v-if="tariffWhatIf.panelOpen" :model="tariffWhatIf" @close="tariffWhatIf.panelOpen = false" />
     <ScenarioPanel
       v-if="whatIf.panelOpen && !isYearlyMode && !isMonthlyMode"
       :scenario="whatIf.scenario"
@@ -173,6 +175,8 @@ import { pricingEventIsForDay, reconnectDetector } from '../utils/liveRefresh.js
 import ScenarioPanel from '../components/ScenarioPanel.vue'
 import ScenarioBanner from '../components/ScenarioBanner.vue'
 import { useBatteryScenario } from '../composables/useBatteryScenario.js'
+import TariffWhatIf from '../components/TariffWhatIf.vue'
+import { useTariffWhatIf } from '../composables/useTariffWhatIf.js'
 import BatteryChart from '../components/BatteryChart.vue'
 import ZoneEditorModal from '../components/ZoneEditorModal.vue'
 import ZonesListModal from '../components/ZonesListModal.vue'
@@ -968,6 +972,7 @@ const currentBatteryPercent = computed(() => {
 // The "What if?" panel (owner, 2026-12-02): while a what-if is on, the prediction below is the app's re-plan with the
 // sliders' inputs, drawn in place of the live one. `projection` itself is never touched, so going back is instant.
 const whatIf = reactive(useBatteryScenario())
+const tariffWhatIf = reactive(useTariffWhatIf())
 const shownProjection = computed(() => whatIf.projection || projection.value)
 
 // What is predicted: the projection (what is still to come, to today + 7), else the Auto plan from an older app.
@@ -1107,6 +1112,11 @@ async function initializeSignalR() {
     signalR.on('battery-scenario-result', (data) => {
       whatIf.handleResult(data)
     })
+
+    // The app's answers to a "Tariff what-if" request: repriced first, then each tariff's planned figure (useTariffWhatIf)
+    signalR.on('tariff-whatif-result', (data) => {
+      tariffWhatIf.handleResult(data)
+    })
   } catch (err) {
     console.error('Failed to connect to SignalR for battery updates:', err)
   }
@@ -1130,6 +1140,7 @@ onUnmounted(async () => {
     signalR.off('battery-plan-changed')
     signalR.off('battery-pricing-changed')
     signalR.off('battery-scenario-result')
+    signalR.off('tariff-whatif-result')
     await signalR.disconnect()
   }
 })

@@ -820,6 +820,59 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   VPP bands and the planned-VPP lines still come from the real events while a no-export what-if is shown. Tests:
   `BatteryScenarioTests`, `scenario.test.js`. The DTO is [BatteryScenarioDto.cs](Backend/App/Shared/Energy/BatteryScenarioDto.cs),
   linked into Functions (it re-checks the ranges). Frontend: see [Frontend/README.md](Frontend/README.md) ("What if?").
+- **Tariff what-if** (owner, 2026-12-02; built, not deployed; the real NetDaemon host was **not** run: see "How it was checked" below):
+  the battery page's "Tariff what-if" panel prices a past month on other Octopus tariffs with the same use, next to what the house paid. Same
+  route as the What if? sliders: `POST tariff-whatif` (Functions checks it, relays `tariff-whatif-request`),
+  [TariffWhatIfService](Backend/App/Services/Energy/Tariffs/TariffWhatIfService.cs) answers with several `tariff-whatif-result` messages through
+  `POST tariff-whatif/result` (the first as soon as the repriced figures are known, then one per tariff as its battery plan finishes, the last with
+  `final`; each carries everything so far), and nothing is stored. It reads only: the month's stored hourly history, Octopus's **public** product
+  and rate endpoints (never the account API or the owner's key), and Home Assistant's Octopus entities for the house's tariff code. It sends nothing to
+  Home Assistant or the inverter. One at a time, at least 5 s apart. Planning runs on a thread of its own, one tariff at a time (one core at most); it asks for the lowest
+    priority, which Linux, where the add-on runs, may ignore, and its effect on the controller on the house's host has not been measured.
+  - **Region** is the last letter of the house's tariff code (`TariffRegion`), read from the `tariff_code`/`tariff` attribute of the Octopus
+    integration's entities (`DetectTariffCodes`); the page can override it. The code also marks which row is "Your tariff" (`TariffCatalog.FamilyOf`).
+  - **Tariffs** are seven rows (`TariffCatalog`): Intelligent Go, Go, Flux (paired with Flux export), Agile (with Agile Outgoing), Cosy, Tracker, Flexible, the
+    rest with Outgoing Octopus (the flat variable export the house is on, 12p; the owner asked for "Outgoing Fixed", the current 12-month SEG product, which pays 4.1p, so it is a toggle) or, if asked, Outgoing Fixed. The products are those **available at the
+    start of the month** (`/v1/products/?available_at=`), by code prefix and direction, variable before fixed, newest first; asking for today's versions
+    priced November on tariffs that did not exist yet. A tariff with no product, no region, or rates that do not cover the whole month (or no standing
+    charge) is shown **unavailable with the reason, never priced at 0p** (Tracker has no listed product at all as of 2026-12-02).
+  - **Two figures per tariff.** *Repriced*: each half hour's **net** grid energy at that tariff's rates (the history is hourly and net: gross import and export
+    are not stored, only costs integrated from them, so this is close, not exact), plus the standing charge for every day. *Planned*: the real solar and
+    house use run through `AutoPlanner` for that tariff ([TariffReplay](Backend/App/Services/Energy/Tariffs/TariffReplay.cs)), re-planning every 6 hours with
+    perfect knowledge of the next 48 hours (so it flatters the battery by a few percent), from 50% charge on every tariff, with the charge left at the end
+    valued at the cheapest import price. Savings are measured **against the house's own tariff in the same column**, so a planned saving is the tariff's,
+    not the planner's against the owner's manual rules.
+  - **Intelligent Go dispatches.** Octopus bills the whole house at the night rate whenever it smart-charges the car, and published rates do not contain
+    those. When the house really is on Intelligent Go the repriced figure infers it from each hour's stored cost per kWh (`DispatchBilling.Observed`); without
+    that it prices the hours the car charged in at the night rate. It assumes the house was on Intelligent Go all month (the page says so). Without the inference the
+    repriced own-tariff row was £71.44 against £54.34 paid (+31%); with it £57.03 (+5%). **That +5% is not an independent error bar**: the row is partly derived from the bill it is
+    compared with. What it does show is netting inside each hour plus the product version (7.9p night against the 7.6p paid). The independent figure is export, priced flat on both
+    sides and untouched by the inference: £18.85 repriced against £20.39 paid, the netting alone (about 8%). The planned Intelligent Go row gets no dispatch benefit (the car is
+    re-timed into the night window instead), which for this house comes to about the same cost.
+  - **The car** is not stored. An hour over 3 kWh is taken to be the car (house use less 0.6 kWh); the page says the figure is estimated. Planned keeps its energy and
+    charges it in each tariff's cheapest half hours of the same noon-to-noon window, at up to 7 kW, the battery held while it does, on every tariff; repriced
+    leaves it where it was. Its cost is shown apart.
+  - **Data quality** (`TariffMonth`): rows are keyed by local date and hour and placed in real time, so a clock change neither loses nor invents hours: 25 October 2026
+    is 25 hours with 24 stored rows, so one real hour is reported missing; 29 March has 23 and none missing. Missing hours are counted, listed by day and left out of
+    every figure alike (the replay keeps the battery's charge across a gap); never filled.
+  - **Rates are cached** for months that are over, in `tariff-rates/` in the app's cache folder; a month still running is always fetched fresh. Octopus's API often
+    answers **410** for a request that works a moment later (seen on ~1 in 5 calls, 2026-12-02), so 410, 429 and 5xx are retried. Some records have `valid_from: null`
+    (Agile Outgoing's standing charge) and Flexible lists a rate per `payment_method` (direct debit is used).
+  - **November 2026 for the house** (region F, Intelligent Go, the real service on the stored history and Octopus's live rates, run 2026-12-02): paid £54.34 (stored
+    costs £36.05 plus £18.29 standing). Repriced on Intelligent Go £57.03 (+5%, see above). Agile's November rates (read from the API) were 25p to 95p with a median of 36.8p, so even
+    its cheapest half hours for the car average about 31p: that row is real, not a fault. Planned: Intelligent Go £53.99, Go £70.82,
+    Cosy £93.22, Flux £91.43, Flexible £153.74, Agile £190.14; Tracker unavailable. Whole run 18 s in Release on a dev PC (1.4-2.4 s per tariff after the first).
+  - **How it was checked:** unit tests (`TariffRegionAndCatalogTests`, `TariffMonthPricingTests`, `TariffWhatIfServiceTests`: region lookup, clock changes, standing
+    charges, a hand-checked replay day, client retries and paging, the service end to end with fakes); the opt-in `TariffReplayRun` (set `TARIFF_REPLAY_INPUT` from
+    `tools/ha/energy-month.cjs`) runs the real service on a saved month against Octopus's live rates. The page was driven through the **local Functions app, the SignalR
+    emulator and the Vite page** with `LocalEnv/tariff-whatif-standin.mjs` standing in for the house app (replaying messages recorded from the real service). That found
+    that a `JsonElement` payload never reaches the page (SignalR does not write it as JSON): the Functions relay writes every field out by hand, like the others. The NetDaemon host
+    itself was not run, because the Home Assistant token could not be copied into the worktree; run it on `LocalEnv/` before relying on this. What is proven instead of the host:
+    `HandleAsync` against the SignalR message shape (answers, refusals when busy or too soon, a malformed message ignored) and `TariffWhatIfRegistration.AddTariffWhatIf` resolving the
+    service from the registrations the battery services already have (`TheRegistrations_ResolveTheService…`, which matters because `EnergyApp` takes the service in its
+    constructor, so an unresolvable one would stop the battery controller starting). `program.cs` itself was not run, so the shared registrations it supplies are assumed.
+  - **Not modelled, listed on the page:** Intelligent Go's cap on smart-charging hours, Flux's battery requirement, tariff-specific eligibility, exit fees, 12-month fixed terms.
+  - **Deploy order:** Functions first (it links `TariffWhatIfDto`), then the NetDaemon app on the house, then the frontend (a 404 reads as "The server does not have the tariff what-if yet").
 - **The battery notices an inverter that ignores its commands** (2026-12-02, after the night of 1-2 December:
   HOME-ASSISTANT.md gotcha 40). [BatteryWriteGuard](Backend/App/Services/Energy/BatteryWriteGuard.cs) is asked on **every**
   pass of `SetBatteryState` with the state wanted and the state read. A command is judged only 30 s after it was sent (the

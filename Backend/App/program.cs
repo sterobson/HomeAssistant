@@ -10,6 +10,7 @@ using HomeAssistant.Services.Climate;
 using HomeAssistant.Services.Energy;
 using HomeAssistant.Services.Energy.Auto;
 using HomeAssistant.Services.Energy.Health;
+using HomeAssistant.Services.Energy.Tariffs;
 using HomeAssistant.Services.Energy.Vpp;
 using HomeAssistant.Services.HouseDevices;
 using HomeAssistant.Services.Notifications;
@@ -180,6 +181,8 @@ try
                 })
                 .Services
                 .AddScoped<BatteryScenarioService>()
+                // The battery page's "Tariff what-if": what a past month would have cost on another Octopus tariff (owner, 2026-12-02).
+                .AddTariffWhatIf()
                 .AddScoped<VppEventService>()
                 .AddScoped<IVppEventSource>(provider => provider.GetRequiredService<VppEventService>())
                 .AddHttpClient<IBatteryRulesApiClient, BatteryRulesApiClient>((serviceProvider, client) =>
