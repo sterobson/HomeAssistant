@@ -106,6 +106,7 @@ public class BatteryScenarioFunctions
                     socPercent = p.SocPercent,
                     solarKwh = p.SolarKwh,
                     loadKwh = p.LoadKwh,
+                    carKwh = p.CarKwh,
                     importKwh = p.ImportKwh,
                     exportKwh = p.ExportKwh,
                     clippedKwh = p.ClippedKwh,

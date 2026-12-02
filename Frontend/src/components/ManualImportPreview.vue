@@ -40,9 +40,10 @@ import {
 } from 'chart.js'
 import EnergyTable from './EnergyTable.vue'
 import { chartSizeDiagnostics } from '../utils/chartDiagnostics.js'
+import { chartPixelRatioGuard } from '../utils/chartPixelRatioGuard.js'
 
 // Idempotent: safe to call again if BatteryChart already registered these.
-ChartJS.register(LinearScale, PointElement, LineElement, BarElement, BarController, Title, Tooltip, Legend, chartSizeDiagnostics)
+ChartJS.register(LinearScale, PointElement, LineElement, BarElement, BarController, Title, Tooltip, Legend, chartSizeDiagnostics, chartPixelRatioGuard)
 
 const props = defineProps({
   points: {

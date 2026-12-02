@@ -71,6 +71,22 @@ describe('makeEntry', () => {
     })
   })
 
+  it('records the scale the context draws with beside the ratio the chart believes it set', () => {
+    const chart = { ...fakeChart(), currentDevicePixelRatio: 2.625, ctx: { getTransform: () => ({ a: 1, d: 1 }) } }
+    const entry = makeEntry('created', chart, env, 10, 1000)
+    expect(entry).toMatchObject({ ctxScale: 1, chartRatio: 2.6 })
+  })
+
+  it('leaves the scale unknown for a context that cannot say', () => {
+    expect(makeEntry('created', fakeChart(), env, 10, 1000).ctxScale).toBeNull()
+  })
+
+  it('lets a repair give the scale it found and why it looked', () => {
+    const chart = { ...fakeChart(), currentDevicePixelRatio: 2.625, ctx: { getTransform: () => ({ a: 2.625, d: 2.625 }) } }
+    const entry = makeEntry('repaired', chart, env, 10, 1000, { reason: 'visible', ctxScale: 1 })
+    expect(entry).toMatchObject({ event: 'repaired', reason: 'visible', ctxScale: 1, chartRatio: 2.6 })
+  })
+
   it('names a chart by its type when its container has no class', () => {
     const chart = fakeChart()
     chart.canvas.parentNode.className = ''
@@ -100,6 +116,13 @@ describe('parseEntries', () => {
 })
 
 describe('formatEntries', () => {
+  it('shows a repair with the scale it found and what noticed it', () => {
+    const chart = { ...fakeChart(), currentDevicePixelRatio: 2.625 }
+    const entry = makeEntry('repaired', chart, env, 61000, Date.UTC(2026, 11, 2, 8), { reason: 'pageshow', ctxScale: 1 })
+    expect(formatEntries([entry])).toContain('61.00s repaired (noticed by pageshow) battery-chart-container')
+    expect(formatEntries([entry])).toContain('draw scale 1 of 2.6')
+  })
+
   it('says so when there is nothing', () => {
     expect(formatEntries([])).toBe('Nothing recorded yet.')
   })
@@ -114,6 +137,7 @@ describe('formatEntries', () => {
     expect(text).toContain('Page load at 2026-12-02T08:00:00.000Z')
     expect(text).toContain('0.90s created battery-chart-container | canvas 359x648 (chart 359x648) | container 359x652')
     expect(text).toContain('1.50s resize')
+    expect(text).toContain('draw scale ? of ?')
     expect(text).toContain('standalone no')
     expect(text.indexOf('08:00:00')).toBeLessThan(text.indexOf('09:00:00'))
   })

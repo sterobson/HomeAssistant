@@ -119,6 +119,10 @@ the panel shows (`layoutJson`: `devices` in `DEVICE_SPOTS`' shape, `furniture` a
 `OPENINGS`) and it is pasted into `houseModel.js`. A device's key is its name in lower case, or `id:<device id>`
 when two devices share a name.
 
+The system configuration section shows the running and latest app versions and, from the app's report, the
+NetDaemon add-on's watchdog (`useAppUpdate().addonWatchdog`: `true`, `false` or `null`; `utils/addonWatchdog.js`).
+"Watchdog: Off" adds a hint; `null` (an older app) shows nothing.
+
 There is no `/settings` route. Settings is a menu component, `SettingsMenu.vue`, which is
 also where OTA updates are triggered.
 
@@ -237,14 +241,35 @@ commented-out code in `services/heatingApi.js`. The live names are the kebab-cas
 components must be registered explicitly. Theme colours are CSS custom properties, so
 charts read them via `getComputedStyle` in `onMounted` rather than hard-coding hex values.
 
-**Chart size diagnostic** (since 2026-12-02). The owner sometimes sees a chart's box far too small on the phone (an installed
-PWA), fixed only by a reload; the cause has not been observed. Every Chart.js chart registers `chartSizeDiagnostics`
-(`utils/chartDiagnostics.js`), which records one entry when the chart is created and one on each resize: time since load,
-canvas and container size, window and `visualViewport` size, pixel ratio, visibility and standalone mode. The last 40
-entries are kept in memory and in `localStorage` (`chart-size-diagnostic`), so they survive the reload. To read them,
-**press and hold the page title in the header for about a second** (or open any page with `?chartdebug` in the address): a
-read-only panel lists them by page load, with a Copy button. Nothing shows otherwise. A new Chart.js chart should register
-the plugin too. Remove it once the cause is found.
+**A chart drawn into a fraction of its box (observed on the owner's phone, 2026-12-02, screenshot).** The canvas element was
+full size but the drawing filled only its top-left ~38% × ~40%, with tiny labels: the phone's `devicePixelRatio` is about
+2.6 and 1 ÷ 2.6 ≈ 0.385. So the canvas's 2D context had lost the pixel-ratio scale. Chart.js sets
+`ctx.setTransform(ratio, 0, 0, ratio, 0, 0)` only when the canvas size or the ratio changes, so a context back at an
+identity transform stays that way, and `chart.resize()` at an unchanged size repairs nothing. Only a reload did, which is
+why it looked like a layout fault: the earlier belief that the *element* was too small was wrong (the box was fine).
+The owner's diagnostic export from that phone (read 2026-12-02) shows **when**: every entry across four page loads has the
+canvas at full size (395.4×620.4 in a 395×624 container, window 411×784, ratio 2.6, visible, standalone). In the bad load
+(opened 08:17Z) the chart was created at full size at 0.7 s, there were normal resizes until about 08:23 (the outlook
+opened and closed three times), and then **no entries at all** until the 08:55 screenshot showed the quarter-size drawing;
+a reload at 08:57 was normal. Nothing resized and nothing was re-created, so the drawing lost its scale while the
+installed app sat in the background. That fits Android resetting the 2D context, but the mechanism itself (a lost and
+restored context, or some other reset) has not been seen: the export predates the guard's logging. Every Chart.js chart therefore registers `chartPixelRatioGuard` (`utils/chartPixelRatioGuard.js`): before each
+draw it puts the scale back if it is missing, it redraws on `contextrestored`, `visibilitychange` (to visible) and
+`pageshow`, and it cancels `contextlost` so the browser restores the context. Reproduced and fixed by hand:
+`ctx.resetTransform()` then `chart.render()` at 375×812, ratio 2, drew a quarter-size chart before and a full-size one
+with the guard, and logged the repair. A new Chart.js chart must register the guard and the diagnostic below.
+
+**Chart size diagnostic** (since 2026-12-02). Every Chart.js chart registers `chartSizeDiagnostics`
+(`utils/chartDiagnostics.js`), which records an entry when the chart is created and on each resize: time since load,
+canvas and container size, window and `visualViewport` size, pixel ratio, visibility and standalone mode, plus the scale
+the context is drawing with (`draw scale X of R`: X is `ctx.getTransform().a`, R the ratio Chart.js believes it set; a
+chart drawn small has X = 1 while R is not). The guard adds an entry whenever it has to **repair** a transform (`repaired
+(noticed by beforeDraw | contextrestored | visible | pageshow)`, with the scale it found), and one for each `contextlost`
+and `contextrestored`, so a future occurrence is proven rather than inferred: a `repaired` line in the log after a bad
+chart means the guard fixed it, and its reason says what made the transform go. The last 40 entries are kept in memory and
+in `localStorage` (`chart-size-diagnostic`), so they survive a reload. To read them, **press and hold the page title in
+the header for about a second** (or open any page with `?chartdebug` in the address): a read-only panel lists them by page
+load, with a Copy button. Nothing shows otherwise. Remove it once the cause of the lost transform is found.
 
 `BoilerHistoryModal.vue` (since 2026-10-21, opened from the boiler status on the heating page) is not a Chart.js
 chart: the boiler is one on/off state over time, so it is a timeline strip of stretches positioned by time, with a
@@ -330,10 +355,17 @@ with no real data yet (the current hour shows the forecast for the rest of it). 
 VPP events and the prediction, never battery or energy history, and never asks the app to backfill. Only the zone
 editor has been seen rendered; the Auto zone on the chart has not yet been drawn against real data.
 
+**The inverter warning** (2026-12-02). `GET battery-plan` carries `inverter` while the inverter is locked or ignoring the
+battery's commands (HOME-ASSISTANT.md gotcha 40); [utils/inverterStatus.js](src/utils/inverterStatus.js) (`inverterWarning`, tested) turns the
+**raw** response into the red notice above the chart in `BatteryView.vue`, because `normaliseBatteryPlan` drops a plan with no VPP event.
+"The inverter is locked, so it is ignoring the battery's commands", or "may ignore" before a revert has been seen, or "is not following"
+when unlocked but reverting, with what it was told and what it reads.
+
 **The 7-day projection and "Next 7 days"** (built 2026-12-02, backend not yet live). `GET battery-plan` also carries
 `projection`: one point per UTC hour from now to the end of the seventh day after today, from the same planner but
 **with or without an Auto zone** (then it is what the manual rules will do), over forecast solar, average use, prices,
-Octopus's planned car charging and VPP export events; the car is not forecast, and the page says so. [utils/projection.js](src/utils/projection.js)
+Octopus's planned car charging and VPP export events; the car is not forecast on its own, and the page says "Doesn't
+include the car" unless the owner has set **expected car charging** (below). [utils/projection.js](src/utils/projection.js)
 (tested, GMT, BST, midnight inside the horizon, the clocks changing, clipping to today + 7) reads it
 (`normaliseProjection`; a point has the shape of a one-hour Auto slot, so `slots` are drawn by the **same functions as
 the Auto plan**: `plannedBatteryLineForDay`, `plannedSegmentsForDay`, `forecastEnergyByHour`, `planReachesDay`).
@@ -346,6 +378,23 @@ day** (`canGoToNextDay`); on a future day the Energy view shows the forecast sol
 as the history's is) in hours with no real figure. Prices past the day Octopus has published are empty on the Battery
 chart, though the projection assumed the last known day's pattern. `GET vpp-events` is now always asked for 31 days back
 to 9 ahead (`vppEventsPageRange`; the API's default stops 2 days ahead), so a future day's bands show.
+**Expected car charging** (owner, 2026-12-02; built, not yet deployed or tried on a real house, checked in the browser
+against a stub API): the "Expected car charging" button beside "Show next 7 days" opens
+[ExpectedCarChargingModal.vue](src/components/ExpectedCarChargingModal.vue), a list of recurring windows (days it
+starts on, local start and end time, an optional charge rate in kW, default 7, and an optional most energy per charge
+in kWh) with add, edit and delete; Save writes the whole list to `carCharger.expectedCharging` in the device settings
+(`saveExpectedCarCharging` in `useDeviceSettings`, which merges into the loaded blob like the other saves). All the rules
+are in [utils/expectedCarCharging.js](src/utils/expectedCarCharging.js) (tested): validation, the window's length and
+energy, the one-line summary, and `normaliseCarWindows`, which drops anything unreadable and sorts by start time. The
+times are the house's wall clock and are never converted here; the NetDaemon app lays them out against Europe/London, so
+they stay right across a clock change. **Only the prediction reads them**, never the live controller. Each projection
+point then carries `carKwh` (inside `loadKwh`), and `dailyProjectionTotals` splits it out: `houseKwh` is the house
+without the car, `carKwh` its own teal **Car** bar below the axis next to House in the Energy overview (the series
+appears only when some car energy is predicted), and the tooltips say "Car … kWh (expected charging)". The overview
+note reads "Includes the car, from the charging you've set" when `model.carKwh > 0` (`outlookModel` sums it), else
+"Doesn't include the car." The prediction is remade every 15 minutes, so a change shows within about that long; nothing
+tells the app to re-plan at once. `BatterySetupModal` used to save a payload of only the sections it edits (replacing
+the whole blob, so the heating settings went with it); it now starts from the held settings, which also keeps these windows.
 The owner's steer (2026-12-02) is that predictions should show **the way history does, a day at a time, dashed**, not
 all 7 days at once; so the day views above are the main thing, with dashed outlines on the predicted bars as well as the
 predicted line and strip. [BatteryOutlook.vue](src/components/BatteryOutlook.vue) is an optional **"Next 7 days"**
@@ -392,6 +441,43 @@ with `on()` when it had to reconnect, because `disconnect()` forgets them; it no
 the reconnect (found while adding this; it affected the battery page's other events too).
 **Testing it locally:** the browser's cookie jar is shared across `localhost` ports, so another page's house ID can
 replace yours; use a host like `scenario.localhost:3000` and `VITE_API_URL` in a git-ignored `.env.local`.
+
+**"Why?", tap-to-select and "This week"** (owner, 2026-12-02). *Why:* the tooltip on the dashed predicted battery % line
+(tap on a phone) says what the battery does there, the planner's reason (a plain sentence for the action when it gave
+none), the price context (buying vs the peak later, the export rate, or what importing would cost) and that hour's solar
+and house use (`predictionWhyLines`, `priceAtMinute`, `wrapLines` in `utils/autoPlan.js`; a tooltip does not wrap, so the
+reason is wrapped to 34 characters). A tap on the line no longer opens the zone editor under it (the click handler in
+`BatteryChart`'s interaction plugin skips a hit on the predicted line; the dataset has a 14 px `pointHitRadius`). *Tap a
+day:* tapping the "Next 7 days" overview (line or bars) emits `select-day` and `BatteryView.showDay` shows that day above
+and scrolls back up to it. *This week:* [WeekStrip.vue](src/components/WeekStrip.vue) on the landing page is one cell per
+day from the same projection (`weekStrip` in `utils/projection.js`): a sun, partly-sunny or cloud icon rated against the
+week's best solar day (two thirds / a third; the seasons make an absolute cut-off meaningless), predicted solar kWh and
+net cost (green `+£` is income), and a dot where a VPP event falls (not one the house has opted out of). It shows
+nothing without a house ID or projection, and the whole strip opens the battery page. **Layout:** `BatteryChart`'s root is
+`position: absolute; inset: 0` inside the now `position: relative` `.chart-wrapper`: with `height: 100%` the first layout
+pass left the percentage unresolved, the chart was created some 40 px too tall (seen in the chart size diagnostic: container
+620 against 580) and overran the "Show next 7 days" button.
+
+**Forecast vs actual on a past day** (owner request, 2026-12-02; backend not yet live). On the hourly **Energy** and
+**Cost** charts, a day before today shows the prediction the app kept for it (`GET battery-forecast-snapshots?date=`,
+[batteryPlanApi.getForecastSnapshot](src/services/batteryPlanApi.js); 204 and 404 are "none kept", no toast) as the
+usual dashed forecast bars **over the real bars, at the same width** (the recap datasets are in their own stack with
+`grouped: false`, and so are the real ones while a recap is shown; otherwise Chart.js would put them side by side at
+half width, unreadable at 375px), with the [ForecastRecap](src/components/ForecastRecap.vue) panel beneath:
+"Predicted £0.75, actual £1.25; solar was 30% under forecast", a table of net cost, solar, house use, import and
+export (predicted, actual, difference), when it was made, and the caveats. Where nothing was kept it says so plainly.
+It is off on today, future days and the Battery % chart. The wiring in `BatteryView` is one composable call
+([useForecastRecap](src/composables/useForecastRecap.js): fetches once per day for the visit, ignores an answer for a day
+already left) and two chart props `recap-energy` and `recap-cost`; the sums are in
+[utils/forecastVsActual.js](src/utils/forecastVsActual.js) (tested: BST, the 23- and 25-hour days, a snapshot made late
+in the day, hours not recorded, netting the grid per hour, cost turning into income, tiny predictions). It reuses
+`forecastEnergyByHour` and `forecastCostByHour` by reading the snapshot "as of" the moment it was made. **Like for like:**
+only wall hours present on both sides are summed (the note says "Compared over N hours" when that is not the whole day);
+import and export are netted per hour on both sides, because the prediction's are gross and the history's `gridKwh` is
+net; the cost difference is money, never a percentage; a prediction under 0.5 kWh gets no percentage (December
+solar), and house use then stands in for the sentence. The prediction **leaves out the car and plans use at ×1.1**, so
+real use, import and cost run higher on a car-charging day: the panel says so and does not adjust. Seen rendered only
+against a made-up mock API at 375×812 and desktop size.
 
 **VPP earnings in costs.** Energy history points (hours, and the days from `energy-history-range`) carry
 `vppExportKwh` (net export during VPP export events) and `vppEarningsPence` (an estimate: Axle pays on smart meter

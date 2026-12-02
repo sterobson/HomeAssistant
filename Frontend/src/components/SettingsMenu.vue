@@ -218,6 +218,11 @@
                     <span class="version-label">Last reported</span>
                     <span class="version-value">{{ reportedAtFormatted }}</span>
                   </div>
+                  <div v-if="watchdogText" class="version-row">
+                    <span class="version-label">Watchdog</span>
+                    <span class="version-value">{{ watchdogText }}</span>
+                  </div>
+                  <p v-if="watchdogHintText" class="setting-description">{{ watchdogHintText }}</p>
                   <button
                     v-if="updateStatus === 'update-available'"
                     class="update-button"
@@ -341,6 +346,7 @@ import { useDeviceSettings } from '../composables/useDeviceSettings.js'
 import ConfirmModal from './ConfirmModal.vue'
 import { getHouseId, getSavedHouses, updateSavedHouseName } from '../utils/cookies.js'
 import { heatingApi } from '../services/heatingApi.js'
+import { watchdogLabel, watchdogHint } from '../utils/addonWatchdog.js'
 
 const { settings, setTheme, setTemperatureUnit, setTimeFormat, THEMES, TEMP_UNITS, TIME_FORMATS } = useSettings()
 
@@ -348,6 +354,7 @@ const { settings, setTheme, setTemperatureUnit, setTimeFormat, THEMES, TEMP_UNIT
 const {
   runningVersion,
   runningReportedAt,
+  addonWatchdog,
   latestVersion,
   loading: updateLoading,
   status: updateStatus,
@@ -438,6 +445,10 @@ const updateStatusLabel = computed(() => {
 const hasUpdateNotification = computed(() => {
   return updateStatus.value === 'update-available' || updateStatus.value === 'update-pending'
 })
+
+// Null (shows nothing) when the app has not reported the add-on's watchdog
+const watchdogText = computed(() => watchdogLabel(addonWatchdog.value))
+const watchdogHintText = computed(() => watchdogHint(addonWatchdog.value))
 
 const reportedAtFormatted = computed(() => {
   if (!runningReportedAt.value) return null

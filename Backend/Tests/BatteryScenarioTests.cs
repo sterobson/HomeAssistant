@@ -91,6 +91,47 @@ public sealed class BatteryScenarioTests
     }
 
     [TestMethod]
+    public void MoreUse_ScalesTheHouseOnly_TheOwnersExpectedCarChargingStaysAsItIs()
+    {
+        // Slot 2 has 1 kWh of car charging in it: the slot's use holds the house (0.3) plus the car's 1 kWh / the planner's margin.
+        List<AutoSlot> slots = DaySlots();
+        List<double> car = [.. slots.Select((_, i) => i == 2 ? 1.0 : 0.0)];
+        slots[2] = slots[2] with { LoadKwh = 0.3 + (1.0 / AutoPlanner.LoadMargin), CarCharging = true };
+
+        List<AutoSlot> scaled = new ProjectionScenario(2, 1, true).Apply(slots, car);
+
+        scaled[2].LoadKwh.ShouldBe((0.3 * 2) + (1.0 / AutoPlanner.LoadMargin), 1e-9);
+        scaled[2].CarCharging.ShouldBeTrue();
+        scaled[3].LoadKwh.ShouldBe(0.3 * 2, 1e-9);
+    }
+
+    [TestMethod]
+    public async Task AScenario_KeepsTheExpectedCarChargingInItsPoints()
+    {
+        FakeTimeProvider time = new();
+        time.SetSpecificDateTime(Noon);
+        IDeviceSettingsPersistenceService settings = Substitute.For<IDeviceSettingsPersistenceService>();
+        settings.GetSettingsAsync().Returns(new DeviceSettingsDto
+        {
+            CarCharger = new CarChargerSettingsDto
+            {
+                ExpectedCharging = [new ExpectedCarChargeDto { Days = HomeAssistant.Shared.Climate.Days.Everyday, Start = "01:00", End = "03:00", Kw = 7, Kwh = 10 }]
+            }
+        });
+        AutoPlanService service = new(NoSunlight(), Substitute.For<IEnergyHistoryApiClient>(),
+            new HistoryService(new HomeAssistantConfiguration(), Substitute.For<ILogger<HistoryService>>()), Substitute.For<IHaContext>(), settings,
+            new WebSynchronisationConfiguration(), time, Substitute.For<ILogger<AutoPlanService>>());
+        await service.GetProjectionAsync(Request(Noon), force: false);
+
+        ScenarioOutcome outcome = await service.GetScenarioProjectionAsync(new ProjectionScenario(1.5, 1, true));
+
+        outcome.Projection.ShouldNotBeNull();
+        outcome.Projection.CarKwh.ShouldNotBeNull();
+        outcome.Projection.CarKwh.Sum().ShouldBe(service.LatestProjection!.CarKwh!.Sum(), 1e-9);
+        ProjectionPoints.Hourly(outcome.Projection, 20.4).Sum(p => p.CarKwh).ShouldBeGreaterThan(0);
+    }
+
+    [TestMethod]
     public void NoExport_RewritesForcedExports_AndClosesTheGrid()
     {
         List<AutoSlot> slots = DaySlots(vppFromIndex: 24, vppCount: 2, rule: new SlotRule.ExportTo(5));

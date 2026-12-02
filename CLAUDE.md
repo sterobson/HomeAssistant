@@ -616,8 +616,18 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   floor is the Auto zone's target or else the inverter's `MinDischargePercent`. Inputs: `SolarForecaster` on Open-Meteo's
   now 8 forecast days (an hour without a sunlight forecast falls back to last week's average), `LoadForecaster`,
   `PriceAt` (now repeats the last known day's local pattern however far past; it used to stop after 3 days and would
-  have held the last price flat), Octopus planned dispatches, and VPP export events. **The car is not forecast**: only
-  a charge already running (first slot) and Octopus's planned dispatches are known. It is made at the end of
+  have held the last price flat), Octopus planned dispatches, and VPP export events. **The car is not forecast on its own**: only
+  a charge already running (first slot) and Octopus's planned dispatches are known, **plus the owner's expected car
+  charging** (2026-12-02, built, not yet deployed): the device setting `carCharger.expectedCharging`, recurring windows (days
+  they start on, local `start`/`end` "HH:mm" on the Europe/London wall clock, the end the next day when not later than the
+  start, optional `kw` default 7 and optional `kwh` cap per window; a start in the hour a clock change skips begins when
+  that hour ends, one in the repeated hour at its first occurrence). `ExpectedCarCharging.Expand` lays them out in real
+  time and `BuildSlotsWithCar` adds each slot's car energy to its use (divided by `AutoPlanner.LoadMargin` so the planned use
+  holds exactly the car's kWh) and marks it `CarCharging`, so the battery is held, as the controller does while the car
+  charges. It is priced as the slot is (not forced to the cheap rate as an Octopus dispatch is). In a slot a dispatch or a running charge
+  covers, that supplies only the flag and the cheap price (it adds no energy to use), so the window still adds its kWh once; a
+  dispatch outside every window still adds no car energy. **Only the projection reads them**: `GetPlanAsync`, the plan the controller
+  follows, passes `includeExpectedCar: false`. Published per hour as `carKwh` (inside `loadKwh`), drawn as a separate Car bar. It is made at the end of
   `SetBatteryState` (so it can never delay a command), at most every 15 minutes, at once when the car starts or
   stops, VPP events or the rules change, and published by `PublishPlanIfDue` as `BatteryPlanDto.Projection`:
   `ProjectionPoints.Hourly` adds the slots into UTC hours (energy and cost summed, charge at the hour's end, the action
@@ -646,12 +656,45 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   With the grid closed, "feed-in" and "export" hours are simulated exactly as self-use, so the plan's labels are renamed
   to self-use (`ProjectionScenario.Relabel`; a feed-in start is also taken as self-use, or the planner's cost for changing
   action keeps every hour "feed-in": "Sending solar to the grid first" with no grid; `NoExport_NeverLabels…`).
+  The owner's expected car charging stays in a what-if, unscaled: "use" scales the house only (`Apply(slots, carKwh)` takes
+  the car's energy out of each slot's use first, and the result keeps `carKwh`).
   Not changed by a scenario: prices, Octopus dispatches, the starting charge and the 1.1× use margin. The day charts'
   VPP bands and the planned-VPP lines still come from the real events while a no-export what-if is shown. Tests:
   `BatteryScenarioTests`, `scenario.test.js`. The DTO is [BatteryScenarioDto.cs](Backend/App/Shared/Energy/BatteryScenarioDto.cs),
   linked into Functions (it re-checks the ranges). Frontend: see [Frontend/README.md](Frontend/README.md) ("What if?").
-- **Deploy order:** Functions first (it links `VppEventDto`, `AxleStatusDto`, `BatteryDecisionDto` and, for the
-  projection, `BatteryProjectionPointDto`, and drops
+- **The battery notices an inverter that ignores its commands** (2026-12-02, after the night of 1-2 December:
+  HOME-ASSISTANT.md gotcha 40). [BatteryWriteGuard](Backend/App/Services/Energy/BatteryWriteGuard.cs) is asked on **every**
+  pass of `SetBatteryState` with the state wanted and the state read. A command is judged only 30 s after it was sent (the
+  inverter shows it for ~13 s before reverting it, so an earlier read proves nothing), and nothing is sent again for the
+  same state before then. A revert is warned about once per outage ("The inverter reverted the battery mode: wanted X,
+  reads Y", naming `Locked` if so), and the same command is held back 1 minute, doubling to 10; the back-off ends when a
+  command holds or the wanted state changes, the outage only when one holds. A held-back send also skips the write, the
+  decision record and the "Battery state changed" line. A wake-up pass is scheduled at the 30 s mark and when a back-off ends.
+  It lives in the controller, not in `SolaxInverter`, because only the controller knows the wanted state on every pass.
+  `select.solax_inverter_lock_state` (a fixed ID, `SolaxInverter.LockStateEntityId`) is watched too: `Locked` warns once and
+  is published, with the revert state, as `inverter` on `battery-plan` (`InverterStatusDto`; null when fine), which the
+  battery page shows as a warning. Tests: `InverterObedienceTests`.
+- **Forecast vs actual** (owner request, 2026-12-02; built, not deployed): the live projection is overwritten every
+  15 minutes, so [ForecastSnapshots](Backend/App/Services/Energy/Auto/ForecastSnapshots.cs) (pure) keeps the prediction
+  for each local day. `BatteryControlService.StoreForecastSnapshotsIfDue` runs after each projection refresh and uploads,
+  never awaited by the control pass, **tomorrow's prediction from 22:00 local** (so all 24 hours of it are still to
+  come: the **day-ahead** prediction) and **today's if none is stored yet** (an app restart, which stores only the hours
+  after the projection's `MadeAt`: the hour already part gone is left out, since its energy is only what was left of
+  it). The Functions app stores it in table `batteryforecastsnapshots` (**first write per house and day wins**, 60 days
+  kept, `battery-forecast-snapshots`), so repeating after a restart is harmless and the app never has to GET. A day
+  is marked stored only when the POST returned success; a failure waits 5 minutes. Chosen over the "each morning"
+  the task suggested because a morning snapshot (or one at 00:05) loses the night, the cheap-rate hours that matter
+  most for cost. The page (`useForecastRecap`, `utils/forecastVsActual.js`; see [Frontend/README.md](Frontend/README.md))
+  draws it over the real bars on a **past** day and adds a summary. **The prediction differs from the real figures by
+  design, and the page says so rather than adjusting:** it leaves out the car, it plans use at ×1.1, and its import and
+  export are gross per slot while the history's `gridKwh` is net per hour (the comparison nets both per hour).
+  Tests: `ForecastSnapshotTests` (London zone: BST, 23/25-hour days, partial hour), the three at the end of
+  `ProjectionTests`, `forecastVsActual.test.js`. Seen rendered only against a made-up mock API at 375×812 and desktop
+  size. **Deploy Functions first** (new endpoint and table; the shared DTO is in `BatteryDecisionDto.cs`), then the
+  NetDaemon app (an older Functions app answers its POST with 404, so it retries every 5 minutes without harm), then
+  the frontend (a 404 reads as "no prediction kept").
+- **Deploy order:** Functions first (it links `VppEventDto`, `AxleStatusDto`, `BatteryDecisionDto`, `InverterStatusDto` and, for the
+  projection, `BatteryProjectionPointDto` (with `carKwh`) and `DeviceSettingsDto`'s `carCharger.expectedCharging`, and drops
   unknown energy fields), then the NetDaemon app on each house (it then reports its public key), then the frontend,
   then enter each house's token on the website.
 
@@ -726,6 +769,14 @@ cookie. Two consequences:
   a waiting one rather than queueing a second, because the heating decides a device again on every thermometer report until
   HA shows it moved. Notifications and the inverter's commands are not paced. A pass of ten changes therefore takes about
   30 s to send, and the retries are paced too. `CommandPacerTests`.
+- **A website update restarts the app's own add-on (written 2026-12-02, not yet seen on a real update).** After the
+  folder swap `AppUpdateService` hands `AddonRestarter` the job: one `POST http://supervisor/addons/self/restart` with the
+  container's `SUPERVISOR_TOKEN` (never retried, never another add-on's slug, never made without that token, so a dev or
+  LocalEnv copy cannot restart the house's add-on), then `StopApplication()` whatever the outcome, since a clean exit is
+  not something the watchdog is trusted to restart (DEPLOYMENT.md → OTA update). `last-update-applied.json` refuses the
+  same version twice in an hour so a bad `version.txt` cannot loop. The app also reports the add-on's `watchdog` and
+  `boot` with its version, shown in the settings menu. Anything else that must restart the add-on goes through the same
+  class, not `hassio.addon_restart` via `IHaContext` (which would be retried).
 - **No `var` in C#** — explicit types everywhere.
 - **Sentence case** for all UI text: labels, buttons, modal titles, accordions.
   "Add new room", not "Add New Room".

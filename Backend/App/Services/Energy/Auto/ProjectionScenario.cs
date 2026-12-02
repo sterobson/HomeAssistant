@@ -22,15 +22,24 @@ public record ProjectionScenario(double LoadFactor, double SolarFactor, bool Exp
 
     public bool IsLive => LoadFactor == 1 && SolarFactor == 1 && ExportAllowed;
 
-    /// <summary>The slots with solar and use scaled, and, when export is off, no forced export.</summary>
-    public List<AutoSlot> Apply(IReadOnlyList<AutoSlot> slots) =>
+    /// <summary>
+    /// The slots with solar and the house's use scaled, and, when export is off, no forced export. The owner's expected
+    /// car charging (<paramref name="carKwh"/>, per slot, the car's energy as the page sees it) is part of each slot's use
+    /// at 1 / <see cref="AutoPlanner.LoadMargin"/> of itself (so the planner's margin gives it back exactly), and is not
+    /// scaled: "use +20%" is the house, and the car charges what the owner said it would.
+    /// </summary>
+    public List<AutoSlot> Apply(IReadOnlyList<AutoSlot> slots, IReadOnlyList<double>? carKwh = null) =>
     [
-        .. slots.Select(s => s with
+        .. slots.Select((s, i) =>
         {
-            SolarKwh = s.SolarKwh * SolarFactor,
-            LoadKwh = s.LoadKwh * LoadFactor,
-            IsVppExport = ExportAllowed && s.IsVppExport,
-            Rule = !ExportAllowed && s.Rule is SlotRule.ExportTo ? new SlotRule.SelfUseOnly() : s.Rule,
+            double car = carKwh != null && i < carKwh.Count ? carKwh[i] / AutoPlanner.LoadMargin : 0;
+            return s with
+            {
+                SolarKwh = s.SolarKwh * SolarFactor,
+                LoadKwh = ((s.LoadKwh - car) * LoadFactor) + car,
+                IsVppExport = ExportAllowed && s.IsVppExport,
+                Rule = !ExportAllowed && s.Rule is SlotRule.ExportTo ? new SlotRule.SelfUseOnly() : s.Rule,
+            };
         })
     ];
 

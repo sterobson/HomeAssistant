@@ -56,10 +56,43 @@ public class BatteryPlanDto
     /// <summary>
     /// The projection (owner, 2026-12-02): what the battery is expected to do, hour by hour, from now to the end of the
     /// seventh day after today. By the Auto plan's reckoning where there is an Auto zone, and by the battery rules where
-    /// there is not. Never includes a car that is not already charging or planned by Octopus. Empty until the first one is
+    /// there is not. Includes the car only when it is already charging, Octopus has planned it, or the owner has set
+    /// expected car charging windows (each point's <c>CarKwh</c>). Empty until the first one is
     /// made. Linked into the Functions app, which stores it as it is: deploy it first.
     /// </summary>
     public List<BatteryProjectionPointDto> Projection { get; set; } = [];
+
+    /// <summary>
+    /// Set while the inverter is locked or is ignoring the battery's commands (2026-12-02), null when there is no known
+    /// problem; the battery page shows a warning for it. Linked into the Functions app, which stores it as it is, so
+    /// deploy it first or an older build drops the field.
+    /// </summary>
+    public InverterStatusDto? Inverter { get; set; }
+}
+
+/// <summary>
+/// A problem with the inverter obeying the battery controller. Seen 2026-12-01 to 02: after a firmware update the
+/// inverter read "Locked", accepted every mode write, and reverted it about 13 s later, so the battery never charged.
+/// </summary>
+public class InverterStatusDto
+{
+    /// <summary>The lock select's state as the inverter reports it ("Locked", "Unlocked", ...), when known.</summary>
+    public string? LockState { get; set; }
+
+    /// <summary>The lock state is "Locked".</summary>
+    public bool Locked { get; set; }
+
+    /// <summary>The inverter took a command and then reverted it, and no command has held since.</summary>
+    public bool IgnoringCommands { get; set; }
+
+    /// <summary>For <see cref="IgnoringCommands"/>: the state the controller wanted, e.g. "ForceCharging".</summary>
+    public string? Wanted { get; set; }
+
+    /// <summary>For <see cref="IgnoringCommands"/>: the state the inverter read back, e.g. "NormalTOU".</summary>
+    public string? Reads { get; set; }
+
+    /// <summary>For <see cref="IgnoringCommands"/>: when the first revert was confirmed, ISO 8601 UTC.</summary>
+    public string? Since { get; set; }
 }
 
 /// <summary>One hour of the projection. Energy is for the hour (the first, partly past, hour counts only what is left of it).</summary>
@@ -71,10 +104,16 @@ public class BatteryProjectionPointDto
     /// <summary>Predicted charge at the end of the hour.</summary>
     public double SocPercent { get; set; }
 
-    /// <summary>Forecast solar and house use (without the car) in the hour, as planned (use ×1.1).</summary>
+    /// <summary>Forecast solar and house use in the hour, as planned (use ×1.1; the owner's expected car charging is added to the use exactly, see <see cref="CarKwh"/>).</summary>
     public double SolarKwh { get; set; }
 
     public double LoadKwh { get; set; }
+
+    /// <summary>
+    /// The part of <see cref="LoadKwh"/> that is the car charging the owner expects (their "Expected car charging"
+    /// windows), 0 when none are set. Already inside <see cref="LoadKwh"/>: house use without the car is the difference.
+    /// </summary>
+    public double CarKwh { get; set; }
 
     public double ImportKwh { get; set; }
 
@@ -94,6 +133,28 @@ public class BatteryProjectionPointDto
 
     /// <summary>Some of the hour is inside an Axle export event.</summary>
     public bool Vpp { get; set; }
+}
+
+/// <summary>
+/// The prediction made for one local day, kept so the battery page can show it beside what happened (owner, 2026-12-02).
+/// Stored once per house and day (the first one wins: it is the day-ahead prediction), pruned after 60 days. Linked into
+/// the Functions app.
+/// </summary>
+public class ForecastSnapshotDto
+{
+    /// <summary>The local day, 'yyyy-MM-dd' (the house's wall clock).</summary>
+    public string Date { get; set; } = string.Empty;
+
+    /// <summary>When the projection it was taken from was made, ISO 8601 UTC. The points start at or after it.</summary>
+    public string MadeAt { get; set; } = string.Empty;
+
+    /// <summary>The projection's hourly points on that day, oldest first (23 to 25 of them when it covers the whole day).</summary>
+    public List<BatteryProjectionPointDto> Points { get; set; } = [];
+}
+
+public class ForecastSnapshotsDto
+{
+    public List<ForecastSnapshotDto> Snapshots { get; set; } = [];
 }
 
 public class BatteryPlanSlotDto

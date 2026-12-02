@@ -27,6 +27,11 @@
       @close="recalcToast = null"
     />
 
+    <div v-if="inverterProblem" class="inverter-warning" role="alert">
+      <strong>{{ inverterProblem.text }}</strong>
+      <span v-if="inverterProblem.detail"> {{ inverterProblem.detail }}</span>
+    </div>
+
     <ScenarioBanner
       v-if="whatIf.active && !isYearlyMode && !isMonthlyMode"
       :label="whatIf.label"
@@ -69,6 +74,8 @@
         :planned-battery-line="plannedBatteryLine"
         :forecast-energy="forecastEnergy"
         :forecast-cost="forecastCost"
+        :recap-energy="forecastRecap.recapEnergy.value"
+        :recap-cost="forecastRecap.recapCost.value"
         @create-zone="handleCreateZone"
         @edit-zone="handleEditZone"
         @update-target="handleUpdateTarget"
@@ -78,10 +85,13 @@
       />
     </div>
 
+    <ForecastRecap :active="forecastRecap.active.value" :loading="forecastRecap.loading.value" :failed="forecastRecap.failed.value" :comparison="forecastRecap.comparison.value" />
+
     <div v-if="outlook && !isYearlyMode && !isMonthlyMode" class="outlook-toggle-row">
       <button class="outlook-toggle" :aria-expanded="showOutlook" @click="showOutlook = !showOutlook">
         {{ showOutlook ? 'Hide next 7 days' : 'Show next 7 days' }}
       </button>
+      <button class="outlook-toggle" @click="showCarModal = true">Expected car charging</button>
       <button class="outlook-toggle" :class="{ 'whatif-on': whatIf.active }" :aria-expanded="whatIf.panelOpen" @click="whatIf.panelOpen = !whatIf.panelOpen">
         What if?
       </button>
@@ -97,7 +107,7 @@
       @retry="whatIf.retry()"
       @close="whatIf.panelOpen = false"
     />
-    <BatteryOutlook v-if="showOutlook && outlook && !isYearlyMode && !isMonthlyMode" :model="outlook" :mode="outlookMode" :days="outlookDays" :date-key="dateString" />
+    <BatteryOutlook v-if="showOutlook && outlook && !isYearlyMode && !isMonthlyMode" :model="outlook" :mode="outlookMode" :days="outlookDays" :date-key="dateString" @select-day="showDay" />
 
     <div v-if="overlapError" class="overlap-toast">
       This zone overlaps an existing zone
@@ -133,6 +143,8 @@
       @cancel="closeModal"
     />
 
+    <ExpectedCarChargingModal v-if="showCarModal" @save="showCarModal = false" @cancel="showCarModal = false" />
+
     <BatterySetupModal
       v-if="showSetupModal"
       @save="closeSetupModal"
@@ -151,6 +163,9 @@ import ZoneEditorModal from '../components/ZoneEditorModal.vue'
 import ZonesListModal from '../components/ZonesListModal.vue'
 import BatterySetupModal from '../components/BatterySetupModal.vue'
 import BatteryOutlook from '../components/BatteryOutlook.vue'
+import ForecastRecap from '../components/ForecastRecap.vue'
+import { useForecastRecap } from '../composables/useForecastRecap.js'
+import ExpectedCarChargingModal from '../components/ExpectedCarChargingModal.vue'
 import Toast from '../components/Toast.vue'
 import { batteryApi } from '../services/batteryApi.js'
 import { batteryPlanApi } from '../services/batteryPlanApi.js'
@@ -192,6 +207,7 @@ import {
   dailyProjectionTotals,
   projectionToShow
 } from '../utils/projection.js'
+import { inverterWarning } from '../utils/inverterStatus.js'
 
 const props = defineProps({
   showEntitySettings: { type: Boolean, default: false }
@@ -264,6 +280,14 @@ function goToPreviousDay() {
   const d = new Date(selectedDate.value)
   d.setDate(d.getDate() - 1)
   selectedDate.value = d
+}
+
+// A day tapped on the "Next 7 days" overview: shown in the chart above, scrolled back up to it
+function showDay(dateKey) {
+  const [year, month, day] = String(dateKey).split('-').map(Number)
+  if (!year || !month || !day) return
+  selectedDate.value = new Date(year, month - 1, day)
+  document.querySelector('.battery-view')?.scrollTo({ top: 0, behavior: 'smooth' })
 }
 
 function goToNextDay() {
@@ -873,6 +897,9 @@ const autoPlan = ref(null)
 // battery %, strip, forecast solar, use and cost; the Auto plan above only stands in where an older app sends none.
 const projection = ref(null)
 
+// Whether the inverter is locked or ignoring the battery's commands (the same response's `inverter`), as a warning, or null.
+const inverterProblem = ref(null)
+
 async function loadBatteryPlan() {
   if (!houseId) return
   const sequence = ++planLoadSequence
@@ -882,6 +909,7 @@ async function loadBatteryPlan() {
     batteryPlan.value = normaliseBatteryPlan(response)
     autoPlan.value = normaliseAutoPlan(response)
     projection.value = normaliseProjection(response)
+    inverterProblem.value = inverterWarning(response)
   } catch {
     // Keep the plan already shown
   }
@@ -912,6 +940,9 @@ const plannedBatteryLine = computed(() =>
 )
 const forecastEnergy = computed(() => forecastEnergyByHour(predicted.value, dateString.value, now.value))
 const forecastCost = computed(() => forecastCostByHour(shownProjection.value, dateString.value, now.value))
+
+// Forecast vs actual on a past day: the prediction kept for it, drawn over the real hourly bars with a summary beneath
+const forecastRecap = useForecastRecap(dateString, chartMode, energyHistory, now)
 
 // "Next 7 days": the whole projection on one chart, from now. Off until asked for (owner, 2026-12-02: the predictions
 // should show the way the history does, a day at a time, not all 7 days at once), and remembered.
@@ -1081,6 +1112,7 @@ function handleEditZoneFromList(ruleId) {
 
 // Setup modal state
 const showSetupModal = ref(false)
+const showCarModal = ref(false)
 
 // Modal state
 const showModal = ref(false)
@@ -1272,6 +1304,7 @@ function handleDelete(ruleId) {
 }
 
 .chart-wrapper {
+  position: relative;
   /* At least most of the screen, so the "Next 7 days" overview below it is reached by scrolling */
   flex: 1 0 max(320px, calc(100dvh - 200px));
   min-height: 0;
@@ -1281,6 +1314,8 @@ function handleDelete(ruleId) {
   flex-shrink: 0;
   display: flex;
   justify-content: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
   padding: 0 1rem 0.5rem;
 }
 
@@ -1299,13 +1334,21 @@ function handleDelete(ruleId) {
   background: var(--bg-tertiary);
 }
 
-.outlook-toggle-row {
-  gap: 0.5rem;
-}
-
 .outlook-toggle.whatif-on {
   border-color: var(--color-warning);
   color: var(--text-primary);
+}
+
+.inverter-warning {
+  flex-shrink: 0;
+  margin: 0 1rem 0.5rem;
+  padding: 0.5rem 0.9rem;
+  border-radius: 8px;
+  border: 1px solid var(--color-danger, #e74c3c);
+  background: color-mix(in srgb, var(--color-danger, #e74c3c) 12%, transparent);
+  color: var(--text-primary);
+  font-size: 0.9rem;
+  text-align: center;
 }
 
 .vpp-notices {

@@ -18,8 +18,11 @@ public record AutoPlanRequest(DateTimeOffset Now, double SocPercent, AutoAction?
 /// <summary>
 /// The 7-day projection (owner, 2026-12-02): the planner run over every half hour from now to the end of the seventh day
 /// after today, with the slots it was given (the plan alone does not say which were VPP events).
+/// <paramref name="CarKwh"/> is, slot by slot (same order as <paramref name="Slots"/>), the energy the owner's expected car
+/// charging adds: already part of each slot's use, so the page can show it apart from the house. Null when no windows
+/// were set.
 /// </summary>
-public record AutoProjection(IReadOnlyList<AutoSlot> Slots, AutoPlan Plan, DateTimeOffset MadeAt);
+public record AutoProjection(IReadOnlyList<AutoSlot> Slots, AutoPlan Plan, DateTimeOffset MadeAt, IReadOnlyList<double>? CarKwh = null);
 
 public interface IAutoPlanService
 {
@@ -60,7 +63,8 @@ public record ScenarioOutcome(AutoProjection? Projection, string? Error, bool Re
 ///
 /// The car is not forecast: its charging is Octopus's to plan, and unpredictable from history. What Octopus has planned
 /// (the intelligent dispatching sensor's <c>planned_dispatches</c>) is known, though: those slots are billed at the
-/// cheap rate, so the battery may charge in them, and never discharges into the car.
+/// cheap rate, so the battery may charge in them, and never discharges into the car. The 7-day projection (never the plan
+/// the controller follows) also adds the owner's expected car charging windows, see <see cref="BuildSlotsWithCar"/>.
 /// </summary>
 internal class AutoPlanService : IAutoPlanService
 {
@@ -137,7 +141,7 @@ internal class AutoPlanService : IAutoPlanService
         await _lock.WaitAsync();
         try
         {
-            (List<AutoSlot> slots, TimeZoneInfo zone) = await BuildSlotsAsync(request, PlanDays);
+            (List<AutoSlot> slots, _, TimeZoneInfo zone) = await BuildSlotsAsync(request, PlanDays, includeExpectedCar: false);
             if (slots.Count == 0)
             {
                 return null;
@@ -185,11 +189,13 @@ internal class AutoPlanService : IAutoPlanService
             // The lock only guards reading the history and building the slots (it is shared with the plan the battery is
             // controlled by); the planning itself, the long part, runs outside it.
             List<AutoSlot> slots;
+            List<double>? carKwh;
             TimeZoneInfo zone;
             await _lock.WaitAsync();
             try
             {
-                (slots, zone) = await BuildSlotsAsync(request, ProjectionDays);
+                // The owner's expected car charging is in, as in the live projection.
+                (slots, carKwh, zone) = await BuildSlotsAsync(request, ProjectionDays, includeExpectedCar: true);
             }
             finally
             {
@@ -201,10 +207,10 @@ internal class AutoPlanService : IAutoPlanService
                 return new ScenarioOutcome(null, "There is nothing to plan from yet");
             }
 
-            List<AutoSlot> scaled = scenario.Apply(slots);
+            List<AutoSlot> scaled = scenario.Apply(slots, carKwh);
             AutoPlan plan = await PlanOnLargeStackAsync(scaled, scenario.Apply(BatteryFor(request)), request.CapacityKwh * request.SocPercent / 100,
                 scenario.StartingAction(request.CurrentAction), zone);
-            return new ScenarioOutcome(new AutoProjection(scaled, scenario.Relabel(plan), now), null);
+            return new ScenarioOutcome(new AutoProjection(scaled, scenario.Relabel(plan), now, carKwh), null);
         }
         catch (Exception ex)
         {
@@ -236,14 +242,14 @@ internal class AutoPlanService : IAutoPlanService
             // Whether or not it works, not again before the next interval: a failing forecast must not be retried on
             // every battery reading.
             _projectedAt = request.Now;
-            (List<AutoSlot> slots, TimeZoneInfo zone) = await BuildSlotsAsync(request, ProjectionDays);
+            (List<AutoSlot> slots, List<double>? carKwh, TimeZoneInfo zone) = await BuildSlotsAsync(request, ProjectionDays, includeExpectedCar: true);
             if (slots.Count == 0)
             {
                 return LatestProjection;
             }
 
             AutoPlan plan = await PlanOnLargeStackAsync(slots, BatteryFor(request), request.CapacityKwh * request.SocPercent / 100, request.CurrentAction, zone);
-            LatestProjection = new AutoProjection(slots, plan, request.Now);
+            LatestProjection = new AutoProjection(slots, plan, request.Now, carKwh);
             return LatestProjection;
         }
         catch (Exception ex)
@@ -261,7 +267,7 @@ internal class AutoPlanService : IAutoPlanService
         new(request.CapacityKwh, request.CapacityKwh * request.FloorPercent / 100, request.ChargeKw, request.DischargeKw, request.ExportLimitW / 1000);
 
     /// <summary>Reads what the forecasts need (the history hourly, the sunlight as cached) and builds the slots to the horizon. Call under the lock.</summary>
-    private async Task<(List<AutoSlot> Slots, TimeZoneInfo Zone)> BuildSlotsAsync(AutoPlanRequest request, int days)
+    private async Task<(List<AutoSlot> Slots, List<double>? CarKwh, TimeZoneInfo Zone)> BuildSlotsAsync(AutoPlanRequest request, int days, bool includeExpectedCar)
     {
         TimeZoneInfo zone = _timeProvider.LocalTimeZone;
         if (request.Now - _historyReadAt >= HistoryInterval)
@@ -271,7 +277,26 @@ internal class AutoPlanService : IAutoPlanService
 
         IReadOnlyDictionary<DateTime, double>? sunlightUtc = await _sunlight.GetAsync(CancellationToken.None);
         Dictionary<DateTime, double> sunlight = sunlightUtc?.ToDictionary(kv => TimeZoneInfo.ConvertTimeFromUtc(kv.Key, zone), kv => kv.Value) ?? [];
-        return (BuildSlots(request, zone, days, _pastSolar, _pastUse, _todaySolar, sunlight, ReadPlannedDispatches()), zone);
+
+        // Only the projection looks at when the owner expects the car to charge: the plan the controller follows is left as it was.
+        IReadOnlyList<ExpectedCarChargeDto>? expectedCar = includeExpectedCar ? await ReadExpectedCarChargingAsync() : null;
+        (List<AutoSlot> slots, List<double> carKwh) = BuildSlotsWithCar(request, zone, days, _pastSolar, _pastUse, _todaySolar, sunlight,
+            ReadPlannedDispatches(), expectedCar);
+        return (slots, expectedCar is { Count: > 0 } ? carKwh : null, zone);
+    }
+
+    /// <summary>The owner's expected car charging windows from the device settings; none when unset or unreadable.</summary>
+    private async Task<IReadOnlyList<ExpectedCarChargeDto>?> ReadExpectedCarChargingAsync()
+    {
+        try
+        {
+            return (await _settings.GetSettingsAsync())?.CarCharger?.ExpectedCharging;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not read the expected car charging; the projection leaves the car out");
+            return null;
+        }
     }
 
     /// <summary>
@@ -311,7 +336,24 @@ internal class AutoPlanService : IAutoPlanService
     internal static List<AutoSlot> BuildSlots(AutoPlanRequest request, TimeZoneInfo zone, int days,
         IReadOnlyDictionary<DateOnly, double?[]> pastSolar, IReadOnlyDictionary<DateOnly, double?[]> pastUse,
         IReadOnlyDictionary<DateTime, double> todaySolar, IReadOnlyDictionary<DateTime, double> sunlight,
-        IReadOnlyList<(DateTimeOffset Start, DateTimeOffset End)> dispatches)
+        IReadOnlyList<(DateTimeOffset Start, DateTimeOffset End)> dispatches, IReadOnlyList<ExpectedCarChargeDto>? expectedCar = null) =>
+        BuildSlotsWithCar(request, zone, days, pastSolar, pastUse, todaySolar, sunlight, dispatches, expectedCar).Slots;
+
+    /// <summary>
+    /// <see cref="BuildSlots"/>, and with it the energy (kWh) the owner's <paramref name="expectedCar"/> windows add in each
+    /// slot, in the same order. Each such slot has the car's energy added to its use (the planner multiplies use by
+    /// <see cref="AutoPlanner.LoadMargin"/>, so it is divided by that first and the planned use holds exactly the car's
+    /// energy) and is marked as car charging, so the battery is held rather than discharged into the car, as the live
+    /// controller does. It is priced as the slot is, unlike a dispatch, which Octopus bills at the cheap rate wherever it
+    /// falls: the owner's windows are expected to sit in the cheap window. Where a real dispatch or a charge already
+    /// running covers a slot, that supplies the car flag and (for a dispatch) the cheap price, but no energy: the dispatch
+    /// adds none to the use, so the window still supplies the kWh, once, and the same charge is never counted twice. (A
+    /// dispatch outside every window still adds no car energy, as before.)
+    /// </summary>
+    internal static (List<AutoSlot> Slots, List<double> CarKwh) BuildSlotsWithCar(AutoPlanRequest request, TimeZoneInfo zone, int days,
+        IReadOnlyDictionary<DateOnly, double?[]> pastSolar, IReadOnlyDictionary<DateOnly, double?[]> pastUse,
+        IReadOnlyDictionary<DateTime, double> todaySolar, IReadOnlyDictionary<DateTime, double> sunlight,
+        IReadOnlyList<(DateTimeOffset Start, DateTimeOffset End)> dispatches, IReadOnlyList<ExpectedCarChargeDto>? expectedCar)
     {
         DateTime localNow = TimeZoneInfo.ConvertTime(request.Now, zone).DateTime;
         DateOnly today = DateOnly.FromDateTime(localNow);
@@ -330,7 +372,10 @@ internal class AutoPlanService : IAutoPlanService
         List<PricePoint> prices = [.. request.Prices.OrderBy(p => p.At)];
         double cheapest = prices.Count > 0 ? prices.Min(p => p.ImportPence) : 0;
 
+        List<ExpectedCarCharging.Session> sessions = ExpectedCarCharging.Expand(expectedCar, zone, request.Now, end);
+
         List<AutoSlot> slots = [];
+        List<double> carKwhBySlot = [];
         DateTimeOffset start = request.Now;
         while (start < end)
         {
@@ -348,14 +393,25 @@ internal class AutoPlanService : IAutoPlanService
                 import = Math.Min(import, cheapest);
             }
 
+            // The owner's expected charging. A dispatch or a running charge only says the car is charging (and, for a dispatch, at
+            // the cheap rate): it adds no energy of its own, so the window still supplies the kWh, once, in a slot they cover.
+            double expectedKwh = sessions.Sum(s => s.KwhBetween(start, next));
+            double slotLoad = load.GetValueOrDefault(hourKey, LoadForecaster.DefaultKwhPerHour) * slotHours;
+            if (expectedKwh > 0)
+            {
+                car = true;
+                slotLoad += expectedKwh / AutoPlanner.LoadMargin;
+            }
+
             bool vpp = request.Events.Any(e => e.Direction == VppEventDirection.Export && !e.OptedOut && e.Start < next && e.End > start);
             slots.Add(new AutoSlot(start, slotHours, import, export,
-                solar.GetValueOrDefault(hourKey) * slotHours, load.GetValueOrDefault(hourKey, LoadForecaster.DefaultKwhPerHour) * slotHours,
+                solar.GetValueOrDefault(hourKey) * slotHours, slotLoad,
                 vpp, car, request.RuleAt(localStart)));
+            carKwhBySlot.Add(expectedKwh);
             start = next;
         }
 
-        return slots;
+        return (slots, carKwhBySlot);
     }
 
     /// <summary>

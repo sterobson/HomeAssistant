@@ -2,7 +2,7 @@
   <section class="outlook" aria-label="Next 7 days">
     <header class="outlook-header">
       <h3 class="outlook-title">Next 7 days</h3>
-      <span class="outlook-note">Predicted from the weather forecast, average use, prices and your battery rules. Doesn't include the car.<template v-if="isBars"> Today is what is left of it.</template></span>
+      <span class="outlook-note">Predicted from the weather forecast, average use, prices and your battery rules. {{ carNote }}<template v-if="isBars"> Today is what is left of it.</template> Tap a day to show it above.</span>
     </header>
     <div class="outlook-chart">
       <Line v-if="!isBars" :data="chartData" :options="chartOptions" :plugins="[outlookBackdropPlugin]" />
@@ -14,7 +14,7 @@
       <li v-if="model.bands.length > 0"><span class="swatch swatch-vpp" aria-hidden="true"></span>VPP event</li>
     </ul>
     <ul v-else-if="mode === 'energy'" class="outlook-legend">
-      <li v-for="item in ENERGY_SERIES" :key="item.label"><span class="swatch-box" :style="{ background: item.fill, borderColor: item.border }" aria-hidden="true"></span>{{ item.label }}</li>
+      <li v-for="item in energySeries" :key="item.label"><span class="swatch-box" :style="{ background: item.fill, borderColor: item.border }" aria-hidden="true"></span>{{ item.label }}</li>
     </ul>
     <ul v-else class="outlook-legend">
       <li><span class="swatch-box" :style="{ background: COST_FILL, borderColor: COST_BORDER }" aria-hidden="true"></span>Predicted net cost</li>
@@ -40,14 +40,17 @@ import {
 import { useFormatting } from '../composables/useFormatting.js'
 import { dailyTotalsTooltipLines, outlookTooltipLines } from '../utils/projection.js'
 import { chartSizeDiagnostics } from '../utils/chartDiagnostics.js'
+import { chartPixelRatioGuard } from '../utils/chartPixelRatioGuard.js'
 
-ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, BarElement, Title, Tooltip, Filler, chartSizeDiagnostics)
+ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, BarElement, Title, Tooltip, Filler, chartSizeDiagnostics, chartPixelRatioGuard)
 
 // The "Next 7 days" overview (owner, 2026-12-02): the projection from now to the end of the seventh day after today on
 // one compact chart. `model` is utils/projection.js → outlookModel. Everything on it is a prediction, so the battery %
 // is dashed and the solar a faint area, as on the day charts. It follows the chart above (owner, 2026-12-02): with the
 // battery % chart it is that line; with the hourly energy chart it is one bar per day of the energy by type, and with
 // the hourly cost chart one bar per day of the net cost (`days`, from utils/projection.js → dailyProjectionTotals).
+const emit = defineEmits(['select-day'])
+
 const props = defineProps({
   model: { type: Object, required: true },
   // 'battery' | 'energy' | 'cost'
@@ -172,6 +175,14 @@ const outlookBackdropPlugin = {
 
 const isBars = computed(() => props.mode === 'energy' || props.mode === 'cost')
 
+// Whether the car is in the prediction (the projection carries `carKwh` only where the owner has set expected car
+// charging windows, see the "Expected car charging" editor).
+const carIncluded = computed(() => props.model.carKwh > 0)
+const carNote = computed(() =>
+  carIncluded.value
+    ? "Includes the car, from the charging you've set. A charge Octopus has planned is included too."
+    : "Doesn't include the car.")
+
 // The energy types, with the colours and names of the energy chart: solar, import and discharge above the axis, house,
 // export and charge below it. Predictions are a lighter fill with a dashed outline.
 const ENERGY_SERIES = [
@@ -182,6 +193,15 @@ const ENERGY_SERIES = [
   { label: 'Discharge', field: 'dischargeKwh', sign: 1, fill: 'rgba(230, 126, 34, 0.3)', border: '#e67e22' },
   { label: 'Charge', field: 'chargeKwh', sign: -1, fill: 'rgba(52, 152, 219, 0.3)', border: '#3498db' }
 ]
+// The owner's expected car charging is part of use, so it stacks with the house below the axis, in teal, and only appears
+// when some is predicted. The house bar is then the house without the car (dailyProjectionTotals).
+const CAR_SERIES = { label: 'Car', field: 'carKwh', sign: -1, fill: 'rgba(26, 188, 156, 0.3)', border: '#1abc9c' }
+const energySeries = computed(() => {
+  if (!carIncluded.value) return ENERGY_SERIES
+  const list = [...ENERGY_SERIES]
+  list.splice(list.findIndex(s => s.field === 'houseKwh') + 1, 0, CAR_SERIES)
+  return list
+})
 const COST_FILL = 'rgba(231, 76, 60, 0.3)'
 const COST_BORDER = '#e74c3c'
 const INCOME_FILL = 'rgba(39, 174, 96, 0.3)'
@@ -192,7 +212,7 @@ const barData = computed(() => {
   if (props.mode === 'energy') {
     return {
       labels,
-      datasets: ENERGY_SERIES.map(series => ({
+      datasets: energySeries.value.map(series => ({
         label: series.label,
         data: props.days.map(d => series.sign * d[series.field]),
         backgroundColor: series.fill,
@@ -218,12 +238,33 @@ const barData = computed(() => {
   }
 })
 
+// Tapping the overview picks the day under the pointer, for the chart above
+function pickDayFromLine(event, elements, chart) {
+  const x = chart.scales.x.getValueForPixel(event.x)
+  if (!Number.isFinite(x)) return
+  const days = props.model.days
+  for (let i = days.length - 1; i >= 0; i--) {
+    if (x >= days[i].startMs) {
+      emit('select-day', days[i].key)
+      return
+    }
+  }
+  if (days.length > 0) emit('select-day', days[0].key)
+}
+
+function pickDayFromBars(event, elements, chart) {
+  const index = chart.scales.x.getValueForPixel(event.x)
+  const day = props.days[Math.round(index)]
+  if (day) emit('select-day', day.key)
+}
+
 const barOptions = computed(() => {
   void currentTimeFormat.value
   const isEnergy = props.mode === 'energy'
   return {
     responsive: true,
     maintainAspectRatio: false,
+    onClick: pickDayFromBars,
     interaction: { mode: 'index', intersect: false },
     plugins: {
       legend: { display: false },
@@ -272,6 +313,7 @@ const chartOptions = computed(() => {
   return {
     responsive: true,
     maintainAspectRatio: false,
+    onClick: pickDayFromLine,
     interaction: { mode: 'nearest', axis: 'x', intersect: false },
     plugins: {
       legend: { display: false },
@@ -365,6 +407,7 @@ const chartOptions = computed(() => {
 .outlook-chart {
   position: relative;
   height: 200px;
+  cursor: pointer;
 }
 
 .outlook-legend {

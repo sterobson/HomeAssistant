@@ -253,6 +253,15 @@ try
                     }
                 })
                 .Services
+                // The Supervisor, reached directly from inside the add-on as /addons/self/...: to restart the add-on
+                // after an update and to read its watchdog setting. Does nothing outside an add-on.
+                .AddHttpClient<IAddonSupervisor, AddonSupervisor>(client => client.BaseAddress = AddonSupervisor.BaseAddress)
+                .Services
+                .AddSingleton<IAddonRestarter, AddonRestarter>()
+                .AddSingleton<IUpdateAttemptLog>(provider => new UpdateAttemptLog(
+                    LocalStorageFolder.Resolve(),
+                    provider.GetRequiredService<TimeProvider>(),
+                    provider.GetRequiredService<ILogger<UpdateAttemptLog>>()))
                 .AddScoped<AppUpdateService>()
                 .AddScoped<PowerMonitorService>()
                 .AddScoped<HouseDevicesService>()
