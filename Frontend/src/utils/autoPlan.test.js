@@ -151,14 +151,14 @@ describe('plannedTooltipLines', () => {
       slot('2026-12-01T14:30:00Z', 'charge', 60, { reason: 'Import is cheap' })
     )
     const [segment] = plannedSegmentsForDay(p, '2026-12-01', new Date('2026-12-01T14:10:00Z'))
-    expect(plannedTooltipLines(segment, '2026-12-01')).toEqual(['Planned: Charging', '14:10–15:00', 'Import is cheap'])
+    expect(plannedTooltipLines(segment, '2026-12-01')).toEqual(['Predicted: Charging', '14:10–15:00', 'Import is cheap'])
   })
 
   it('dates an end on another day, and leaves out a missing reason', () => {
     const p = plan(slot('2026-12-01T23:30:00Z', 'export', 30), slot('2026-12-02T00:00:00Z', 'export', 20))
     const [segment] = plannedSegmentsForDay(p, '2026-12-01', new Date('2026-12-01T14:10:00Z'))
     expect(plannedTooltipLines(segment, '2026-12-01', t => `[${t}]`)).toEqual([
-      'Planned: Exporting',
+      'Predicted: Exporting',
       '[23:30]–Wed 2 Dec, [00:30]'
     ])
   })

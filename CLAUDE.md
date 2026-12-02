@@ -605,7 +605,29 @@ the Intelligent Octopus Go question are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEA
   writes from `analysis/battery/history.json`, not that cache itself). The planner allocates its working buffers once per
   plan: a `stackalloc` inside the slot loop is never freed until return and would overflow NetDaemon's 1 MB thread stack on a
   long plan (CA2014; `ALongPlan_DoesNotOverflowAOneMegabyteStack` plans 360 slots on such a thread).
-- **Deploy order:** Functions first (it links `VppEventDto`, `AxleStatusDto` and `BatteryDecisionDto`, and drops
+- **The 7-day projection** (owner, 2026-12-02): the battery page predicts the rest of today and the next 7 days
+  ("use the model and incorporate average usage, expected solar, expected behaviour if we're in auto mode, and
+  account for any VPP events"). `AutoPlanService.GetProjectionAsync` runs the same `AutoPlanner` from the real charge
+  over half-hour slots to the end of the local day +7 (`ProjectionDays` = 8; `BuildSlots` is shared with the Auto plan,
+  which still runs to the end of tomorrow and is what controls the battery), **whether or not there is an Auto
+  zone**: the slot rules come from `BatteryControlService.RuleAt` (Auto zone free, manual zones fixed, none self-use;
+  the zones repeat daily because their minutes wrap), so with no Auto zone it shows what the manual rules do, and its
+  floor is the Auto zone's target or else the inverter's `MinDischargePercent`. Inputs: `SolarForecaster` on Open-Meteo's
+  now 8 forecast days (an hour without a sunlight forecast falls back to last week's average), `LoadForecaster`,
+  `PriceAt` (now repeats the last known day's local pattern however far past; it used to stop after 3 days and would
+  have held the last price flat), Octopus planned dispatches, and VPP export events. **The car is not forecast**: only
+  a charge already running (first slot) and Octopus's planned dispatches are known. It is made at the end of
+  `SetBatteryState` (so it can never delay a command), at most every 15 minutes, at once when the car starts or
+  stops, VPP events or the rules change, and published by `PublishPlanIfDue` as `BatteryPlanDto.Projection`:
+  `ProjectionPoints.Hourly` adds the slots into UTC hours (energy and cost summed, charge at the hour's end, the action
+  that held longest, `vpp` if any slot is in an event). 360 half-hour slots took 981 ms in a Debug test run alongside the rest of the suite (so no hourly slots after 48 h were needed; it runs off the control path every 15 minutes), . Both plans
+  also run on a thread with a 128 MB stack (`AutoPlanService.PlanOnLargeStackAsync`), added while the planner still had a
+  `stackalloc` inside its loop (~3 MB for 7 days); that is fixed (above), so the big stack is now only a safety margin. Not modelled: before a VPP
+  event with only manual rules the controller's reserve/hold/charge preparation (the projection self-uses until the
+  event); the 1.1× use margin is in its energy and cost figures. Tests: `ProjectionTests`. Frontend: see
+  [Frontend/README.md](Frontend/README.md) ("The 7-day projection").
+- **Deploy order:** Functions first (it links `VppEventDto`, `AxleStatusDto`, `BatteryDecisionDto` and, for the
+  projection, `BatteryProjectionPointDto`, and drops
   unknown energy fields), then the NetDaemon app on each house (it then reports its public key), then the frontend,
   then enter each house's token on the website.
 

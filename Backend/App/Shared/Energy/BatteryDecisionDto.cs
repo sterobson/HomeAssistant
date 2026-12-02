@@ -52,6 +52,48 @@ public class BatteryPlanDto
     /// Auto zone. Empty otherwise.
     /// </summary>
     public List<BatteryPlanSlotDto> Slots { get; set; } = [];
+
+    /// <summary>
+    /// The projection (owner, 2026-12-02): what the battery is expected to do, hour by hour, from now to the end of the
+    /// seventh day after today. By the Auto plan's reckoning where there is an Auto zone, and by the battery rules where
+    /// there is not. Never includes a car that is not already charging or planned by Octopus. Empty until the first one is
+    /// made. Linked into the Functions app, which stores it as it is: deploy it first.
+    /// </summary>
+    public List<BatteryProjectionPointDto> Projection { get; set; } = [];
+}
+
+/// <summary>One hour of the projection. Energy is for the hour (the first, partly past, hour counts only what is left of it).</summary>
+public class BatteryProjectionPointDto
+{
+    /// <summary>The start of the hour, ISO 8601 UTC.</summary>
+    public string At { get; set; } = string.Empty;
+
+    /// <summary>Predicted charge at the end of the hour.</summary>
+    public double SocPercent { get; set; }
+
+    /// <summary>Forecast solar and house use (without the car) in the hour, as planned (use ×1.1).</summary>
+    public double SolarKwh { get; set; }
+
+    public double LoadKwh { get; set; }
+
+    public double ImportKwh { get; set; }
+
+    public double ExportKwh { get; set; }
+
+    /// <summary>Solar expected to be lost because the battery is full and export is at its limit.</summary>
+    public double ClippedKwh { get; set; }
+
+    /// <summary>The hour's cost at its real prices, net of what a VPP event pays: negative is income.</summary>
+    public double CostPence { get; set; }
+
+    /// <summary>The action for most of the hour: "selfUse", "charge", "hold", "export" or "feedIn".</summary>
+    public string Action { get; set; } = string.Empty;
+
+    /// <summary>Why, for the action that held for most of the hour.</summary>
+    public string Reason { get; set; } = string.Empty;
+
+    /// <summary>Some of the hour is inside an Axle export event.</summary>
+    public bool Vpp { get; set; }
 }
 
 public class BatteryPlanSlotDto

@@ -1,0 +1,75 @@
+using HomeAssistant.Shared.Energy;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace HomeAssistant.Services.Energy.Auto;
+
+/// <summary>The projection as the battery page wants it: the planner's slots added up into hours. Pure.</summary>
+internal static class ProjectionPoints
+{
+    /// <summary>An action as the strings the battery page reads, the same as <see cref="BatteryPlanSlotDto.Action"/>.</summary>
+    internal static string ActionName(AutoAction action) => action switch
+    {
+        AutoAction.Charge => "charge",
+        AutoAction.Hold => "hold",
+        AutoAction.Export => "export",
+        AutoAction.FeedIn => "feedIn",
+        _ => "selfUse",
+    };
+
+    /// <summary>
+    /// One point per UTC hour that holds at least one slot. Energy and cost are summed; the charge is the last slot's;
+    /// the action (and its reason) is the one that held for the most of the hour, the earlier winning a tie.
+    /// </summary>
+    internal static List<BatteryProjectionPointDto> Hourly(AutoProjection projection, double capacityKwh)
+    {
+        List<BatteryProjectionPointDto> points = [];
+        if (capacityKwh <= 0)
+        {
+            return points;
+        }
+
+        IReadOnlyList<PlannedSlot> planned = projection.Plan.Slots;
+        int count = Math.Min(planned.Count, projection.Slots.Count);
+        int i = 0;
+        while (i < count)
+        {
+            DateTimeOffset hour = HourStart(planned[i].Start);
+            List<int> inHour = [];
+            while (i < count && HourStart(planned[i].Start) == hour)
+            {
+                inHour.Add(i);
+                i++;
+            }
+
+            int main = inHour
+                .GroupBy(k => planned[k].Action)
+                .Select(g => (Action: g.Key, Hours: g.Sum(k => planned[k].Hours), First: g.First()))
+                .OrderByDescending(g => g.Hours).ThenBy(g => g.First)
+                .First().First;
+
+            points.Add(new BatteryProjectionPointDto
+            {
+                At = hour.UtcDateTime.ToString("O"),
+                SocPercent = Math.Round(planned[inHour[^1]].SocEndKwh / capacityKwh * 100, 1),
+                SolarKwh = Math.Round(inHour.Sum(k => planned[k].SolarKwh), 3),
+                LoadKwh = Math.Round(inHour.Sum(k => planned[k].LoadKwh), 3),
+                ImportKwh = Math.Round(inHour.Sum(k => planned[k].ImportKwh), 3),
+                ExportKwh = Math.Round(inHour.Sum(k => planned[k].ExportKwh), 3),
+                ClippedKwh = Math.Round(inHour.Sum(k => planned[k].ClippedKwh), 3),
+                CostPence = Math.Round(inHour.Sum(k => planned[k].CostPence), 2),
+                Action = ActionName(planned[main].Action),
+                Reason = planned[main].Reason,
+                Vpp = inHour.Any(k => projection.Slots[k].IsVppExport),
+            });
+        }
+
+        return points;
+    }
+
+    private static DateTimeOffset HourStart(DateTimeOffset at)
+    {
+        DateTimeOffset utc = at.ToUniversalTime();
+        return new DateTimeOffset(utc.Year, utc.Month, utc.Day, utc.Hour, 0, 0, TimeSpan.Zero);
+    }
+}

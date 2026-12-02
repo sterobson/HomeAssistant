@@ -11,7 +11,7 @@ namespace HomeAssistant.Services.Energy.Auto;
 public interface ISunlightForecast
 {
     /// <summary>
-    /// Sunlight (shortwave radiation, W/m²) by UTC hour start, for the last 7 days (observed) and the next 2 (forecast),
+    /// Sunlight (shortwave radiation, W/m²) by UTC hour start, for the last 7 days (observed) and today plus the next 7 (forecast),
     /// or null when the house's location is unknown or Open-Meteo can't be reached and nothing is cached.
     /// </summary>
     Task<IReadOnlyDictionary<DateTime, double>?> GetAsync(CancellationToken cancellationToken);
@@ -75,7 +75,7 @@ internal class OpenMeteoClient : ISunlightForecast
             }
 
             string url = string.Create(CultureInfo.InvariantCulture,
-                $"{Url}?latitude={location.Latitude:F2}&longitude={location.Longitude:F2}&hourly=shortwave_radiation&past_days=7&forecast_days=3&timezone=UTC");
+                $"{Url}?latitude={location.Latitude:F2}&longitude={location.Longitude:F2}&hourly=shortwave_radiation&past_days=7&forecast_days=8&timezone=UTC");
             using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(10));
             using HttpResponseMessage response = await _httpClient.GetAsync(url, timeout.Token);

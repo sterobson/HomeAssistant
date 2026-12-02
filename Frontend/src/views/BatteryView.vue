@@ -60,6 +60,7 @@
         :planned-segments="plannedSegments"
         :planned-battery-line="plannedBatteryLine"
         :forecast-energy="forecastEnergy"
+        :forecast-cost="forecastCost"
         @create-zone="handleCreateZone"
         @edit-zone="handleEditZone"
         @update-target="handleUpdateTarget"
@@ -68,6 +69,13 @@
         @show-zones-list="showZonesList = true"
       />
     </div>
+
+    <div v-if="outlook && !isYearlyMode && !isMonthlyMode" class="outlook-toggle-row">
+      <button class="outlook-toggle" :aria-expanded="showOutlook" @click="showOutlook = !showOutlook">
+        {{ showOutlook ? 'Hide next 7 days' : 'Show next 7 days' }}
+      </button>
+    </div>
+    <BatteryOutlook v-if="showOutlook && outlook && !isYearlyMode && !isMonthlyMode" :model="outlook" :date-key="dateString" />
 
     <div v-if="overlapError" class="overlap-toast">
       This zone overlaps an existing zone
@@ -117,6 +125,7 @@ import BatteryChart from '../components/BatteryChart.vue'
 import ZoneEditorModal from '../components/ZoneEditorModal.vue'
 import ZonesListModal from '../components/ZonesListModal.vue'
 import BatterySetupModal from '../components/BatterySetupModal.vue'
+import BatteryOutlook from '../components/BatteryOutlook.vue'
 import Toast from '../components/Toast.vue'
 import { batteryApi } from '../services/batteryApi.js'
 import { batteryPlanApi } from '../services/batteryPlanApi.js'
@@ -132,7 +141,7 @@ import {
   vppBandsForDay,
   vppEarningsPence,
   vppEventNotice,
-  vppEventsQueryRange,
+  vppEventsPageRange,
   vppExportKwh,
   VPP_ESTIMATE_NOTE
 } from '../utils/vppEvents.js'
@@ -150,6 +159,13 @@ import {
   plannedBatteryLineForDay,
   plannedSegmentsForDay
 } from '../utils/autoPlan.js'
+import {
+  forecastCostByHour,
+  lastProjectionDay,
+  normaliseProjection,
+  outlookModel,
+  projectionToShow
+} from '../utils/projection.js'
 
 const props = defineProps({
   showEntitySettings: { type: Boolean, default: false }
@@ -180,7 +196,7 @@ function dateKeyOf(d) {
 
 const dateString = computed(() => dateKeyOf(selectedDate.value))
 
-// A day after today has nothing recorded yet: only its prices, zones and the Auto plan are shown, and nothing asks
+// A day after today has nothing recorded yet: only its prices, zones and the prediction are shown, and nothing asks
 // the app to backfill it. Read when called (not cached), since "today" moves on at midnight.
 function isFutureDate(dateKey) {
   return dateKey > dateKeyOf(new Date())
@@ -225,8 +241,7 @@ function goToPreviousDay() {
 }
 
 function goToNextDay() {
-  if (isFutureDate(dateString.value)) return
-  if (isToday.value && !canShowTomorrow.value) return
+  if (!canGoToNextDay.value) return
   const d = new Date(selectedDate.value)
   d.setDate(d.getDate() + 1)
   selectedDate.value = d
@@ -647,9 +662,7 @@ const navLabel = computed(() => {
 const atRangeEnd = computed(() => {
   if (isYearlyMode.value) return isCurrentYear.value
   if (isMonthlyMode.value) return isCurrentMonth.value
-  // Tomorrow can be shown while the Auto plan reaches it; never further ahead
-  if (isFutureDate(dateString.value)) return true
-  return isToday.value && !canShowTomorrow.value
+  return !canGoToNextDay.value
 })
 
 function goToPrevious() {
@@ -773,9 +786,9 @@ let vppLoadSequence = 0
 async function loadVppEvents() {
   if (!houseId) return
   const sequence = ++vppLoadSequence
-  const range = vppEventsQueryRange(dateString.value)
+  const range = vppEventsPageRange(dateString.value)
   try {
-    const response = await batteryApi.getVppEvents(range?.from, range?.to)
+    const response = await batteryApi.getVppEvents(range.from, range.to)
     if (sequence !== vppLoadSequence) return
     vppEvents.value = normaliseVppEvents(response && response.events)
   } catch {
@@ -829,6 +842,11 @@ let planLoadSequence = 0
 // of tomorrow. Read apart from the VPP lines, so either can be there without the other.
 const autoPlan = ref(null)
 
+// The 7-day projection (the same response's `projection`): the app's prediction of the battery hour by hour from now
+// to the end of the seventh day after today, with or without an Auto zone. It is what the page draws as the predicted
+// battery %, strip, forecast solar, use and cost; the Auto plan above only stands in where an older app sends none.
+const projection = ref(null)
+
 async function loadBatteryPlan() {
   if (!houseId) return
   const sequence = ++planLoadSequence
@@ -837,6 +855,7 @@ async function loadBatteryPlan() {
     if (sequence !== planLoadSequence) return
     batteryPlan.value = normaliseBatteryPlan(response)
     autoPlan.value = normaliseAutoPlan(response)
+    projection.value = normaliseProjection(response)
   } catch {
     // Keep the plan already shown
   }
@@ -853,17 +872,32 @@ const currentBatteryPercent = computed(() => {
   return last && Number.isFinite(last.batteryPercent) ? last.batteryPercent : null
 })
 
-const plannedSegments = computed(() => plannedSegmentsForDay(autoPlan.value, dateString.value, now.value))
-const plannedBatteryLine = computed(() =>
-  plannedBatteryLineForDay(autoPlan.value, dateString.value, currentBatteryPercent.value, now.value)
-)
-const forecastEnergy = computed(() => forecastEnergyByHour(autoPlan.value, dateString.value, now.value))
+// What is predicted: the projection (what is still to come, to today + 7), else the Auto plan from an older app.
+const predicted = computed(() => projectionToShow(projection.value, now.value) || autoPlan.value)
 
-// Tomorrow can be opened from today while the Auto plan reaches into it.
-const canShowTomorrow = computed(() => {
-  const tomorrow = new Date(now.value)
-  tomorrow.setDate(tomorrow.getDate() + 1)
-  return planReachesDay(autoPlan.value, dateKeyOf(tomorrow), now.value)
+const plannedSegments = computed(() => plannedSegmentsForDay(predicted.value, dateString.value, now.value))
+const plannedBatteryLine = computed(() =>
+  plannedBatteryLineForDay(predicted.value, dateString.value, currentBatteryPercent.value, now.value)
+)
+const forecastEnergy = computed(() => forecastEnergyByHour(predicted.value, dateString.value, now.value))
+const forecastCost = computed(() => forecastCostByHour(projection.value, dateString.value, now.value))
+
+// "Next 7 days": the whole projection on one chart, from now. Off until asked for (owner, 2026-12-02: the predictions
+// should show the way the history does, a day at a time, not all 7 days at once), and remembered.
+const showOutlook = ref(localStorage.getItem('battery-show-outlook') === '1')
+watch(showOutlook, (on) => localStorage.setItem('battery-show-outlook', on ? '1' : '0'))
+const outlook = computed(() =>
+  outlookModel(projection.value, vppEvents.value, Number.isFinite(liveBatteryPercent.value) ? liveBatteryPercent.value : null, now.value)
+)
+
+// The days after the one shown can be opened while the prediction reaches them, up to today + 7. Days before today
+// always can (the next of them is today).
+const canGoToNextDay = computed(() => {
+  const next = new Date(selectedDate.value)
+  next.setDate(next.getDate() + 1)
+  const nextKey = dateKeyOf(next)
+  if (nextKey <= dateKeyOf(now.value)) return true
+  return nextKey <= lastProjectionDay(now.value) && planReachesDay(predicted.value, nextKey, now.value)
 })
 
 loadBatteryPlan()
@@ -1129,6 +1163,7 @@ function handleDelete(ruleId) {
   height: calc(100dvh - 60px);
   width: 100%;
   position: relative;
+  overflow-y: auto;
 }
 
 .date-nav {
@@ -1196,8 +1231,31 @@ function handleDelete(ruleId) {
 }
 
 .chart-wrapper {
-  flex: 1;
+  /* At least most of the screen, so the "Next 7 days" overview below it is reached by scrolling */
+  flex: 1 0 max(320px, calc(100dvh - 200px));
   min-height: 0;
+}
+
+.outlook-toggle-row {
+  flex-shrink: 0;
+  display: flex;
+  justify-content: center;
+  padding: 0 1rem 0.5rem;
+}
+
+.outlook-toggle {
+  background: none;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 0.3rem 0.8rem;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.outlook-toggle:hover {
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
 }
 
 .vpp-notices {
