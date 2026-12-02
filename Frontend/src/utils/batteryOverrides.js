@@ -1,28 +1,47 @@
-// Quick battery overrides (owner, 2026-12-02): "Charge now for an hour", "Hold until 16:00", "Don't export today". Like a
-// heating boost each is a one-off that ends by itself. Saved in the device settings as `battery.overrides`, a list of
+// Battery boosts (owner, 2026-12-02: "these should be merged with the boosts"): one list, saved in the device settings as
+// `battery.usageBoosts`, holding every kind of boost:
 //
-//   { id, kind: 'charge' | 'hold' | 'discharge' | 'noExport', start: ISO instant, end: ISO instant,
-//     targetPercent?: number, created: ISO instant }
+//   { id, kind?: 'usage' | 'charge' | 'hold' | 'discharge' | 'noExport', start: ISO instant, end: ISO instant,
+//     kwh (usage only), targetPercent? (charge, discharge), created?: ISO instant }
 //
-// The NetDaemon app follows them over the zones, the Auto plan and a VPP export event, and re-plans at once. Charge, hold
-// and discharge are alternatives (only one can be in force at a time); "don't export" goes with charge and hold but not with
-// discharge. Where two conflict the newer one wins: the app picks by `created`, and the page, when you add one, trims or
-// replaces the older one and says so (addOverride), so the list never holds two that disagree.
+// A missing kind is a usage boost, so boosts saved before there were kinds keep working. The usage boost (utils/usageBoosts.js)
+// is extra use the planner allows for; the others, which this file calls *action boosts* (the code's first name for them was
+// "overrides"), take over the battery between the two times. The NetDaemon app follows an action boost over the zones, the Auto
+// plan and a VPP export event, and re-plans at once. Usage boosts may overlap anything and add up. Of the action boosts, charge,
+// hold and discharge are alternatives (only one can be in force at a time); "don't export" goes with charge and hold but not
+// with discharge. Where two action boosts conflict the newer one wins: the app picks by `created`, and the page, when you add one,
+// trims or replaces the older one and says so (addOverride), so the list never holds two that disagree.
 //
 // Everything on the page is on the house's wall clock in Europe/London, never the browser's own zone.
 
 import { HOUSE_TIME_ZONE, parseInstant, vppBandsForDay, wallClock } from './vppEvents.js'
 import { localDayWindow } from './batteryDecisions.js'
 import { lastProjectionDay } from './projection.js'
-import { instantToWallFields, wallTimeToInstant } from './usageBoosts.js'
+import {
+  boostEnergyText,
+  instantToWallFields,
+  normaliseUsageBoosts,
+  remainingKwh,
+  usageBoostsForSave,
+  validateBoost,
+  wallTimeToInstant
+} from './usageBoosts.js'
 
-export const OVERRIDE_WORD = 'override'
-export const OVERRIDE_WORD_PLURAL = 'overrides'
+/** What the page calls these, apart from the heating page's boosts: "battery boost". */
+export const BATTERY_BOOST_WORD = 'battery boost'
+export const BATTERY_BOOST_WORD_PLURAL = 'battery boosts'
 
+/** The action kinds: the ones that take over the battery. */
 export const OVERRIDE_KINDS = ['charge', 'hold', 'discharge', 'noExport']
+
+/** Every kind in the one list, the usage boost first. */
+export const BOOST_KINDS = ['usage', ...OVERRIDE_KINDS]
+
+export const isActionKind = (kind) => OVERRIDE_KINDS.includes(kind)
 
 /** What the kinds are called on buttons and in the list. */
 export const KIND_LABELS = {
+  usage: 'Usage boost',
   charge: 'Charge now',
   hold: 'Hold',
   discharge: 'Discharge now',
@@ -31,6 +50,7 @@ export const KIND_LABELS = {
 
 /** One line on what each kind does, for the editor. */
 export const KIND_HELP = {
+  usage: 'Extra electricity you will use, such as cooking, spread evenly over the time. The plan allows for it. It can overlap anything.',
   charge: 'Force the battery to charge, from solar first and then the grid, up to the level you choose.',
   hold: 'Stop the battery: it neither charges nor discharges, so the house runs from solar and the grid.',
   discharge: 'Force the battery to discharge to the house and the grid, down to the level you choose.',
@@ -86,6 +106,28 @@ export function normaliseOverrides(raw) {
     .sort((a, b) => a.start - b.start || a.end - b.end)
 }
 
+/**
+ * Every boost in the settings' one list, usage and action kinds together, made safe and in start order. A usage boost has
+ * `kind: 'usage'` and `kwh`; an action boost its kind and `targetPercent`.
+ */
+export function normaliseBoosts(raw) {
+  if (!Array.isArray(raw)) return []
+  const usage = normaliseUsageBoosts(raw).map(b => ({ ...b, kind: 'usage', targetPercent: null, created: b.start }))
+  return [...usage, ...normaliseOverrides(raw)].sort((a, b) => a.start - b.start || a.end - b.end)
+}
+
+/**
+ * What to save: the boosts of every kind that have not ended, in the shape the API takes, as the one list. A finished boost is not
+ * kept, no history; the Functions app drops ended ones of any kind from what it stores too.
+ */
+export function boostsForSave(boosts, now = new Date()) {
+  const list = Array.isArray(boosts) ? boosts : []
+  return [
+    ...usageBoostsForSave(list.filter(b => b.kind === 'usage'), now).map(b => ({ kind: 'usage', ...b })),
+    ...overridesForSave(list.filter(b => isActionKind(b.kind)), now)
+  ]
+}
+
 /** The overrides that have not ended at `now`. */
 export const currentOverrides = (overrides, now = new Date()) =>
   (Array.isArray(overrides) ? overrides : []).filter(o => o.end > now)
@@ -96,7 +138,7 @@ export const currentOverrides = (overrides, now = new Date()) =>
  */
 export function overridesForSave(overrides, now = new Date()) {
   return currentOverrides(overrides, now)
-    .filter(o => o && o.end instanceof Date && o.start instanceof Date)
+    .filter(o => o && isActionKind(o.kind) && o.end instanceof Date && o.start instanceof Date)
     .sort((a, b) => a.start - b.start || a.end - b.end)
     .map(o => {
       const saved = { id: o.id, kind: o.kind, start: o.start.toISOString(), end: o.end.toISOString(), created: (o.created || o.start).toISOString() }
@@ -123,7 +165,7 @@ const newest = (list) => [...list].sort((a, b) => b.created - a.created || (a.id
  * is the other; where a discharge and a "don't export" meet, the newer wins.
  */
 export function effectAt(overrides, at = new Date()) {
-  const active = (Array.isArray(overrides) ? overrides : []).filter(o => o.start <= at && at < o.end)
+  const active = (Array.isArray(overrides) ? overrides : []).filter(o => isActionKind(o.kind) && o.start <= at && at < o.end)
   let noExport = newest(active.filter(o => o.kind === 'noExport'))
   const modes = [...active.filter(o => o.kind !== 'noExport')].sort((a, b) => b.created - a.created || (a.id < b.id ? -1 : 1))
   let mode = modes[0] || null
@@ -138,6 +180,8 @@ export function effectAt(overrides, at = new Date()) {
 
 /** Whether two overrides cannot both hold at the same time. */
 export function kindsConflict(a, b) {
+  // A usage boost uses energy and takes nothing over: it may overlap anything, and adds up
+  if (!isActionKind(a) || !isActionKind(b)) return false
   if (a === 'noExport' && b === 'noExport') return true
   if (a === 'noExport') return b === 'discharge'
   if (b === 'noExport') return a === 'discharge'
@@ -200,7 +244,8 @@ export const overrideDateRange = (now = new Date(), timeZone = HOUSE_TIME_ZONE) 
  * @param {{ kind: string, start: Date|null, end: Date|null, targetPercent: number|null }} o
  */
 export function validateOverride(o, now = new Date(), timeZone = HOUSE_TIME_ZONE) {
-  if (!o || !OVERRIDE_KINDS.includes(o.kind)) return 'Choose what the battery should do.'
+  if (!o || !BOOST_KINDS.includes(o.kind)) return 'Choose what the boost should do.'
+  if (o.kind === 'usage') return validateBoost(o, now, timeZone)
   const { start, end } = o
   if (!(start instanceof Date) || isNaN(start) || !(end instanceof Date) || isNaN(end)) return 'Choose a start and an end.'
   if (end <= start) return 'The end must be after the start.'
@@ -249,14 +294,25 @@ export function nextWholeHour(now = new Date(), timeZone = HOUSE_TIME_ZONE) {
 
 // ----- The editor's form: dates and times on the house's clock -----
 
-/** A blank override as the form holds it: charge now, for an hour. */
-export function defaultOverrideForm(now = new Date(), timeZone = HOUSE_TIME_ZONE) {
-  const start = instantToWallFields(now, timeZone)
-  const end = instantToWallFields(new Date(now.getTime() + HOUR_MS), timeZone)
+/**
+ * A blank boost as the form holds it. A usage boost, the default, starts at the next whole hour and lasts an hour (as it always
+ * has); an action boost starts now. Either lasts an hour.
+ */
+export function defaultOverrideForm(now = new Date(), timeZone = HOUSE_TIME_ZONE, kind = 'usage') {
+  const startsNow = kind !== 'usage'
+  const from = startsNow ? now : new Date((Math.floor(now.getTime() / HOUR_MS) + 1) * HOUR_MS)
+  const start = instantToWallFields(from, timeZone)
+  const end = instantToWallFields(new Date(from.getTime() + HOUR_MS), timeZone)
   return {
-    id: '', kind: 'charge', startMode: 'now', startDate: start.date, startTime: start.time,
+    id: '', kind, kwh: '2', startMode: startsNow ? 'now' : 'later', startDate: start.date, startTime: start.time,
     endMode: 'for', durationHours: '1', durationMinutes: '0', endDate: end.date, endTime: end.time, target: ''
   }
+}
+
+/** A new form's start when its kind changes: a usage boost at the next whole hour, an action boost now. Everything else is kept. */
+export function formForKind(form, kind, now = new Date(), timeZone = HOUSE_TIME_ZONE) {
+  const fresh = defaultOverrideForm(now, timeZone, kind)
+  return { ...form, kind, startMode: fresh.startMode, startDate: fresh.startDate, startTime: fresh.startTime, endDate: fresh.endDate, endTime: fresh.endTime }
 }
 
 /** An override as the form holds it (a running one keeps its own start, so "now" is not offered for it). */
@@ -264,7 +320,7 @@ export function overrideToForm(o, timeZone = HOUSE_TIME_ZONE) {
   const start = instantToWallFields(o.start, timeZone)
   const end = instantToWallFields(o.end, timeZone)
   return {
-    id: o.id, kind: o.kind, startMode: 'later', startDate: start.date, startTime: start.time,
+    id: o.id, kind: o.kind, kwh: o.kind === 'usage' ? String(o.kwh) : '2', startMode: 'later', startDate: start.date, startTime: start.time,
     endMode: 'until', durationHours: '1', durationMinutes: '0', endDate: end.date, endTime: end.time,
     target: o.targetPercent == null ? '' : String(o.targetPercent)
   }
@@ -283,7 +339,8 @@ export function formToOverride(form, now = new Date(), timeZone = HOUSE_TIME_ZON
     end = wallTimeToInstant(form.endDate, form.endTime, timeZone)
   }
   const target = takesTarget(form.kind) ? finiteOrNull(form.target) : null
-  return { id: form.id || '', kind: form.kind, start, end, targetPercent: target, created: now }
+  const boost = { id: form.id || '', kind: form.kind, start, end, targetPercent: target, created: now }
+  return form.kind === 'usage' ? { ...boost, kwh: finiteOrNull(form.kwh) } : boost
 }
 
 // ----- Describing -----
@@ -308,6 +365,7 @@ export function describeInstant(instant, formatTime = t => t, now = new Date(), 
 
 /** "Charge now", "Charge to 80%", "Hold", "Discharge to 30%", "Don't export": the kind with its level. */
 export function kindText(o) {
+  if (o.kind === 'usage') return `${KIND_LABELS.usage} ${boostEnergyText(o)}`
   if (o.kind === 'charge') return o.targetPercent == null ? KIND_LABELS.charge : `Charge to ${trimNumber(o.targetPercent)}%`
   if (o.kind === 'discharge') return o.targetPercent == null ? KIND_LABELS.discharge : `Discharge to ${trimNumber(o.targetPercent)}%`
   return KIND_LABELS[o.kind] || o.kind
@@ -323,6 +381,7 @@ export function describeOverride(o, formatTime = t => t, now = new Date(), timeZ
 
 /** "Under way" / "Starts at 16:00" for a list row. */
 export function overrideStatusText(o, formatTime = t => t, now = new Date(), timeZone = HOUSE_TIME_ZONE) {
+  if (o.kind === 'usage' && overrideStatus(o, now) === 'underway') return `Under way: ${Math.round(remainingKwh(o, now) * 10) / 10} kWh still to use`
   return overrideStatus(o, now) === 'underway'
     ? 'Under way'
     : `Starts ${describeInstant(o.start, formatTime, now, timeZone)}`
@@ -331,6 +390,7 @@ export function overrideStatusText(o, formatTime = t => t, now = new Date(), tim
 /** The banner's sentence for an override that is in force, matching the app's own words ("Holding now: your override until 16:00"). */
 export function bannerText(o, formatTime = t => t, now = new Date(), timeZone = HOUSE_TIME_ZONE) {
   const until = describeInstant(o.end, formatTime, now, timeZone)
+  if (o.kind === 'usage') return `${KIND_LABELS.usage}: ${boostEnergyText(o)} until ${until}`
   const what = {
     charge: 'Charging now',
     hold: 'Holding now',
@@ -338,7 +398,7 @@ export function bannerText(o, formatTime = t => t, now = new Date(), timeZone = 
     noExport: 'No battery export'
   }[o.kind]
   const level = o.targetPercent == null ? '' : o.kind === 'charge' ? `, to ${trimNumber(o.targetPercent)}%` : `, down to ${trimNumber(o.targetPercent)}%`
-  return `${what}: your override until ${until}${level}`
+  return `${what}: your ${BATTERY_BOOST_WORD} until ${until}${level}`
 }
 
 /** What is waiting to start, for a quieter line under the banner. */
@@ -355,7 +415,7 @@ export function upcomingText(o, formatTime = t => t, now = new Date(), timeZone 
  * @param {Array} events normalised VPP events (utils/vppEvents.js)
  */
 export function vppEventsInTheWay(o, events, now = new Date()) {
-  if (!o || o.kind === 'discharge' || !Array.isArray(events)) return []
+  if (!o || !isActionKind(o.kind) || o.kind === 'discharge' || !Array.isArray(events)) return []
   return events.filter(e => e && e.direction === 'export' && !e.optedOut && e.end > o.start && e.start < o.end && e.end > now)
 }
 
@@ -373,7 +433,7 @@ export function vppWarningText(events, formatTime = t => t, now = new Date(), ti
 /** The part of each override that falls on one local day, as minutes of that day for the day chart's x axis. */
 export function overrideBandsForDay(overrides, dateKey, timeZone = HOUSE_TIME_ZONE) {
   if (!Array.isArray(overrides) || !dateKey) return []
-  return overrides.flatMap(o =>
+  return overrides.filter(o => isActionKind(o.kind)).flatMap(o =>
     vppBandsForDay([{ start: o.start, end: o.end }], dateKey, timeZone)
       .map(band => ({ id: o.id, kind: o.kind, label: kindText(o), startMinutes: band.startMinutes, endMinutes: band.endMinutes, start: o.start, end: o.end }))
   )

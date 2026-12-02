@@ -34,7 +34,7 @@ public sealed class BatteryOverrideTests
 
     private static DateTimeOffset At(int hour, int minute, int day = 2) => new(2026, 12, day, hour, minute, 0, TimeSpan.Zero);
 
-    private static BatteryOverrideDto Dto(string id, string kind, DateTimeOffset start, DateTimeOffset end, double? target = null, DateTimeOffset? created = null) => new()
+    private static UsageBoostDto Dto(string id, string kind, DateTimeOffset start, DateTimeOffset end, double? target = null, DateTimeOffset? created = null) => new()
     {
         Id = id,
         Kind = kind,
@@ -51,7 +51,7 @@ public sealed class BatteryOverrideTests
     [TestMethod]
     public void Current_SkipsWhatCannotBeReadOrHasEnded_AndKeepsTheRest()
     {
-        List<BatteryOverrideDto> dtos =
+        List<UsageBoostDto> dtos =
         [
             Dto("over", "hold", At(9, 0), At(10, 0)),
             Dto("running", "charge", At(11, 0), At(13, 0), 80),
@@ -59,7 +59,7 @@ public sealed class BatteryOverrideTests
             Dto("unknown", "explode", At(14, 0), At(15, 0)),
             Dto("backwards", "hold", At(15, 0), At(14, 0)),
             Dto("bad target", "charge", At(14, 0), At(15, 0), 140),
-            new BatteryOverrideDto { Id = "junk", Kind = "hold", Start = "x", End = "y" },
+            new UsageBoostDto { Id = "junk", Kind = "hold", Start = "x", End = "y" },
         ];
 
         List<BatteryOverride> current = BatteryOverrides.Current(dtos, Noon);
@@ -146,11 +146,11 @@ public sealed class BatteryOverrideTests
     {
         TimeZoneInfo zone = TimeZoneInfo.Utc;
         BatteryOverride charge = BatteryOverrides.Current([Dto("c", "charge", At(12, 0), At(13, 0))], Noon).Single();
-        BatteryOverrides.Reason(charge, zone, Noon, live: true).ShouldBe("Charging now: your override until 13:00");
-        BatteryOverrides.Reason(charge, zone, Noon, live: false).ShouldBe("Charging: your override until 13:00");
+        BatteryOverrides.Reason(charge, zone, Noon, live: true).ShouldBe("Charging now: your battery boost until 13:00");
+        BatteryOverrides.Reason(charge, zone, Noon, live: false).ShouldBe("Charging: your battery boost until 13:00");
 
         BatteryOverride tomorrow = BatteryOverrides.Current([Dto("n", "noExport", At(12, 0), At(23, 0, day: 3))], Noon).Single();
-        BatteryOverrides.Reason(tomorrow, zone, Noon, live: true).ShouldBe("No battery export: your override until tomorrow 23:00");
+        BatteryOverrides.Reason(tomorrow, zone, Noon, live: true).ShouldBe("No battery export: your battery boost until tomorrow 23:00");
         BatteryOverrides.Until(At(9, 30, day: 7), zone, Noon).ShouldBe("Mon 7 Dec 09:30");
     }
 
@@ -166,45 +166,113 @@ public sealed class BatteryOverrideTests
             Battery = new HomeAssistant.Functions.Models.BatterySettingsDto
             {
                 BatteryCapacityKwh = 20.4,
-                Overrides =
+                UsageBoosts =
                 [
-                    new HomeAssistant.Functions.Models.BatteryOverrideDto { Id = "over", Kind = "hold", Start = "2026-12-02T08:00:00Z", End = "2026-12-02T10:00:00Z" },
-                    new HomeAssistant.Functions.Models.BatteryOverrideDto { Id = "running", Kind = "charge", Start = "2026-12-02T11:00:00Z", End = "2026-12-02T14:00:00Z" },
-                    new HomeAssistant.Functions.Models.BatteryOverrideDto { Id = "later", Kind = "noExport", Start = "2026-12-02T16:00:00Z", End = "2026-12-02T23:59:00Z" },
-                    new HomeAssistant.Functions.Models.BatteryOverrideDto { Id = "junk", Kind = "hold", Start = "x", End = "nope" },
-                    new HomeAssistant.Functions.Models.BatteryOverrideDto { Id = "just ended", Kind = "hold", Start = "2026-12-02T11:00:00Z", End = "2026-12-02T12:10:00Z" },
+                    new HomeAssistant.Functions.Models.UsageBoostDto { Id = "over", Kind = "hold", Start = "2026-12-02T08:00:00Z", End = "2026-12-02T10:00:00Z" },
+                    new HomeAssistant.Functions.Models.UsageBoostDto { Id = "running", Kind = "charge", Start = "2026-12-02T11:00:00Z", End = "2026-12-02T14:00:00Z" },
+                    new HomeAssistant.Functions.Models.UsageBoostDto { Id = "later", Kind = "noExport", Start = "2026-12-02T16:00:00Z", End = "2026-12-02T23:59:00Z" },
+                    new HomeAssistant.Functions.Models.UsageBoostDto { Id = "junk", Kind = "hold", Start = "x", End = "nope" },
+                    new HomeAssistant.Functions.Models.UsageBoostDto { Id = "just ended", Kind = "hold", Start = "2026-12-02T11:00:00Z", End = "2026-12-02T12:10:00Z" },
                 ],
             },
         };
 
-        BatteryOverrideRetention.DropEnded(settings, Noon).ShouldBeTrue();
+        UsageBoostRetention.DropEnded(settings, Noon).ShouldBeTrue();
 
-        settings.Battery!.Overrides!.Select(o => o.Id).ShouldBe(["running", "later"]);
+        settings.Battery!.UsageBoosts!.Select(o => o.Id).ShouldBe(["running", "later"]);
         settings.Battery.BatteryCapacityKwh.ShouldBe(20.4);
-        BatteryOverrideRetention.DropEnded(settings, Noon).ShouldBeFalse();
+        UsageBoostRetention.DropEnded(settings, Noon).ShouldBeFalse();
     }
 
     [TestMethod]
-    public void TheFunctionsApp_HasNothingToDropWithoutOverrides_AndKeepsUsageBoostsApart()
+    public void TheFunctionsApp_DropsEndedBoostsOfEveryKind_FromTheOneList_AndKeepsOldOnesWithNoKind()
     {
-        BatteryOverrideRetention.DropEnded(new HomeAssistant.Functions.Models.DeviceSettingsDto(), Noon).ShouldBeFalse();
-        BatteryOverrideRetention.DropEnded(new HomeAssistant.Functions.Models.DeviceSettingsDto { Battery = new HomeAssistant.Functions.Models.BatterySettingsDto { Overrides = [] } }, Noon).ShouldBeFalse();
+        HomeAssistant.Functions.Models.DeviceSettingsDto none = new();
+        UsageBoostRetention.DropEnded(none, Noon).ShouldBeFalse();
+        UsageBoostRetention.DropEnded(new HomeAssistant.Functions.Models.DeviceSettingsDto { Battery = new HomeAssistant.Functions.Models.BatterySettingsDto { UsageBoosts = [] } }, Noon).ShouldBeFalse();
 
-        // A settings blob with both: each retention drops only its own
         HomeAssistant.Functions.Models.DeviceSettingsDto both = new()
         {
             Battery = new HomeAssistant.Functions.Models.BatterySettingsDto
             {
-                UsageBoosts = [new HomeAssistant.Functions.Models.UsageBoostDto { Id = "boost over", Kwh = 2, Start = "2026-12-02T08:00:00Z", End = "2026-12-02T09:00:00Z" }],
-                Overrides = [new HomeAssistant.Functions.Models.BatteryOverrideDto { Id = "override over", Kind = "hold", Start = "2026-12-02T08:00:00Z", End = "2026-12-02T09:00:00Z" }],
+                UsageBoosts =
+                [
+                    // saved before there were kinds: no kind at all, still a usage boost
+                    new HomeAssistant.Functions.Models.UsageBoostDto { Id = "old over", Kwh = 2, Start = "2026-12-02T08:00:00Z", End = "2026-12-02T09:00:00Z" },
+                    new HomeAssistant.Functions.Models.UsageBoostDto { Id = "old running", Kwh = 2, Start = "2026-12-02T11:00:00Z", End = "2026-12-02T14:00:00Z" },
+                    new HomeAssistant.Functions.Models.UsageBoostDto { Id = "usage later", Kind = "usage", Kwh = 4, Start = "2026-12-02T16:00:00Z", End = "2026-12-02T18:00:00Z" },
+                    new HomeAssistant.Functions.Models.UsageBoostDto { Id = "hold over", Kind = "hold", Start = "2026-12-02T08:00:00Z", End = "2026-12-02T09:00:00Z" },
+                    new HomeAssistant.Functions.Models.UsageBoostDto { Id = "charge running", Kind = "charge", TargetPercent = 80, Start = "2026-12-02T12:00:00Z", End = "2026-12-02T13:00:00Z" },
+                ],
             },
         };
-        bool boosts = UsageBoostRetention.DropEnded(both, Noon);
-        bool overrides = BatteryOverrideRetention.DropEnded(both, Noon);
-        boosts.ShouldBeTrue();
-        overrides.ShouldBeTrue();
-        both.Battery!.UsageBoosts.ShouldBeEmpty();
-        both.Battery.Overrides.ShouldBeEmpty();
+
+        UsageBoostRetention.DropEnded(both, Noon).ShouldBeTrue();
+
+        both.Battery!.UsageBoosts!.Select(b => b.Id).ShouldBe(["old running", "usage later", "charge running"]);
+    }
+
+    // ===================================================================================================================
+    // One list: the usage boost and the action boosts share it
+    // ===================================================================================================================
+
+    [TestMethod]
+    public void AUsageBoostSavedBeforeThereWereKinds_IsStillAUsageBoost_AndNeverAnActionBoost()
+    {
+        UsageBoostDto old = new() { Id = "old", Kwh = 4, Start = At(16, 0).ToString("O"), End = At(18, 0).ToString("O") };
+
+        UsageBoosts.Current([old], Noon).ShouldHaveSingleItem().Kwh.ShouldBe(4);
+        BatteryOverrides.Current([old], Noon).ShouldBeEmpty();
+    }
+
+    [TestMethod]
+    public void AnActionBoost_UsesNoEnergyOfItsOwn_AndIsNotAUsageBoost()
+    {
+        UsageBoostDto hold = Dto("h", "hold", At(16, 0), At(18, 0));
+        // Even with an energy figure on it (a stray field), only the usage kind counts as usage
+        UsageBoostDto strayKwh = Dto("c", "charge", At(16, 0), At(18, 0), 80);
+        strayKwh.Kwh = 5;
+
+        UsageBoosts.Current([hold, strayKwh], Noon).ShouldBeEmpty();
+        BatteryOverrides.Current([hold, strayKwh], Noon).Select(o => o.Id).ShouldBe(["h", "c"]);
+    }
+
+    [TestMethod]
+    public void UsageBoostsMayOverlapAnActionBoost_AndAddUpInItsSlots()
+    {
+        UsageBoostDto usage = new() { Id = "u", Kind = "usage", Kwh = 4, Start = At(16, 0).ToString("O"), End = At(18, 0).ToString("O") };
+        UsageBoostDto hold = Dto("h", "hold", At(15, 0), At(19, 0));
+        List<UsageBoostDto> list = [usage, hold];
+
+        List<AutoSlot> slots = AutoPlanService.BuildSlots(Request(Noon), TimeZoneInfo.Utc, AutoPlanService.PlanDays, NoPast, NoPast, NoHours, NoHours, [], null,
+            UsageBoosts.Current(list, Noon), new OverridePlan(BatteryOverrides.Current(list, Noon), 20));
+
+        // The hold fixes the battery for the whole window, and the usage boost's 4 kWh is in the use of the slots it covers
+        slots.Where(s => s.Start >= At(15, 0) && s.Start < At(19, 0)).ShouldAllBe(s => s.Rule is SlotRule.OwnerOverride);
+        slots.Sum(s => s.BoostKwh).ShouldBe(4, 1e-9);
+        AutoPlanner.Plan(slots, Battery, 10.2).Slots.Where(p => p.Start >= At(15, 0) && p.Start < At(19, 0)).ShouldAllBe(p => p.Action == AutoAction.Hold);
+    }
+
+    [TestMethod]
+    public async Task ChangingOnlyAUsageBoost_StillReplansAtOnce_AndNeverChangesTheBatteryState()
+    {
+        Harness h = new(Noon);
+        h.Zone(BatteryZoneAction.Auto, 20, "auto");
+        h.Plans.GetPlanAsync(Arg.Any<AutoPlanRequest>(), Arg.Any<bool>())
+            .Returns(new AutoPlan([new PlannedSlot(Noon, 0.5, AutoAction.SelfUse, 10, 10, 0, 0.5, 0, 0, 0, 0, "x")], 0));
+        h.Sut.Start();
+        await h.PassAtAsync(Noon);
+
+        h.Held.Battery!.UsageBoosts = [new UsageBoostDto { Id = "u", Kind = "usage", Kwh = 3, Start = At(16, 0).ToString("O"), End = At(17, 0).ToString("O") }];
+        h.Plans.ClearReceivedCalls();
+        h.Settings.SettingsUpdated += NSubstitute.Raise.Event<Func<Task>>();
+        for (int i = 0; i < 100 && !h.Plans.ReceivedCalls().Any(c => c.GetMethodInfo().Name == nameof(IAutoPlanService.GetProjectionAsync)); i++)
+        {
+            await Task.Delay(20);
+        }
+
+        await h.Plans.Received().GetPlanAsync(Arg.Any<AutoPlanRequest>(), true);
+        h.Sent.ShouldBeEmpty();
     }
 
     [TestMethod]
@@ -212,11 +280,11 @@ public sealed class BatteryOverrideTests
     {
         string json = System.Text.Json.JsonSerializer.Serialize(new HomeAssistant.Shared.DeviceSettingsDto
         {
-            Battery = new BatterySettingsDto { Overrides = [Dto("a", "charge", At(12, 0), At(13, 0), 80, At(11, 0))] },
+            Battery = new BatterySettingsDto { UsageBoosts = [Dto("a", "charge", At(12, 0), At(13, 0), 80, At(11, 0))] },
         }, HomeAssistant.Functions.JsonConfiguration.CreateOptions());
 
         HomeAssistant.Functions.Models.DeviceSettingsDto stored = System.Text.Json.JsonSerializer.Deserialize<HomeAssistant.Functions.Models.DeviceSettingsDto>(json, HomeAssistant.Functions.JsonConfiguration.CreateOptions())!;
-        HomeAssistant.Functions.Models.BatteryOverrideDto item = stored.Battery!.Overrides!.Single();
+        HomeAssistant.Functions.Models.UsageBoostDto item = stored.Battery!.UsageBoosts!.Single();
         item.Id.ShouldBe("a");
         item.Kind.ShouldBe("charge");
         item.TargetPercent.ShouldBe(80);
@@ -225,7 +293,7 @@ public sealed class BatteryOverrideTests
         // And back to the app's copy
         HomeAssistant.Shared.DeviceSettingsDto back = System.Text.Json.JsonSerializer.Deserialize<HomeAssistant.Shared.DeviceSettingsDto>(
             System.Text.Json.JsonSerializer.Serialize(stored, HomeAssistant.Functions.JsonConfiguration.CreateOptions()), HomeAssistant.Functions.JsonConfiguration.CreateOptions())!;
-        BatteryOverrides.Current(back.Battery!.Overrides, Noon).Single().Kind.ShouldBe(BatteryOverrideKind.Charge);
+        BatteryOverrides.Current(back.Battery!.UsageBoosts, Noon).Single().Kind.ShouldBe(BatteryOverrideKind.Charge);
     }
 
     // ===================================================================================================================
@@ -253,7 +321,7 @@ public sealed class BatteryOverrideTests
     private static AutoPlanRequest Request(DateTimeOffset now, Func<DateTime, SlotRule>? rule = null, IReadOnlyList<VppEvent>? events = null, bool car = false) =>
         new(now, 50, AutoAction.SelfUse, 20, IogPrices(now, 9), events ?? [], rule ?? (_ => new SlotRule.Free()), car, 20.4, 3680, 5, 8);
 
-    private static List<AutoSlot> Slots(AutoPlanRequest request, int days, params BatteryOverrideDto[] overrides) =>
+    private static List<AutoSlot> Slots(AutoPlanRequest request, int days, params UsageBoostDto[] overrides) =>
         AutoPlanService.BuildSlots(request, TimeZoneInfo.Utc, days, NoPast, NoPast, NoHours, NoHours, [], null, null,
             new OverridePlan(BatteryOverrides.Current(overrides, request.Now), 20));
 
@@ -275,7 +343,7 @@ public sealed class BatteryOverrideTests
         foreach (PlannedSlot planned in plan.Slots.Where(p => p.Start >= At(12, 37) && p.Start < At(14, 7)))
         {
             planned.Action.ShouldBe(AutoAction.Hold);
-            planned.Reason.ShouldBe("Holding: your override until 14:07");
+            planned.Reason.ShouldBe("Holding: your battery boost until 14:07");
         }
     }
 
@@ -299,7 +367,7 @@ public sealed class BatteryOverrideTests
         AutoPlan plan = AutoPlanner.Plan(slots, Battery, 10.2);
         List<PlannedSlot> inside = plan.Slots.Where(p => p.Start < At(18, 0)).ToList();
         inside[0].Action.ShouldBe(AutoAction.Charge);
-        inside[0].Reason.ShouldBe("Charging: your override until 18:00");
+        inside[0].Reason.ShouldBe("Charging: your battery boost until 18:00");
         // Like a charge zone, the plan can run a slot's charge past the level (the controller itself stops at it); never a second slot
         inside.Max(p => p.SocEndKwh).ShouldBeLessThanOrEqualTo(20.4 * 0.7 + 5 * 0.5 * 0.95 + 1e-6);
         inside.Max(p => p.SocEndKwh).ShouldBeGreaterThan(20.4 * 0.7 - 0.7);
@@ -364,7 +432,7 @@ public sealed class BatteryOverrideTests
     public void AnOverrideAWeekAhead_IsInTheProjection_ButNotTheTwoDayPlan()
     {
         // 9 December is the last day of the projection from the 2nd
-        BatteryOverrideDto later = Dto("h", "hold", At(16, 0, day: 8), At(17, 0, day: 8));
+        UsageBoostDto later = Dto("h", "hold", At(16, 0, day: 8), At(17, 0, day: 8));
 
         Slots(Request(Noon), AutoPlanService.ProjectionDays, later).Count(s => s.Rule is SlotRule.OwnerOverride).ShouldBeGreaterThan(0);
         Slots(Request(Noon), AutoPlanService.PlanDays, later).Count(s => s.Rule is SlotRule.OwnerOverride).ShouldBe(0);
@@ -401,13 +469,13 @@ public sealed class BatteryOverrideTests
     [TestMethod]
     public async Task TheLivePlan_TheProjection_AndTheWhatIf_AllFollowARunningHold_UntilItIsCancelled()
     {
-        DeviceSettingsDto held = new() { Battery = new BatterySettingsDto { Overrides = [Dto("h", "hold", At(11, 0), At(16, 0))] } };
+        DeviceSettingsDto held = new() { Battery = new BatterySettingsDto { UsageBoosts = [Dto("h", "hold", At(11, 0), At(16, 0))] } };
         AutoPlanService service = MakeService(held);
         AutoPlanRequest request = Request(Noon);
 
         AutoPlan? plan = await service.GetPlanAsync(request, force: true);
         plan!.First!.Action.ShouldBe(AutoAction.Hold);
-        plan.First.Reason.ShouldBe("Holding: your override until 16:00");
+        plan.First.Reason.ShouldBe("Holding: your battery boost until 16:00");
 
         AutoProjection? projection = await service.GetProjectionAsync(request, force: true);
         projection!.Slots[0].Rule.ShouldBeOfType<SlotRule.OwnerOverride>();
@@ -418,10 +486,10 @@ public sealed class BatteryOverrideTests
         whatIf.Projection!.Plan.First!.Action.ShouldBe(AutoAction.Hold);
 
         // Cancelled: the very next forced re-plan has no override in it
-        held.Battery!.Overrides = [];
+        held.Battery!.UsageBoosts = [];
         AutoPlan? after = await service.GetPlanAsync(request, force: true);
         after!.First!.Action.ShouldNotBe(AutoAction.Hold);
-        after.First.Reason.ShouldNotContain("override");
+        after.First.Reason.ShouldNotContain("battery boost");
         AutoProjection? afterProjection = await service.GetProjectionAsync(request, force: true);
         afterProjection!.Slots.ShouldAllBe(s => s.Rule is SlotRule.Free);
     }
@@ -442,7 +510,7 @@ public sealed class BatteryOverrideTests
         AutoPlan? plan = await service.GetPlanAsync(Request(Noon), force: true);
 
         plan.ShouldNotBeNull();
-        plan.First!.Reason.ShouldNotContain("override");
+        plan.First!.Reason.ShouldNotContain("battery boost");
     }
 
     // ===================================================================================================================
@@ -459,7 +527,7 @@ public sealed class BatteryOverrideTests
         public IAutoPlanService Plans { get; } = Substitute.For<IAutoPlanService>();
         public IBatteryDecisionApiClient Decisions { get; } = Substitute.For<IBatteryDecisionApiClient>();
         public IVppEventSource Vpp { get; } = Substitute.For<IVppEventSource>();
-        public DeviceSettingsDto Held { get; } = new() { Battery = new BatterySettingsDto { Overrides = [] } };
+        public DeviceSettingsDto Held { get; } = new() { Battery = new BatterySettingsDto { UsageBoosts = [] } };
         public List<BatteryState> Sent { get; } = [];
         public List<BatteryDecisionDto> Posted { get; } = [];
         public BatteryState Current { get; set; } = BatteryState.NormalTOU;
@@ -522,7 +590,7 @@ public sealed class BatteryOverrideTests
             Sut.MarkAsInitialized();
         }
 
-        public void SetOverrides(params BatteryOverrideDto[] overrides) => Held.Battery!.Overrides = [.. overrides];
+        public void SetOverrides(params UsageBoostDto[] overrides) => Held.Battery!.UsageBoosts = [.. overrides];
 
         public void Zone(BatteryZoneAction action, int target, string id = "zone") => Sut.SetCurrentRules(new BatteryZoneRules
         {
@@ -571,9 +639,9 @@ public sealed class BatteryOverrideTests
     // ----- Every kind starts and ends on time -----
 
     [TestMethod]
-    [DataRow("charge", BatteryState.ForceCharging, 50.0, BatteryState.NormalTOU, "Charging now: your override until 13:00")]
-    [DataRow("hold", BatteryState.Stopped, 50.0, BatteryState.NormalTOU, "Holding now: your override until 13:00")]
-    [DataRow("discharge", BatteryState.ForceDischarging, 50.0, BatteryState.NormalTOU, "Discharging now: your override until 13:00")]
+    [DataRow("charge", BatteryState.ForceCharging, 50.0, BatteryState.NormalTOU, "Charging now: your battery boost until 13:00")]
+    [DataRow("hold", BatteryState.Stopped, 50.0, BatteryState.NormalTOU, "Holding now: your battery boost until 13:00")]
+    [DataRow("discharge", BatteryState.ForceDischarging, 50.0, BatteryState.NormalTOU, "Discharging now: your battery boost until 13:00")]
     public async Task EveryModeKind_StartsAtItsStart_AndEndsAtItsEnd(string kind, BatteryState during, double soc, BatteryState after, string reason)
     {
         Harness h = new(At(11, 59));
@@ -587,7 +655,7 @@ public sealed class BatteryOverrideTests
         (await h.PassAtAsync(At(13, 0))).ShouldBe(after);
 
         List<BatteryDecisionDto> decisions = await h.WaitForDecisionsAsync(2);
-        decisions.Select(d => d.Cause).ShouldBe(["override", "default"]);
+        decisions.Select(d => d.Cause).ShouldBe(["boost", "default"]);
         decisions[0].Reason.ShouldBe(reason);
         decisions[0].State.ShouldBe(during.ToString());
         decisions[1].State.ShouldBe(after.ToString());
@@ -607,8 +675,8 @@ public sealed class BatteryOverrideTests
         (await h.PassAtAsync(At(13, 0))).ShouldBe(BatteryState.ForceDischarging);
 
         List<BatteryDecisionDto> decisions = await h.WaitForDecisionsAsync(3);
-        decisions.Select(d => d.Cause).ShouldBe(["zone", "override", "zone"]);
-        decisions[1].Reason.ShouldBe("No battery export: your override until 13:00");
+        decisions.Select(d => d.Cause).ShouldBe(["zone", "boost", "zone"]);
+        decisions[1].Reason.ShouldBe("No battery export: your battery boost until 13:00");
     }
 
     [TestMethod]
@@ -651,7 +719,7 @@ public sealed class BatteryOverrideTests
         h.SetOverrides(Dto("h", "hold", At(11, 0), At(16, 0)));
 
         (await h.PassAtAsync(Noon, "app startup")).ShouldBe(BatteryState.Stopped);
-        (await h.WaitForDecisionsAsync(1)).Single().Cause.ShouldBe("override");
+        (await h.WaitForDecisionsAsync(1)).Single().Cause.ShouldBe("boost");
     }
 
     [TestMethod]
@@ -666,7 +734,7 @@ public sealed class BatteryOverrideTests
         h.Settings.SettingsUpdated += NSubstitute.Raise.Event<Func<Task>>();
 
         List<BatteryDecisionDto> decisions = await h.WaitForDecisionsAsync(2);
-        decisions.Select(d => d.Reason).ShouldBe(["Holding now: your override until 16:00", "Holding now: your override until 17:00"]);
+        decisions.Select(d => d.Reason).ShouldBe(["Holding now: your battery boost until 16:00", "Holding now: your battery boost until 17:00"]);
         h.Sent.ShouldBe([BatteryState.Stopped]);
     }
 
@@ -732,7 +800,7 @@ public sealed class BatteryOverrideTests
         await h.Plans.Received().GetPlanAsync(Arg.Any<AutoPlanRequest>(), true);
         await h.Plans.Received().GetProjectionAsync(Arg.Any<AutoPlanRequest>(), true);
         List<BatteryDecisionDto> decisions = await h.WaitForDecisionsAsync(2);
-        decisions.Select(d => d.Cause).ShouldBe(["override", "auto"]);
+        decisions.Select(d => d.Cause).ShouldBe(["boost", "auto"]);
     }
 
     [TestMethod]
@@ -751,7 +819,7 @@ public sealed class BatteryOverrideTests
 
         // Nothing was ever sent to the inverter, but both changes are on the strip
         h.Sent.ShouldBeEmpty();
-        decisions.Select(d => d.Cause).ShouldBe(["override", "default"]);
+        decisions.Select(d => d.Cause).ShouldBe(["boost", "default"]);
     }
 
     [TestMethod]
@@ -840,7 +908,7 @@ public sealed class BatteryOverrideTests
         (await h.PassAtAsync(Noon)).ShouldBe(expected);
 
         BatteryDecisionDto decision = (await h.WaitForDecisionsAsync(1)).Single();
-        decision.Cause.ShouldBe("override");
+        decision.Cause.ShouldBe("boost");
         decision.Reason.ShouldEndWith("(instead of the VPP export event at 12:00)");
     }
 

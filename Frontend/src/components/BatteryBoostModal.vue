@@ -1,8 +1,8 @@
 <template>
   <div class="override-overlay" :style="{ zIndex }" @click.self="emit('close')">
-    <div class="override-modal" role="dialog" aria-modal="true" aria-label="Battery overrides">
+    <div class="override-modal" role="dialog" aria-modal="true" aria-label="Battery boosts">
       <div class="override-header">
-        <h3>Battery overrides</h3>
+        <h3>Battery boosts</h3>
         <button class="close-btn" aria-label="Close" @click="emit('close')">
           <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor">
             <path d="M4.646 4.646a.5.5 0 01.708 0L10 9.293l4.646-4.647a.5.5 0 01.708.708L10.707 10l4.647 4.646a.5.5 0 01-.708.708L10 10.707l-4.646 4.647a.5.5 0 01-.708-.708L9.293 10 4.646 5.354a.5.5 0 010-.708z"/>
@@ -12,15 +12,22 @@
 
       <div class="override-body">
         <p class="override-intro">
-          Take over the battery for a while: charge it, hold it, discharge it, or stop it exporting. An override wins over your zones,
-          Auto and an Axle export event, ends by itself, and can be cancelled at any time. If two disagree, the newest wins.
+          Tell the battery what is coming, or take it over for a while. A usage boost is extra electricity you will use, such as cooking. The
+          others charge the battery, hold it, discharge it, or stop it exporting, and win over your zones, Auto and an Axle export event.
+          Every boost ends by itself and can be cancelled at any time. Usage boosts can overlap anything; if two of the others disagree,
+          the newest wins.
+        </p>
+
+        <p v-if="draft.kind === 'usage' && editing" class="auto-note" :class="{ 'auto-note-warning': !hasAutoZone }" data-testid="auto-note">
+          <template v-if="hasAutoZone">Auto zones plan around usage boosts: the battery keeps or buys charge for them.</template>
+          <template v-else>Only Auto zones plan around usage boosts; the prediction still includes it.</template>
         </p>
 
         <p v-if="loadFailed" class="error-text" role="alert">
           The settings couldn't be loaded, so changes can't be saved yet. Close this and try again.
         </p>
 
-        <ul v-if="current.length > 0" class="override-list" aria-label="Current overrides">
+        <ul v-if="current.length > 0" class="override-list" aria-label="Current battery boosts">
           <li v-for="item in current" :key="item.id" class="override-item" :class="{ editing: editingId === item.id }">
             <div class="override-summary">
               <span class="override-text">{{ describeOverride(item, formatTimeDisplay, now) }}</span>
@@ -28,18 +35,18 @@
             </div>
             <div class="override-buttons">
               <button type="button" class="small-btn" :disabled="saving" @click="startEdit(item)">Edit</button>
-              <button type="button" class="small-btn danger" :disabled="saving" @click="cancelOverride(item)">Cancel override</button>
+              <button type="button" class="small-btn danger" :disabled="saving" @click="cancelOverride(item)">Cancel boost</button>
             </div>
           </li>
         </ul>
-        <p v-else-if="!editing" class="none-yet">No overrides set.</p>
+        <p v-else-if="!editing" class="none-yet">No battery boosts set.</p>
 
         <form v-if="editing" class="editor" novalidate @submit.prevent="applyEdit">
-          <h4 class="editor-title">{{ editingIsNew ? 'Add override' : 'Edit override' }}</h4>
+          <h4 class="editor-title">{{ editingIsNew ? 'Add boost' : 'Edit boost' }}</h4>
 
           <fieldset class="field-group">
-            <legend class="field-label">What should the battery do?</legend>
-            <label v-for="kind in OVERRIDE_KINDS" :key="kind" class="choice">
+            <legend class="field-label">Kind of boost</legend>
+            <label v-for="kind in BOOST_KINDS" :key="kind" class="choice">
               <input v-model="draft.kind" type="radio" name="override-kind" :value="kind" />
               <span class="choice-text">
                 <span class="choice-title">{{ KIND_LABELS[kind] }}</span>
@@ -47,6 +54,11 @@
               </span>
             </label>
           </fieldset>
+
+          <label v-if="draft.kind === 'usage'" class="field">
+            <span>Energy to use (kWh)</span>
+            <input v-model="draft.kwh" type="number" min="0.1" :max="MAX_BOOST_KWH" step="0.1" inputmode="decimal" required />
+          </label>
 
           <label v-if="draft.kind === 'charge' || draft.kind === 'discharge'" class="field">
             <span>{{ draft.kind === 'charge' ? 'Charge up to (%)' : 'Discharge down to (%)' }}</span>
@@ -90,12 +102,12 @@
           <div class="editor-actions">
             <button type="button" class="btn btn-secondary" :disabled="saving" @click="cancelEdit">Cancel</button>
             <button type="submit" class="btn btn-primary" :disabled="saving || !!draftError || loadFailed">
-              {{ saving ? 'Saving…' : editingIsNew ? 'Add override' : 'Save changes' }}
+              {{ saving ? 'Saving…' : editingIsNew ? 'Add boost' : 'Save changes' }}
             </button>
           </div>
         </form>
 
-        <button v-else type="button" class="add-btn" :disabled="saving || loadFailed" @click="startAdd">Add override</button>
+        <button v-else type="button" class="add-btn" :disabled="saving || loadFailed" @click="startAdd">Add boost</button>
 
         <p v-if="note" class="note-text" role="status">{{ note }}</p>
         <p v-if="error" class="error-text" role="alert">{{ error }}</p>
@@ -109,7 +121,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useDeviceSettings } from '../composables/useDeviceSettings.js'
 import { useFormatting } from '../composables/useFormatting.js'
 import {
@@ -122,7 +134,8 @@ import {
   KIND_HELP,
   KIND_LABELS,
   newOverrideId,
-  OVERRIDE_KINDS,
+  BOOST_KINDS,
+  formForKind,
   overrideDateRange,
   overrideStatusText,
   overrideToForm,
@@ -131,6 +144,7 @@ import {
   vppWarningText,
   withoutOverride
 } from '../utils/batteryOverrides.js'
+import { MAX_BOOST_KWH } from '../utils/usageBoosts.js'
 
 // The "Battery overrides" editor (owner, 2026-12-02): the details behind the quick actions on the battery page, and the list
 // of what is set, with edit and cancel. Each add, edit or cancel is saved at once, so the app hears of it straight away.
@@ -138,12 +152,16 @@ const props = defineProps({
   // Opened from the battery page, so the base modal level; raise it by 100 when opened from another modal.
   zIndex: { type: Number, default: 1000 },
   // The Axle events as the page holds them, to warn before one is replaced
-  vppEvents: { type: Array, default: () => [] }
+  vppEvents: { type: Array, default: () => [] },
+  // Whether any Auto zone exists: only those plan around a usage boost, so the editor says what happens without one
+  hasAutoZone: { type: Boolean, default: false },
+  // Open with the add form showing (the page's "Add boost…" button), rather than just the list
+  startAdding: { type: Boolean, default: false }
 })
 
 const emit = defineEmits(['close'])
 
-const { batteryOverrides, loadSettings, changeBatteryOverrides, error: settingsError } = useDeviceSettings()
+const { batteryBoosts, loadSettings, changeBoosts, error: settingsError } = useDeviceSettings()
 const { formatTimeDisplay } = useFormatting()
 
 const saving = ref(false)
@@ -164,11 +182,12 @@ onMounted(async () => {
   await loadSettings()
   // A failed load leaves nothing, or only an old saved copy: saving then could replace what the server holds.
   loadFailed.value = !!settingsError.value
+  if (props.startAdding && !loadFailed.value) startAdd()
 })
 
 onUnmounted(() => clearInterval(timer))
 
-const current = computed(() => currentOverrides(batteryOverrides.value, now.value))
+const current = computed(() => currentOverrides(batteryBoosts.value, now.value))
 
 const minDate = computed(() => overrideDateRange(now.value).min)
 const maxDate = computed(() => overrideDateRange(now.value).max)
@@ -199,6 +218,13 @@ const cancelEdit = () => {
 }
 
 // A new one takes its id when saved; an edit keeps its own
+// Switching the kind of a new boost moves its start: a usage boost at the next whole hour, an action boost now
+watch(() => draft.kind, (kind, was) => {
+  if (!editing.value || !editingIsNew.value || kind === was) return
+  const usageSwitch = (kind === 'usage') !== (was === 'usage')
+  if (usageSwitch) loadDraft(formForKind({ ...draft }, kind, new Date()))
+})
+
 const draftOverride = computed(() => formToOverride(draft, now.value))
 const draftError = computed(() => validateOverride(draftOverride.value, now.value))
 
@@ -212,7 +238,7 @@ const previewText = computed(() => {
 const conflictText = computed(() => {
   const o = { ...draftOverride.value, id: draft.id }
   if (!o.start || !o.end) return ''
-  const others = batteryOverrides.value.filter(b => b.id !== draft.id)
+  const others = batteryBoosts.value.filter(b => b.id !== draft.id)
   if (conflictingOverrides(current.value.filter(b => b.id !== draft.id), o).length === 0) return ''
   const { notes } = addOverride(others, o, now.value, { formatTime: formatTimeDisplay })
   return `The newest wins. ${notes.join('. ')}.`
@@ -228,11 +254,11 @@ async function persist(change) {
   saving.value = true
   error.value = ''
   try {
-    const result = await changeBatteryOverrides(change)
+    const result = await changeBoosts(change)
     now.value = new Date()
     return result
   } catch (err) {
-    error.value = err.message || 'The override was not saved.'
+    error.value = err.message || 'The battery boost was not saved.'
     return null
   } finally {
     saving.value = false
@@ -331,6 +357,20 @@ async function cancelOverride(item) {
   margin: 0 0 0.75rem;
   font-size: 0.85rem;
   color: var(--text-secondary);
+}
+
+.auto-note {
+  margin: 0 0 0.75rem;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.85rem;
+  color: var(--text-primary);
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+}
+
+.auto-note-warning {
+  border-color: var(--color-warning, #f39c12);
 }
 
 .none-yet {

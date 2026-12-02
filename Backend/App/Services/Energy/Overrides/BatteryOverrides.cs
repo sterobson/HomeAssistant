@@ -6,7 +6,11 @@ using System.Linq;
 
 namespace HomeAssistant.Services.Energy.Overrides;
 
-/// <summary>What a quick battery override does (owner, 2026-12-02).</summary>
+// NAMING: the code calls the action kinds of battery boost (charge, hold, discharge, don't export) "overrides", their first name.
+// The owner's word, and the page's, is "battery boost" (2026-12-02: "these should be merged with the boosts"), so what they see
+// says "battery boost", and the decision cause is "boost".
+
+/// <summary>What an action boost (a "quick battery override" in the code) does (owner, 2026-12-02).</summary>
 public enum BatteryOverrideKind
 {
     /// <summary>Force charge, up to <see cref="BatteryOverride.TargetPercent"/> (default 100).</summary>
@@ -58,10 +62,11 @@ public sealed record BatteryOverrideEffect(BatteryOverride? Mode, BatteryOverrid
 public static class BatteryOverrides
 {
     /// <summary>
-    /// The overrides that have not ended at <paramref name="now"/>, soonest first. One that cannot be read (unknown kind, a
+    /// The action boosts in the one boost list (<c>battery.usageBoosts</c>; usage boosts are read by <see cref="UsageBoosts"/>) that
+    /// have not ended at <paramref name="now"/>, soonest first. One that cannot be read (unknown kind, a
     /// time that is not a date, an end not after the start, a target outside 0-100) is skipped rather than failing the pass.
     /// </summary>
-    public static List<BatteryOverride> Current(IReadOnlyList<BatteryOverrideDto>? dtos, DateTimeOffset now)
+    public static List<BatteryOverride> Current(IReadOnlyList<UsageBoostDto>? dtos, DateTimeOffset now)
     {
         List<BatteryOverride> overrides = [];
         if (dtos == null)
@@ -69,7 +74,7 @@ public static class BatteryOverrides
             return overrides;
         }
 
-        foreach (BatteryOverrideDto dto in dtos)
+        foreach (UsageBoostDto dto in dtos)
         {
             if (dto == null
                 || !TryParseKind(dto.Kind, out BatteryOverrideKind kind)
@@ -229,7 +234,7 @@ public static class BatteryOverrides
             BatteryOverrideKind.Discharge => live ? "Discharging now" : "Discharging",
             _ => "No battery export",
         };
-        return $"{what}: your override until {until}";
+        return $"{what}: your battery boost until {until}";
     }
 
     /// <summary>"12:00", or "tomorrow 12:00", or "Fri 4 Dec 12:00" when the end is not today, in the house's time zone.</summary>

@@ -27,7 +27,6 @@
     <Compile Include="..\HomeAssistant.Functions\Models\DeviceSettingsDto.cs" Link="Models\FunctionsDeviceSettingsDto.cs" />
     <Compile Include="..\HomeAssistant.Functions\Services\DeviceBatteryStorageService.cs" Link="Services\DeviceBatteryStorageService.cs" />
     <Compile Include="..\HomeAssistant.Functions\Services\UsageBoostRetention.cs" Link="Services\UsageBoostRetention.cs" />
-    <Compile Include="..\HomeAssistant.Functions\Services\BatteryOverrideRetention.cs" Link="Services\BatteryOverrideRetention.cs" />
   </ItemGroup>
 
   <ItemGroup>

@@ -1,5 +1,5 @@
 <template>
-  <section class="override-bar" aria-label="Battery overrides" data-testid="override-bar">
+  <section class="override-bar" aria-label="Battery boosts" data-testid="override-bar">
     <div v-if="banners.length > 0" class="override-banners">
       <div
         v-for="banner in banners"
@@ -11,7 +11,7 @@
       >
         <div class="override-banner-row">
           <span class="override-dot" aria-hidden="true"></span>
-          <span class="override-banner-text">{{ banner.text }}</span>
+          <button type="button" class="override-banner-text" :title="`Change or cancel this ${BATTERY_BOOST_WORD}`" @click="emit('open-modal', 'list')">{{ banner.text }}</button>
           <button type="button" class="override-cancel" :disabled="saving" @click="cancel(banner.id)">Cancel</button>
         </div>
         <p v-if="banner.warning" class="override-warning" data-testid="override-vpp-warning">{{ banner.warning }}</p>
@@ -19,11 +19,11 @@
     </div>
 
     <div class="override-actions">
-      <span class="override-label">Override</span>
+      <span class="override-label">Battery boost</span>
       <button type="button" class="override-btn" :disabled="busy" @click="request(chargeFor(new Date()))">Charge for 1 hour</button>
       <button type="button" class="override-btn" :class="{ active: holdOpen }" :disabled="busy" :aria-expanded="holdOpen" @click="toggleHold">Hold until…</button>
       <button type="button" class="override-btn" :disabled="busy" @click="request(noExportToday(new Date()))">No export today</button>
-      <button type="button" class="override-btn override-more" :disabled="!settingsReady" @click="emit('open-modal')">More…</button>
+      <button type="button" class="override-btn override-more" :disabled="!settingsReady" @click="emit('open-modal', 'add')">Add boost…</button>
     </div>
 
     <form v-if="holdOpen" class="override-hold" @submit.prevent="submitHold">
@@ -54,6 +54,7 @@ import { useDeviceSettings } from '../composables/useDeviceSettings.js'
 import { useFormatting } from '../composables/useFormatting.js'
 import {
   addOverride,
+  BATTERY_BOOST_WORD,
   bannerText,
   chargeFor,
   currentOverrides,
@@ -69,17 +70,19 @@ import {
   withoutOverride
 } from '../utils/batteryOverrides.js'
 
-// The battery page's quick overrides (owner, 2026-12-02): the banner for one that is in force (or still to come), and the one- or
-// two-tap actions. Each is saved at once, with the newest winning where two disagree, and the bar says which it replaced. An
+// The battery page's boost control (owner, 2026-12-02): one banner for any boost in force or still to come, of whatever kind, and
+// the one- or two-tap actions for the action boosts, with "Add boost…" for everything else (the modal).
+// Each is saved at once Each is saved at once, with the newest winning where two disagree, and the bar says which it replaced. An
 // override that would replace an Axle export event asks first, before anything is saved.
 const props = defineProps({
   // The Axle events as the page holds them (utils/vppEvents.js normalised), to warn before one is replaced
   vppEvents: { type: Array, default: () => [] }
 })
 
+// 'open-modal' says what to open: 'add' (the add form, the "Add boost…" button) or 'list' (the list, from a banner)
 const emit = defineEmits(['open-modal'])
 
-const { batteryOverrides, loadSettings, changeBatteryOverrides, settings, error: settingsError } = useDeviceSettings()
+const { batteryBoosts, loadSettings, changeBoosts, settings, error: settingsError } = useDeviceSettings()
 const { formatTimeDisplay } = useFormatting()
 
 const now = ref(new Date())
@@ -106,12 +109,14 @@ onUnmounted(() => {
 const settingsReady = computed(() => !!settings.value && !settingsError.value)
 const busy = computed(() => saving.value || !settingsReady.value || !!pending.value)
 
-const live = computed(() => currentOverrides(batteryOverrides.value, now.value))
+const live = computed(() => currentOverrides(batteryBoosts.value, now.value))
 
-// What is in force first (the app's own rule for which), then what is still to come, soonest first
+// One banner for whatever is active, every kind: the action boosts in force first (the app's own rule for which), then the usage
+// boosts under way, then what is still to come, soonest first
 const banners = computed(() => {
   const effect = effectAt(live.value, now.value)
-  const inForce = [effect.mode, effect.noExport].filter(Boolean)
+  const underwayUsage = live.value.filter(o => o.kind === 'usage' && o.start <= now.value)
+  const inForce = [effect.mode, effect.noExport, ...underwayUsage].filter(Boolean)
   const ids = new Set(inForce.map(o => o.id))
   const later = live.value.filter(o => o.start > now.value && !ids.has(o.id))
   const rows = [
@@ -172,14 +177,14 @@ function confirmPending() {
 async function apply(candidate) {
   saving.value = true
   try {
-    const result = await changeBatteryOverrides(list => addOverride(list, candidate, new Date(), { formatTime: formatTimeDisplay }))
+    const result = await changeBoosts(list => addOverride(list, candidate, new Date(), { formatTime: formatTimeDisplay }))
     holdOpen.value = false
     // The page's own clock lags by up to half a minute: bring it up to date so what started now shows as under way, not "later"
     now.value = new Date()
     const set = describeOverride(candidate, formatTimeDisplay, now.value)
     showNote(result.notes.length > 0 ? `${set}. ${result.notes.join('. ')}.` : `${set}.`)
   } catch (err) {
-    error.value = err.message || 'The override was not saved.'
+    error.value = err.message || 'The battery boost was not saved.'
   } finally {
     saving.value = false
   }
@@ -189,11 +194,11 @@ async function cancel(id) {
   saving.value = true
   error.value = ''
   try {
-    await changeBatteryOverrides(list => ({ list: withoutOverride(list, id), notes: [] }))
+    await changeBoosts(list => ({ list: withoutOverride(list, id), notes: [] }))
     now.value = new Date()
-    showNote('Override cancelled.')
+    showNote('Battery boost cancelled.')
   } catch (err) {
-    error.value = err.message || 'The override was not cancelled.'
+    error.value = err.message || 'The battery boost was not cancelled.'
   } finally {
     saving.value = false
   }
@@ -253,6 +258,16 @@ async function cancel(id) {
   font-weight: 500;
   color: var(--text-primary);
   overflow-wrap: anywhere;
+  text-align: left;
+  background: none;
+  border: none;
+  padding: 0;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.override-banner-text:hover {
+  text-decoration: underline;
 }
 
 .override-cancel {

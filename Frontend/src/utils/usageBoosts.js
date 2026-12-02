@@ -50,6 +50,8 @@ export function normaliseUsageBoosts(raw) {
   return raw
     .map(b => {
       if (!b || typeof b !== 'object') return null
+      // The one list also holds the action boosts (utils/batteryOverrides.js): only a missing kind or 'usage' is a usage boost
+      if (b.kind != null && b.kind !== '' && b.kind !== 'usage') return null
       const kwh = finiteNumberOrNull(b.kwh)
       const start = parseInstant(b.start)
       const end = parseInstant(b.end)

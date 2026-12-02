@@ -198,7 +198,7 @@ internal class BatteryControlService
                 DateTimeOffset changedAt = _timeProvider.GetUtcNow();
                 BatterySettingsDto? battery = (await _deviceSettingsPersistence.GetSettingsAsync())?.Battery;
                 string key = UsageBoosts.Key(UsageBoosts.Current(battery?.UsageBoosts, changedAt));
-                string overrides = BatteryOverrides.Key(BatteryOverrides.Current(battery?.Overrides, changedAt));
+                string overrides = BatteryOverrides.Key(BatteryOverrides.Current(battery?.UsageBoosts, changedAt));
                 if (key == _usageBoostsKey && overrides == _overridesKey)
                 {
                     return;
@@ -765,7 +765,7 @@ internal class BatteryControlService
         try
         {
             BatterySettingsDto? battery = (await _deviceSettingsPersistence.GetSettingsAsync())?.Battery;
-            List<BatteryOverride> overrides = BatteryOverrides.Current(battery?.Overrides, now);
+            List<BatteryOverride> overrides = BatteryOverrides.Current(battery?.UsageBoosts, now);
             _overridesKey = BatteryOverrides.Key(overrides);
             return (overrides, battery?.MinDischargePercent ?? VppDefaultFloorPercent);
         }
@@ -1115,8 +1115,8 @@ internal class BatteryControlService
         string reason;
         if (overrideReason != null)
         {
-            // The owner's override (2026-12-02) beats everything else, so it is the cause whatever the others would have said.
-            cause = "override";
+            // The owner's action boost (2026-12-02) beats everything else, so it is the cause whatever the others would have said.
+            cause = "boost";
             reason = overrideReason;
         }
         else if (state != zoneState || vppHeldAnExportZone)

@@ -5,8 +5,8 @@ import { getCache, setCache } from '../utils/apiCache.js'
 import { firstSaveMap } from '../utils/deviceRules.js'
 import { occupancyFirstSaveMap } from '../utils/zoneOccupancy.js'
 import { carWindowsForSave, normaliseCarWindows } from '../utils/expectedCarCharging.js'
-import { normaliseUsageBoosts, usageBoostsForSave } from '../utils/usageBoosts.js'
-import { normaliseOverrides, overridesForSave } from '../utils/batteryOverrides.js'
+import { normaliseUsageBoosts } from '../utils/usageBoosts.js'
+import { boostsForSave, normaliseBoosts } from '../utils/batteryOverrides.js'
 
 // Who runs the boiler: by hand with the boiler thermostat, or the app through the boiler relay (which replaced the
 // fingerbot on 2026-10-31, keeping its value). Values match the BoilerControlPath enum in the API.
@@ -225,48 +225,30 @@ async function saveExpectedCarCharging(windows) {
   })
 }
 
-// The owner's usage boosts (extra use at a known time, for the Auto plan and the prediction): a clean, start-ordered list
-// of { id, kwh, start: Date, end: Date } (utils/usageBoosts.js), empty when there are none. A boost that has ended is
-// still in it until the next save drops it, so filter with currentBoosts before showing or counting.
+// The owner's battery boosts: one list in the device settings (`battery.usageBoosts`) holding every kind (utils/batteryOverrides.js):
+// the usage boost (extra use at a known time, for the Auto plan and the prediction) and the action boosts (charge now, hold,
+// discharge, don't export, each for a while). `batteryBoosts` is all of them, start-ordered, as { id, kind, start: Date, end: Date,
+// kwh (usage), targetPercent, created }; `usageBoosts` and `batteryOverrides` are its two halves. One that has ended is still in
+// it until the next save drops it, so filter with currentBoosts / currentOverrides before showing or counting.
+const batteryBoosts = computed(() => normaliseBoosts(settings.value?.battery?.usageBoosts))
 const usageBoosts = computed(() => normaliseUsageBoosts(settings.value?.battery?.usageBoosts))
+const batteryOverrides = computed(() => batteryBoosts.value.filter(b => b.kind !== 'usage'))
 
-// Saves the whole list of boosts (the editor changes it as one), keeping everything else in the device settings blob,
-// and drops any that ended more than an hour ago. The NetDaemon app hears of it over the usual settings-changed event and
-// re-plans at once.
-async function saveUsageBoosts(boosts) {
-  await loadSettings()
-
-  requireServerSettings('usage boosts')
-
-  await saveSettings({
-    ...settings.value,
-    battery: {
-      ...(settings.value.battery || {}),
-      usageBoosts: usageBoostsForSave(boosts)
-    }
-  })
-}
-
-// The owner's quick battery overrides (charge now, hold, discharge, don't export, each for a while): a clean, start-ordered list
-// of { id, kind, start: Date, end: Date, targetPercent, created: Date } (utils/batteryOverrides.js). One that has ended is
-// still in it until the next save drops it, so filter with currentOverrides before showing it.
-const batteryOverrides = computed(() => normaliseOverrides(settings.value?.battery?.overrides))
-
-// Changes the overrides: fetches the settings afresh, hands the current list to `change` (which returns { list, notes }, see
-// addOverride), saves what it returns, keeping everything else in the blob, and returns that result. Fetched afresh, not
-// from what this tab holds, because an override cancelled on another device would otherwise come back when this one saves.
+// Changes the boosts: fetches the settings afresh, hands the current list (every kind) to `change`, which returns { list, notes }
+// (see addOverride), saves what it returns as the one list, keeping everything else in the blob, and returns that result. Fetched
+// afresh, not from what this tab holds, because a boost cancelled on another device would otherwise come back when this one saves.
 // The NetDaemon app hears of it over the usual settings-changed event and re-plans at once.
-async function changeBatteryOverrides(change) {
+async function changeBoosts(change) {
   await reloadSettings()
 
-  requireServerSettings('battery override')
+  requireServerSettings('battery boost')
 
-  const result = change(normaliseOverrides(settings.value?.battery?.overrides))
+  const result = change(normaliseBoosts(settings.value?.battery?.usageBoosts))
   await saveSettings({
     ...settings.value,
     battery: {
       ...(settings.value.battery || {}),
-      overrides: overridesForSave(result.list)
+      usageBoosts: boostsForSave(result.list)
     }
   })
   return result
@@ -306,9 +288,9 @@ export function useDeviceSettings() {
     expectedCarCharging,
     saveExpectedCarCharging,
     usageBoosts,
-    saveUsageBoosts,
+    batteryBoosts,
     batteryOverrides,
-    changeBatteryOverrides,
+    changeBoosts,
     BOILER_CONTROL_PATHS
   }
 }

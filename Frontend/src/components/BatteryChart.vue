@@ -754,7 +754,7 @@ function decisionColours() {
     stopped: c.textSecondary,
     selfUse: c.textSecondary,
     vpp: c.vppExport,
-    override: OVERRIDE_COLOUR,
+    boost: OVERRIDE_COLOUR,
     labelBackground: c.bgTertiary,
     labelText: c.textPrimary
   }

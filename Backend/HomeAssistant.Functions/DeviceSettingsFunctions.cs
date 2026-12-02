@@ -48,22 +48,18 @@ public class DeviceSettingsFunctions
             // Usage boosts that have ended are not kept (owner, 2026-12-02). Nothing writes the settings when one ends, so it is
             // dropped here, on the next read, without telling anyone (the app ignores an ended one anyway). Written back only if
             // nobody saved since it was read.
-            // The same for quick battery overrides (2026-12-02). Two variables, not `||`: the second drop must run even when the first did.
-            DateTimeOffset readAt = DateTimeOffset.UtcNow;
-            bool droppedBoosts = UsageBoostRetention.DropEnded(settings, readAt);
-            bool droppedOverrides = BatteryOverrideRetention.DropEnded(settings, readAt);
-            if ((droppedBoosts || droppedOverrides) && version.HasValue)
+            if (UsageBoostRetention.DropEnded(settings, DateTimeOffset.UtcNow) && version.HasValue)
             {
                 try
                 {
                     if (await _storageService.SaveSettingsIfUnchangedAsync(houseId, settings, version.Value))
                     {
-                        _logger.LogInformation("Dropped ended usage boosts or battery overrides from the device settings of house {HouseId}", houseId);
+                        _logger.LogInformation("Dropped ended usage boosts from the device settings of house {HouseId}", houseId);
                     }
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogWarning(ex, "Could not drop ended usage boosts or battery overrides for house {HouseId}; they are ignored anyway", houseId);
+                    _logger.LogWarning(ex, "Could not drop ended usage boosts for house {HouseId}; they are ignored anyway", houseId);
                 }
             }
 
@@ -102,9 +98,7 @@ public class DeviceSettingsFunctions
             }
 
             // A save never stores a boost that has already ended (the page leaves them out too, this covers any other client).
-            DateTimeOffset savedAt = DateTimeOffset.UtcNow;
-            UsageBoostRetention.DropEnded(dto, savedAt);
-            BatteryOverrideRetention.DropEnded(dto, savedAt);
+            UsageBoostRetention.DropEnded(dto, DateTimeOffset.UtcNow);
             await _storageService.SaveSettingsAsync(houseId, dto);
             _logger.LogInformation("Successfully saved device settings for house {HouseId}", houseId);
 

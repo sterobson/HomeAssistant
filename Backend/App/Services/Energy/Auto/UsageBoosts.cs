@@ -44,7 +44,10 @@ public static class UsageBoosts
 
         foreach (UsageBoostDto dto in dtos)
         {
+            // The list also holds the action boosts (charge, hold, discharge, no export), which use no energy of their own: those are
+            // read by BatteryOverrides. A missing kind is a usage boost, as every boost saved before there were kinds is.
             if (dto != null
+                && IsUsage(dto.Kind)
                 && double.IsFinite(dto.Kwh) && dto.Kwh > 0
                 && DateTimeOffset.TryParse(dto.Start, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTimeOffset start)
                 && DateTimeOffset.TryParse(dto.End, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTimeOffset end)
@@ -61,6 +64,9 @@ public static class UsageBoosts
         boosts.Sort((x, y) => x.Start.CompareTo(y.Start));
         return boosts;
     }
+
+    /// <summary>Whether a stored kind is the usage boost: missing, empty or "usage".</summary>
+    public static bool IsUsage(string? kind) => string.IsNullOrWhiteSpace(kind) || string.Equals(kind.Trim(), "usage", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The energy all <paramref name="boosts"/> use in [<paramref name="from"/>, <paramref name="to"/>).</summary>
     public static double KwhBetween(IReadOnlyList<UsageBoost>? boosts, DateTimeOffset from, DateTimeOffset to) =>

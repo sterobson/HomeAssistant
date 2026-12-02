@@ -68,37 +68,21 @@ public class BatterySettingsDto
     /// missing here is dropped on save, so keep the two in step.
     /// </summary>
     public List<UsageBoostDto>? UsageBoosts { get; set; }
-
-    /// <summary>
-    /// The owner's quick battery overrides (charge now, hold, discharge, don't export), each for a limited time. Stored and
-    /// served as-is: the NetDaemon app reads them. Mirrors Backend/App/Shared/DeviceSettingsDto.cs — a field missing here is
-    /// dropped on save, so keep the two in step.
-    /// </summary>
-    public List<BatteryOverrideDto>? Overrides { get; set; }
 }
 
-/// <summary>One quick battery override. Mirrors Backend/App/Shared/DeviceSettingsDto.cs.</summary>
-public class BatteryOverrideDto
-{
-    public string Id { get; set; } = string.Empty;
-
-    public string Kind { get; set; } = string.Empty;
-
-    public string Start { get; set; } = string.Empty;
-
-    public string End { get; set; } = string.Empty;
-
-    public double? TargetPercent { get; set; }
-
-    public string Created { get; set; } = string.Empty;
-}
-
-/// <summary>One usage boost: Kwh used evenly between Start and End (ISO 8601). Mirrors Backend/App/Shared/DeviceSettingsDto.cs.</summary>
+/// <summary>One battery boost: a usage boost (Kwh used evenly between Start and End, ISO 8601) or an action boost. Mirrors Backend/App/Shared/DeviceSettingsDto.cs.</summary>
 public class UsageBoostDto
 {
     public string Id { get; set; } = string.Empty;
 
+    /// <summary>usage (or missing), charge, hold, discharge or noExport. The one list holds every kind of battery boost.</summary>
+    public string? Kind { get; set; }
+
     public double Kwh { get; set; }
+
+    public double? TargetPercent { get; set; }
+
+    public string? Created { get; set; }
 
     public string Start { get; set; } = string.Empty;
 

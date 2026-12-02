@@ -318,7 +318,7 @@ internal class AutoPlanService : IAutoPlanService
         try
         {
             BatterySettingsDto? battery = (await _settings.GetSettingsAsync())?.Battery;
-            return new OverridePlan(BatteryOverrides.Current(battery?.Overrides, now), battery?.MinDischargePercent ?? BatteryControlService.VppDefaultFloorPercent);
+            return new OverridePlan(BatteryOverrides.Current(battery?.UsageBoosts, now), battery?.MinDischargePercent ?? BatteryControlService.VppDefaultFloorPercent);
         }
         catch (Exception ex)
         {

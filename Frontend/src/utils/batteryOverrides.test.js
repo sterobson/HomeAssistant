@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { normaliseUsageBoosts } from './usageBoosts.js'
 import {
   addOverride,
   bannerText,
@@ -6,6 +7,9 @@ import {
   conflictingOverrides,
   currentOverrides,
   defaultOverrideForm,
+  formForKind,
+  boostsForSave,
+  normaliseBoosts,
   describeOverride,
   effectAt,
   endOfToday,
@@ -18,6 +22,7 @@ import {
   normaliseOverrides,
   overrideBandsForDay,
   overrideStatus,
+  overrideStatusText,
   overrideToForm,
   overridesForSave,
   validateOverride,
@@ -186,7 +191,7 @@ describe('validateOverride', () => {
   })
 
   it('refuses what cannot work, in sentence case', () => {
-    expect(validateOverride({ ...good, kind: '' }, NOON)).toBe('Choose what the battery should do.')
+    expect(validateOverride({ ...good, kind: '' }, NOON)).toBe('Choose what the boost should do.')
     expect(validateOverride({ ...good, end: null }, NOON)).toBe('Choose a start and an end.')
     expect(validateOverride({ ...good, end: NOON }, NOON)).toBe('The end must be after the start.')
     expect(validateOverride({ ...good, start: at(9), end: at(10) }, NOON)).toBe('The end must be in the future.')
@@ -233,16 +238,26 @@ describe('the quick actions', () => {
 })
 
 describe('the editor form', () => {
-  it('starts as an hour of charging from now', () => {
-    const form = defaultOverrideForm(NOON)
-    const o = formToOverride(form, NOON)
-    expect(o).toMatchObject({ kind: 'charge', targetPercent: null })
-    expect(o.start).toEqual(NOON)
-    expect(o.end).toEqual(new Date('2026-12-02T13:10:00Z'))
+  it('starts as a usage boost at the next whole hour, for an hour, as it always has', () => {
+    const o = formToOverride(defaultOverrideForm(NOON), NOON)
+    expect(o).toMatchObject({ kind: 'usage', kwh: 2, targetPercent: null })
+    expect(o.start).toEqual(at(13))
+    expect(o.end).toEqual(at(14))
+  })
+
+  it('starts an action boost now, for an hour, and moves a new form between the two when its kind changes', () => {
+    const charge = formToOverride(defaultOverrideForm(NOON, undefined, 'charge'), NOON)
+    expect(charge).toMatchObject({ kind: 'charge', targetPercent: null })
+    expect(charge.start).toEqual(NOON)
+    expect(charge.end).toEqual(new Date('2026-12-02T13:10:00Z'))
+    const switched = formToOverride(formForKind(defaultOverrideForm(NOON), 'hold', NOON), NOON)
+    expect(switched.kind).toBe('hold')
+    expect(switched.start).toEqual(NOON)
+    expect(formToOverride(formForKind({ ...defaultOverrideForm(NOON, undefined, 'hold'), kwh: '5' }, 'usage', NOON), NOON)).toMatchObject({ kind: 'usage', kwh: 5, start: at(13) })
   })
 
   it('reads a later start and an until time, and a level for charge only', () => {
-    const form = { ...defaultOverrideForm(NOON), kind: 'charge', startMode: 'later', startDate: '2026-12-02', startTime: '14:00', endMode: 'until', endDate: '2026-12-02', endTime: '16:30', target: '85' }
+    const form = { ...defaultOverrideForm(NOON, undefined, 'charge'), kind: 'charge', startMode: 'later', startDate: '2026-12-02', startTime: '14:00', endMode: 'until', endDate: '2026-12-02', endTime: '16:30', target: '85' }
     const o = formToOverride(form, NOON)
     expect(o.start).toEqual(at(14))
     expect(o.end).toEqual(at(16, 30))
@@ -251,7 +266,7 @@ describe('the editor form', () => {
   })
 
   it('reads a duration in hours and minutes, and nothing for a zero one', () => {
-    const form = { ...defaultOverrideForm(NOON), durationHours: '2', durationMinutes: '30' }
+    const form = { ...defaultOverrideForm(NOON, undefined, 'charge'), durationHours: '2', durationMinutes: '30' }
     expect(formToOverride(form, NOON).end).toEqual(new Date('2026-12-02T14:40:00Z'))
     expect(formToOverride({ ...form, durationHours: '0', durationMinutes: '0' }, NOON).end).toBeNull()
   })
@@ -284,10 +299,10 @@ describe('the words', () => {
   })
 
   it("says what the battery is doing as the app's reason does", () => {
-    expect(bannerText(make('a', 'charge', at(12), at(13)), t => t, NOON)).toBe('Charging now: your override until 13:00')
-    expect(bannerText(make('a', 'hold', at(12), at(16)), t => t, NOON)).toBe('Holding now: your override until 16:00')
-    expect(bannerText(make('a', 'discharge', at(12), at(16), { targetPercent: 30 }), t => t, NOON)).toBe('Discharging now: your override until 16:00, down to 30%')
-    expect(bannerText(make('a', 'noExport', at(12), new Date('2026-12-03T00:00:00Z')), t => t, NOON)).toBe('No battery export: your override until midnight')
+    expect(bannerText(make('a', 'charge', at(12), at(13)), t => t, NOON)).toBe('Charging now: your battery boost until 13:00')
+    expect(bannerText(make('a', 'hold', at(12), at(16)), t => t, NOON)).toBe('Holding now: your battery boost until 16:00')
+    expect(bannerText(make('a', 'discharge', at(12), at(16), { targetPercent: 30 }), t => t, NOON)).toBe('Discharging now: your battery boost until 16:00, down to 30%')
+    expect(bannerText(make('a', 'noExport', at(12), new Date('2026-12-03T00:00:00Z')), t => t, NOON)).toBe('No battery export: your battery boost until midnight')
   })
 })
 
@@ -316,5 +331,74 @@ describe('on the chart', () => {
     const bands = overrideBandsForDay([make('a', 'hold', at(23), at(1, 0, 3)), make('b', 'charge', at(13), at(14), { targetPercent: 80 })], '2026-12-02')
     expect(bands.map(b => [b.id, b.label, b.startMinutes, b.endMinutes])).toEqual([['a', 'Hold', 1380, 1440], ['b', 'Charge to 80%', 780, 840]])
     expect(overrideBandsForDay([make('a', 'hold', at(23), at(1, 0, 3))], '2026-12-03').map(b => [b.startMinutes, b.endMinutes])).toEqual([[0, 60]])
+  })
+})
+
+describe('one list for every kind of boost', () => {
+  const stored = [
+    { id: 'old', kwh: 4, start: '2026-12-02T16:00:00Z', end: '2026-12-02T18:00:00Z' },
+    { id: 'usage', kind: 'usage', kwh: 2.5, start: '2026-12-02T14:00:00Z', end: '2026-12-02T15:00:00Z' },
+    { id: 'hold', kind: 'hold', start: '2026-12-02T13:00:00Z', end: '2026-12-02T14:00:00Z', created: '2026-12-02T12:00:00Z' },
+    { id: 'charge', kind: 'charge', targetPercent: 80, start: '2026-12-02T19:00:00Z', end: '2026-12-02T20:00:00Z' },
+    { id: 'strange', kind: 'explode', kwh: 3, start: '2026-12-02T19:00:00Z', end: '2026-12-02T20:00:00Z' }
+  ]
+
+  it('reads a boost saved before there were kinds as a usage boost, and the rest by their kind, in start order', () => {
+    const boosts = normaliseBoosts(stored)
+    expect(boosts.map(b => [b.id, b.kind])).toEqual([['hold', 'hold'], ['usage', 'usage'], ['old', 'usage'], ['charge', 'charge']])
+    expect(boosts.find(b => b.id === 'old').kwh).toBe(4)
+  })
+
+  it('never reads an action boost as a usage boost, even with an energy figure on it', () => {
+    expect(normaliseUsageBoosts([{ id: 'x', kind: 'hold', kwh: 5, start: '2026-12-02T16:00:00Z', end: '2026-12-02T17:00:00Z' }])).toEqual([])
+    expect(normaliseUsageBoosts(stored).map(b => b.id)).toEqual(['usage', 'old'])
+  })
+
+  it('saves them back as the one list, each with its kind, leaving out what has ended', () => {
+    const saved = boostsForSave(normaliseBoosts([...stored, { id: 'over', kind: 'hold', start: '2026-12-02T08:00:00Z', end: '2026-12-02T09:00:00Z' }]), NOON)
+    expect(saved.map(b => [b.id, b.kind])).toEqual([['usage', 'usage'], ['old', 'usage'], ['hold', 'hold'], ['charge', 'charge']])
+    expect(saved.find(b => b.id === 'old')).toMatchObject({ kwh: 4 })
+    expect(saved.find(b => b.id === 'charge').targetPercent).toBe(80)
+    // and what comes back reads the same
+    expect(normaliseBoosts(saved).map(b => b.id)).toEqual(['hold', 'usage', 'old', 'charge'])
+  })
+
+  it('lets a usage boost overlap anything, and add up, while action boosts still replace each other', () => {
+    const usage = normaliseBoosts([{ id: 'u', kind: 'usage', kwh: 4, start: '2026-12-02T16:00:00Z', end: '2026-12-02T18:00:00Z' }])
+    const hold = make('h', 'hold', at(15), at(19))
+    expect(kindsConflict('usage', 'hold')).toBe(false)
+    expect(kindsConflict('usage', 'usage')).toBe(false)
+    expect(conflictingOverrides(usage, hold)).toEqual([])
+    const withHold = addOverride(usage, hold, NOON)
+    expect(withHold.list.map(b => b.id).sort()).toEqual(['h', 'u'])
+    expect(withHold.notes).toEqual([])
+    // a second usage boost over the first is no conflict either
+    expect(addOverride(withHold.list, { id: 'u2', kind: 'usage', kwh: 1, start: at(16), end: at(17), targetPercent: null }, NOON).list).toHaveLength(3)
+    // a hold over the hold still replaces it, usage boost untouched
+    const second = addOverride(withHold.list, make('c', 'charge', at(15), at(19)), NOON)
+    expect(second.list.map(b => b.id).sort()).toEqual(['c', 'u'])
+  })
+
+  it('ignores a usage boost when working out what is in force, and in the VPP warning and the chart bands', () => {
+    const usage = { id: 'u', kind: 'usage', kwh: 4, start: at(12), end: at(18), targetPercent: null, created: at(12) }
+    expect(effectAt([usage], at(13))).toEqual({ mode: null, noExport: null })
+    expect(vppEventsInTheWay(usage, [{ start: at(15), end: at(16), direction: 'export', optedOut: false }], NOON)).toEqual([])
+    expect(overrideBandsForDay([usage], '2026-12-02')).toEqual([])
+  })
+
+  it('validates a usage boost as it always was, and says what is wrong in sentence case', () => {
+    const usage = { kind: 'usage', kwh: 4, start: at(16), end: at(18) }
+    expect(validateOverride(usage, NOON)).toBe('')
+    expect(validateOverride({ ...usage, kwh: 0 }, NOON)).toBe(`Enter how many kWh you'll use.`)
+    expect(validateOverride({ ...usage, end: at(16) }, NOON)).toBe('The end must be after the start.')
+    expect(validateOverride({ ...usage, start: at(8), end: at(11) }, NOON)).toBe('The end must be in the future.')
+  })
+
+  it('describes a usage boost beside the others', () => {
+    const usage = { id: 'u', kind: 'usage', kwh: 4, start: at(16), end: at(18), targetPercent: null, created: at(12) }
+    expect(kindText(usage)).toBe('Usage boost 4 kWh')
+    expect(describeOverride(usage, t => t, NOON)).toBe('Usage boost 4 kWh from 16:00 until 18:00')
+    expect(bannerText({ ...usage, start: at(11) }, t => t, NOON)).toBe('Usage boost: 4 kWh until 18:00')
+    expect(overrideStatusText({ ...usage, start: at(12), end: at(15) }, t => t, NOON)).toMatch(/^Under way: \d/)
   })
 })
