@@ -1073,7 +1073,8 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
 ## Status page (built 2026-12-02, not yet deployed)
 
 `/status` in the web app answers "is everything OK?": one green, amber, red or grey row per check (the house app and its
-release and watchdog, the Functions app, data freshness, the inverter, prices, Axle, silent thermometers, valve faults,
+release and watchdog, the Functions app, data freshness, the inverter, prices, Axle, push notifications (whether the app has
+its push send key: `pushKeySource` on `axle-status`, amber for `none`), silent thermometers, valve faults,
 the boiler relay, rooms held off by rules, low device batteries). The menu and the landing card show a red dot when
 anything is red. **All the rules and thresholds are one pure file, `Frontend/src/utils/health.js`**, with tests; see
 [Frontend/README.md](Frontend/README.md) ("Status page"). Things that will catch you out:
@@ -1122,7 +1123,9 @@ The owner asked for notifications on the installed web app (PWA), each type swit
   `push-key.json` in the cache folder, never in a log. It also fetches at start-up, on SignalR reconnect, every 30 minutes and,
   rate-limited to one in five minutes, when a send finds no key or a 401 (a `PushSendKey` set or rotated later is announced by
   nothing). `Push:SendKey` in `appsettings.secrets.*` still works and **wins** as an override, but it must then be that
-  house's derived key: a host that still has the old global key there gets 401 until it is removed. The app reports
+  house's derived key: a host that still has the old global key there gets 401 until it is removed. The registrations are
+  `AddPushKeys` (`PushKeyRegistration`), resolved by a test because `EnergyApp` takes `PushKeyService`; the host itself, the two
+  Functions endpoints (only `PushSendKeys` is unit-tested) and real SignalR delivery have **not been run**. The app reports
   `pushKeySource` (`web`, `settings`, `none`) on `axle-status`; the status page's "Push notifications" row is amber for `none`.
   **What this protects:** one house's key cannot push to another's phones, and the master never leaves the Functions app.
   **What it does not:** anyone with a house ID can register a public key (post `axle-status`), GET `push-key` and decrypt that

@@ -298,14 +298,19 @@ adding one changes, and what it deliberately does not:
 - **VAPID public key:** public by design. The website fetches it at run time from `GET /api/push-config`; it is not baked into
   the bundle, so rotating it needs no frontend build. Rotating it invalidates every device's subscription (they must press
   Enable again).
-- **The NetDaemon app holds no push keys.** It only asks the Functions app to send.
+- **The NetDaemon app holds no VAPID keys.** It only asks the Functions app to send, with its house's send key (below), which the
+  Functions app delivers to it (2026-12-02: no file on the host is needed).
 - **No new secret goes into the website bundle.** `VITE_FUNCTION_KEY` already ends up in the bundle, which is a known problem,
   and nothing here adds to it.
 - **Open decision B, a send key:** as built, `push-send` is open to anyone with the house ID, like every endpoint, so anyone with
   the ID could make the owner's phones buzz. Proposed: `push-send` and the server-side timer require a separate `PushSendKey`
   (a Function app setting, also in the NetDaemon app's `appsettings.secrets.*`, sent as a header), never in the website. The
   subscribe, choices, delete and test endpoints stay keyed by the house ID, with the test button limited to once a minute per
-  device.
+  device. **As built, and changed on 2026-12-02:** `PushSendKey` is only a master secret held by the Functions app; each house
+  has its own key, `HMAC-SHA256(PushSendKey, "push-send:" + houseId)`, which the Functions app delivers to that house's app
+  encrypted to the app's public key (`push-key`), so no one edits a file on a Home Assistant host (a second user cannot). One
+  house's key cannot push to another's phones; but anyone with a house ID can still obtain that house's key, so the house ID
+  alone *can* still make that house's phones buzz. See the Functions README.
 - **What a push contains:** a title and a sentence of text, encrypted to the device, passing through Apple's, Google's or
   Mozilla's servers (they see that something was sent, not what). No house ID, no addresses, nothing the example texts above
   do not show.

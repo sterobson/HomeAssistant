@@ -126,6 +126,14 @@ internal class PushKeyService : IPushKeyRefresher
             using PeriodicTimer timer = new(FetchInterval, _timeProvider);
             try
             {
+                // On a house's very first start the Functions app may announce its key before this app's SignalR connection is up, and
+                // a first connection raises no ConnectionRestored: one more look a minute on, while there is still no key.
+                if (_store.Source == "none")
+                {
+                    await Task.Delay(TimeSpan.FromMinutes(1), _shutdownService.ShutdownToken);
+                    await FetchAsync();
+                }
+
                 while (await timer.WaitForNextTickAsync(_shutdownService.ShutdownToken))
                 {
                     await FetchAsync();

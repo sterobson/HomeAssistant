@@ -50,13 +50,19 @@ public class PushNotificationApiClient : IPushNotificationApiClient
         string? key = _keys.Key;
         if (string.IsNullOrWhiteSpace(key))
         {
+            // Ask (rate-limited there) and look again, so the first notification after a key arrives is not held back for the next check.
+            await AskForTheKeyAgainAsync();
+            key = _keys.Key;
+        }
+
+        if (string.IsNullOrWhiteSpace(key))
+        {
             if (!_warnedNoKey)
             {
                 _logger.LogWarning("No push send key yet: push notifications are decided but not sent. The Functions app delivers one once it has this app's public key and its PushSendKey is set");
                 _warnedNoKey = true;
             }
 
-            await AskForTheKeyAgainAsync();
             return false;
         }
 

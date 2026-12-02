@@ -5,6 +5,7 @@ using HomeAssistant.Services.Notifications;
 using HomeAssistant.Shared;
 using HomeAssistant.Shared.Energy;
 using HomeAssistant.Shared.Notifications;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
 using Shouldly;
@@ -397,6 +398,22 @@ public sealed class PushKeyTests
         refresher.Asked.ShouldBe(1);
     }
 
+    private sealed class DeliveringRefresher(PushKeyStore store) : IPushKeyRefresher
+    {
+        public Task RefreshAsync() => store.SetWebKeyAsync("just-delivered");
+    }
+
+    [TestMethod]
+    public async Task WithNoKey_AKeyThatArrivesWhileAsking_IsUsedForThatSameSend()
+    {
+        StubHandler handler = new(HttpStatusCode.OK);
+        PushKeyStore store = Store("");
+
+        (await Client(handler, store, new DeliveringRefresher(store)).SendAsync("1234567", new PushSendRequestDto())).ShouldBeTrue();
+
+        handler.Keys.Single().ShouldBe("just-delivered");
+    }
+
     [TestMethod]
     public async Task ARefusedDeliveredKey_IsFetchedAgain_ButARefusedOverrideIsNot()
     {
@@ -444,6 +461,52 @@ public sealed class PushKeyTests
         await pushKeys.SetWebKeyAsync("secret-house-key");
         await service.PollAsync();
         await api.Received(1).PostStatusAsync("TEST", Arg.Is<AxleStatusDto>(s => s.PushKeySource == "web" && !JsonSerializer.Serialize(s).Contains("secret-house-key")));
+    }
+
+    // ---- The registrations resolve ----
+
+    [TestMethod]
+    public void TheRegistrations_Resolve_AndShareOneKeyPair_WithoutTouchingTheRealCacheFolder()
+    {
+        // EnergyApp takes PushKeyService in its constructor and VppEventService takes the Axle token store, so a registration
+        // that could not be resolved would stop the battery controller starting. program.cs supplies the rest of what they need.
+        string folder = Path.Combine(Path.GetTempPath(), $"push-key-di-{Guid.NewGuid():N}");
+        string? before = Environment.GetEnvironmentVariable(LocalStorageFolder.OverrideVariable);
+        Environment.SetEnvironmentVariable(LocalStorageFolder.OverrideVariable, folder);
+        try
+        {
+            ServiceCollection services = new();
+            services.AddLogging();
+            services.AddSingleton(Substitute.For<ISignalRConnectionService>());
+            services.AddSingleton(Substitute.For<IGracefulShutdownService>());
+            services.AddSingleton<TimeProvider>(TimeProvider.System);
+            services.AddSingleton(new WebSynchronisationConfiguration { HouseId = "TEST-HOUSE", ScheduleApiUrl = "http://localhost:1/" });
+            services.AddSingleton(new AxleConfiguration());
+            services.AddSingleton(new PushConfiguration());
+            services.AddPushKeys();
+
+            using ServiceProvider provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
+            using IServiceScope scope = provider.CreateScope();
+
+            PushKeyService service = scope.ServiceProvider.GetRequiredService<PushKeyService>();
+            scope.ServiceProvider.GetRequiredService<IPushKeyRefresher>().ShouldBeSameAs(service);
+            scope.ServiceProvider.GetRequiredService<IPushSendKeyProvider>().ShouldBeSameAs(scope.ServiceProvider.GetRequiredService<PushKeyStore>());
+            scope.ServiceProvider.GetRequiredService<IPushNotificationApiClient>().ShouldBeOfType<PushNotificationApiClient>();
+            scope.ServiceProvider.GetRequiredService<IPushKeyApiClient>().ShouldBeOfType<PushKeyApiClient>();
+
+            // One pair: the Axle store and the push key decrypt for the same public key, and axle.json was made once, in the folder we chose.
+            IAxleTokenProvider axle = scope.ServiceProvider.GetRequiredService<IAxleTokenProvider>();
+            axle.PublicKey.ShouldBe(scope.ServiceProvider.GetRequiredService<IAppDecryptor>().PublicKey);
+            File.Exists(Path.Combine(folder, "axle.json")).ShouldBeTrue();
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(LocalStorageFolder.OverrideVariable, before);
+            if (Directory.Exists(folder))
+            {
+                Directory.Delete(folder, true);
+            }
+        }
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition)

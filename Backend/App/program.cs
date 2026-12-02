@@ -126,10 +126,8 @@ try
                 .AddScoped<BatteryControlService>()
                 // Axle Energy VPP events: polled from Axle, kept locally and in the Functions app (owner, 2026-12-01).
                 .AddConfiguration<AxleConfiguration>(context, "Axle")
-                // One RSA key pair for everything sent to the app in secret (the Axle token, the push send key): exactly one instance.
-                .AddSingleton<AppKeyPair>()
-                .AddSingleton<IAppDecryptor>(provider => provider.GetRequiredService<AppKeyPair>())
-                .AddSingleton<IAxleTokenProvider, AxleTokenStore>()
+                // The app's one RSA key pair, the Axle token store and this house's push send key (owner, 2026-12-02): see PushKeyRegistration.
+                .AddPushKeys()
                 .AddHttpClient<IAxleClient, AxleClient>()
                 .Services
                 .AddHttpClient<IVppEventApiClient, VppEventApiClient>((serviceProvider, client) =>
@@ -143,21 +141,6 @@ try
                 .Services
                 // Web Push notifications (owner, 2026-12-02): this app decides when, the Functions app sends.
                 .AddConfiguration<PushConfiguration>(context, "Push")
-                // Each house's push send key is delivered by the Functions app, encrypted to the app's public key (owner, 2026-12-02);
-                // Push:SendKey in the config file still wins as an override.
-                .AddSingleton<PushKeyStore>()
-                .AddSingleton<IPushSendKeyProvider>(provider => provider.GetRequiredService<PushKeyStore>())
-                .AddSingleton<PushKeyService>()
-                .AddSingleton<IPushKeyRefresher>(provider => provider.GetRequiredService<PushKeyService>())
-                .AddHttpClient<IPushKeyApiClient, PushKeyApiClient>((serviceProvider, client) =>
-                {
-                    WebSynchronisationConfiguration config = serviceProvider.GetRequiredService<WebSynchronisationConfiguration>();
-                    if (!string.IsNullOrEmpty(config.ScheduleApiUrl))
-                    {
-                        client.BaseAddress = new Uri(config.ScheduleApiUrl);
-                    }
-                })
-                .Services
                 .AddSingleton<INotificationSentStore, NotificationSentStore>()
                 .AddSingleton<EpisodeLedger>()
                 .AddSingleton<IVppHourLedger, VppHourLedger>()
@@ -166,15 +149,6 @@ try
                 .AddScoped<IInverterHealthSource>(provider => provider.GetRequiredService<BatteryControlService>())
                 .AddScoped<IPriceHealthSource>(provider => provider.GetRequiredService<BatteryControlService>())
                 .AddScoped<PushNotificationService>()
-                .AddHttpClient<IPushNotificationApiClient, PushNotificationApiClient>((serviceProvider, client) =>
-                {
-                    WebSynchronisationConfiguration config = serviceProvider.GetRequiredService<WebSynchronisationConfiguration>();
-                    if (!string.IsNullOrEmpty(config.ScheduleApiUrl))
-                    {
-                        client.BaseAddress = new Uri(config.ScheduleApiUrl);
-                    }
-                })
-                .Services
                 .AddHttpClient<IBatteryDecisionApiClient, BatteryDecisionApiClient>((serviceProvider, client) =>
                 {
                     WebSynchronisationConfiguration config = serviceProvider.GetRequiredService<WebSynchronisationConfiguration>();
