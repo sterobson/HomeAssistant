@@ -66,6 +66,8 @@
         :planned-battery-line="plannedBatteryLine"
         :forecast-energy="forecastEnergy"
         :forecast-cost="forecastCost"
+        :recap-energy="forecastRecap.recapEnergy.value"
+        :recap-cost="forecastRecap.recapCost.value"
         @create-zone="handleCreateZone"
         @edit-zone="handleEditZone"
         @update-target="handleUpdateTarget"
@@ -74,6 +76,8 @@
         @show-zones-list="showZonesList = true"
       />
     </div>
+
+    <ForecastRecap :active="forecastRecap.active.value" :loading="forecastRecap.loading.value" :failed="forecastRecap.failed.value" :comparison="forecastRecap.comparison.value" />
 
     <div v-if="outlook && !isYearlyMode && !isMonthlyMode" class="outlook-toggle-row">
       <button class="outlook-toggle" :aria-expanded="showOutlook" @click="showOutlook = !showOutlook">
@@ -131,6 +135,8 @@ import ZoneEditorModal from '../components/ZoneEditorModal.vue'
 import ZonesListModal from '../components/ZonesListModal.vue'
 import BatterySetupModal from '../components/BatterySetupModal.vue'
 import BatteryOutlook from '../components/BatteryOutlook.vue'
+import ForecastRecap from '../components/ForecastRecap.vue'
+import { useForecastRecap } from '../composables/useForecastRecap.js'
 import Toast from '../components/Toast.vue'
 import { batteryApi } from '../services/batteryApi.js'
 import { batteryPlanApi } from '../services/batteryPlanApi.js'
@@ -900,6 +906,9 @@ const plannedBatteryLine = computed(() =>
 )
 const forecastEnergy = computed(() => forecastEnergyByHour(predicted.value, dateString.value, now.value))
 const forecastCost = computed(() => forecastCostByHour(projection.value, dateString.value, now.value))
+
+// Forecast vs actual on a past day: the prediction kept for it, drawn over the real hourly bars with a summary beneath
+const forecastRecap = useForecastRecap(dateString, chartMode, energyHistory, now)
 
 // "Next 7 days": the whole projection on one chart, from now. Off until asked for (owner, 2026-12-02: the predictions
 // should show the way the history does, a day at a time, not all 7 days at once), and remembered.

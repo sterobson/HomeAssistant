@@ -128,6 +128,28 @@ public class BatteryProjectionPointDto
     public bool Vpp { get; set; }
 }
 
+/// <summary>
+/// The prediction made for one local day, kept so the battery page can show it beside what happened (owner, 2026-12-02).
+/// Stored once per house and day (the first one wins: it is the day-ahead prediction), pruned after 60 days. Linked into
+/// the Functions app.
+/// </summary>
+public class ForecastSnapshotDto
+{
+    /// <summary>The local day, 'yyyy-MM-dd' (the house's wall clock).</summary>
+    public string Date { get; set; } = string.Empty;
+
+    /// <summary>When the projection it was taken from was made, ISO 8601 UTC. The points start at or after it.</summary>
+    public string MadeAt { get; set; } = string.Empty;
+
+    /// <summary>The projection's hourly points on that day, oldest first (23 to 25 of them when it covers the whole day).</summary>
+    public List<BatteryProjectionPointDto> Points { get; set; } = [];
+}
+
+public class ForecastSnapshotsDto
+{
+    public List<ForecastSnapshotDto> Snapshots { get; set; } = [];
+}
+
 public class BatteryPlanSlotDto
 {
     /// <summary>ISO 8601 UTC.</summary>

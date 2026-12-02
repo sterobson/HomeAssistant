@@ -7,6 +7,7 @@ using HomeAssistant.Services.Energy.Vpp;
 using HomeAssistant.Shared;
 using HomeAssistant.Shared.Energy;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Reactive.Concurrency;
 using System.Threading;
@@ -1169,11 +1170,93 @@ internal class BatteryControlService
             if (projection != null)
             {
                 PublishPlanIfDue(_lastPlanEvent, _lastPlanFacts, _lastPlanPrices);
+                StoreForecastSnapshotsIfDue(projection, capacity);
             }
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Could not make the battery projection");
+        }
+    }
+
+    // Local days whose prediction the Functions app is known to hold, and the upload in flight and when it last failed.
+    private readonly HashSet<DateOnly> _forecastSnapshotsStored = [];
+    private bool _forecastSnapshotUploading;
+    private DateTimeOffset _forecastSnapshotFailedAt = DateTimeOffset.MinValue;
+
+    /// <summary>
+    /// Keeps the prediction made for each local day (owner, 2026-12-02), so the battery page can compare it with what
+    /// happened: tomorrow's from <see cref="ForecastSnapshots.SnapshotHour"/> this evening, and today's if there is none yet
+    /// (so a restart still records one). The Functions app keeps the first it is given per day, so repeating after a
+    /// restart is harmless. Never awaited by the control pass: a failed upload is tried again after five minutes.
+    /// </summary>
+    private void StoreForecastSnapshotsIfDue(AutoProjection projection, double capacityKwh)
+    {
+        if (string.IsNullOrEmpty(_webConfiguration.HouseId) || _forecastSnapshotUploading)
+        {
+            return;
+        }
+
+        DateTimeOffset now = _timeProvider.GetUtcNow();
+        if (now - projection.MadeAt > ForecastSnapshots.MaximumProjectionAge
+            || now - _forecastSnapshotFailedAt < ForecastSnapshots.RetryAfter)
+        {
+            return;
+        }
+
+        TimeZoneInfo zone = _timeProvider.LocalTimeZone;
+        DateOnly today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, zone).DateTime);
+        _forecastSnapshotsStored.RemoveWhere(day => day < today);
+
+        List<ForecastSnapshotDto> snapshots = [];
+        List<BatteryProjectionPointDto>? points = null;
+        foreach (DateOnly day in ForecastSnapshots.DaysDue(now, zone, _forecastSnapshotsStored))
+        {
+            points ??= ProjectionPoints.Hourly(projection, capacityKwh);
+            ForecastSnapshotDto? snapshot = ForecastSnapshots.Build(day, points, projection.MadeAt, zone);
+            if (snapshot == null)
+            {
+                // Nothing of the day is left to predict (it is over), so there is nothing to wait for.
+                _forecastSnapshotsStored.Add(day);
+                continue;
+            }
+
+            snapshots.Add(snapshot);
+        }
+
+        if (snapshots.Count == 0)
+        {
+            return;
+        }
+
+        _forecastSnapshotUploading = true;
+        _ = UploadForecastSnapshotsAsync(snapshots, now);
+    }
+
+    private async Task UploadForecastSnapshotsAsync(List<ForecastSnapshotDto> snapshots, DateTimeOffset startedAt)
+    {
+        try
+        {
+            foreach (ForecastSnapshotDto snapshot in snapshots)
+            {
+                if (await _decisionApi.PostForecastSnapshotAsync(_webConfiguration.HouseId, snapshot))
+                {
+                    _forecastSnapshotsStored.Add(DateOnly.ParseExact(snapshot.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture));
+                }
+                else
+                {
+                    _forecastSnapshotFailedAt = startedAt;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _forecastSnapshotFailedAt = startedAt;
+            _logger.LogWarning(ex, "Could not store the battery forecast snapshot");
+        }
+        finally
+        {
+            _forecastSnapshotUploading = false;
         }
     }
 
