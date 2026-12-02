@@ -2,42 +2,59 @@
   <section class="outlook" aria-label="Next 7 days">
     <header class="outlook-header">
       <h3 class="outlook-title">Next 7 days</h3>
-      <span class="outlook-note">Predicted from the weather forecast, average use, prices and your battery rules. Doesn't include the car.</span>
+      <span class="outlook-note">Predicted from the weather forecast, average use, prices and your battery rules. Doesn't include the car.<template v-if="isBars"> Today is what is left of it.</template> Tap a day to show it above.</span>
     </header>
     <div class="outlook-chart">
-      <Line :data="chartData" :options="chartOptions" :plugins="[outlookBackdropPlugin]" />
+      <Line v-if="!isBars" :data="chartData" :options="chartOptions" :plugins="[outlookBackdropPlugin]" />
+      <Bar v-else :data="barData" :options="barOptions" />
     </div>
-    <ul class="outlook-legend">
+    <ul v-if="mode === 'battery'" class="outlook-legend">
       <li><span class="swatch swatch-battery" aria-hidden="true"></span>Predicted battery %</li>
       <li><span class="swatch swatch-solar" aria-hidden="true"></span>Forecast solar</li>
       <li v-if="model.bands.length > 0"><span class="swatch swatch-vpp" aria-hidden="true"></span>VPP event</li>
+    </ul>
+    <ul v-else-if="mode === 'energy'" class="outlook-legend">
+      <li v-for="item in ENERGY_SERIES" :key="item.label"><span class="swatch-box" :style="{ background: item.fill, borderColor: item.border }" aria-hidden="true"></span>{{ item.label }}</li>
+    </ul>
+    <ul v-else class="outlook-legend">
+      <li><span class="swatch-box" :style="{ background: COST_FILL, borderColor: COST_BORDER }" aria-hidden="true"></span>Predicted net cost</li>
+      <li><span class="swatch-box" :style="{ background: INCOME_FILL, borderColor: INCOME_BORDER }" aria-hidden="true"></span>Predicted net income</li>
     </ul>
   </section>
 </template>
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { Line } from 'vue-chartjs'
+import { Bar, Line } from 'vue-chartjs'
 import {
   Chart as ChartJS,
+  CategoryScale,
   LinearScale,
   PointElement,
   LineElement,
+  BarElement,
   Title,
   Tooltip,
   Filler
 } from 'chart.js'
 import { useFormatting } from '../composables/useFormatting.js'
-import { outlookTooltipLines } from '../utils/projection.js'
+import { dailyTotalsTooltipLines, outlookTooltipLines } from '../utils/projection.js'
 import { chartSizeDiagnostics } from '../utils/chartDiagnostics.js'
 
-ChartJS.register(LinearScale, PointElement, LineElement, Title, Tooltip, Filler, chartSizeDiagnostics)
+ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, BarElement, Title, Tooltip, Filler, chartSizeDiagnostics)
 
 // The "Next 7 days" overview (owner, 2026-12-02): the projection from now to the end of the seventh day after today on
 // one compact chart. `model` is utils/projection.js → outlookModel. Everything on it is a prediction, so the battery %
-// is dashed and the solar a faint area, as on the day charts.
+// is dashed and the solar a faint area, as on the day charts. It follows the chart above (owner, 2026-12-02): with the
+// battery % chart it is that line; with the hourly energy chart it is one bar per day of the energy by type, and with
+// the hourly cost chart one bar per day of the net cost (`days`, from utils/projection.js → dailyProjectionTotals).
+const emit = defineEmits(['select-day'])
+
 const props = defineProps({
   model: { type: Object, required: true },
+  // 'battery' | 'energy' | 'cost'
+  mode: { type: String, default: 'battery' },
+  days: { type: Array, default: () => [] },
   // The day shown above, 'YYYY-MM-DD': lightly shaded here so the two charts can be read together
   dateKey: { type: String, default: '' }
 })
@@ -155,6 +172,121 @@ const outlookBackdropPlugin = {
   }
 }
 
+const isBars = computed(() => props.mode === 'energy' || props.mode === 'cost')
+
+// The energy types, with the colours and names of the energy chart: solar, import and discharge above the axis, house,
+// export and charge below it. Predictions are a lighter fill with a dashed outline.
+const ENERGY_SERIES = [
+  { label: 'Solar', field: 'solarKwh', sign: 1, fill: 'rgba(241, 196, 15, 0.3)', border: '#f1c40f' },
+  { label: 'House', field: 'houseKwh', sign: -1, fill: 'rgba(155, 89, 182, 0.3)', border: '#9b59b6' },
+  { label: 'Import', field: 'importKwh', sign: 1, fill: 'rgba(231, 76, 60, 0.3)', border: '#e74c3c' },
+  { label: 'Export', field: 'exportKwh', sign: -1, fill: 'rgba(39, 174, 96, 0.3)', border: '#27ae60' },
+  { label: 'Discharge', field: 'dischargeKwh', sign: 1, fill: 'rgba(230, 126, 34, 0.3)', border: '#e67e22' },
+  { label: 'Charge', field: 'chargeKwh', sign: -1, fill: 'rgba(52, 152, 219, 0.3)', border: '#3498db' }
+]
+const COST_FILL = 'rgba(231, 76, 60, 0.3)'
+const COST_BORDER = '#e74c3c'
+const INCOME_FILL = 'rgba(39, 174, 96, 0.3)'
+const INCOME_BORDER = '#27ae60'
+
+const barData = computed(() => {
+  const labels = props.days.map(d => d.label)
+  if (props.mode === 'energy') {
+    return {
+      labels,
+      datasets: ENERGY_SERIES.map(series => ({
+        label: series.label,
+        data: props.days.map(d => series.sign * d[series.field]),
+        backgroundColor: series.fill,
+        borderColor: series.border,
+        borderWidth: 1.5,
+        borderDash: [4, 3],
+        stack: 'energy'
+      }))
+    }
+  }
+  // Cost: pounds, positive a cost; red for a cost and green for income, as the cost chart
+  const values = props.days.map(d => d.costPence / 100)
+  return {
+    labels,
+    datasets: [{
+      label: 'Predicted net cost',
+      data: values,
+      backgroundColor: values.map(v => (v >= 0 ? COST_FILL : INCOME_FILL)),
+      borderColor: values.map(v => (v >= 0 ? COST_BORDER : INCOME_BORDER)),
+      borderWidth: 1.5,
+      borderDash: [4, 3]
+    }]
+  }
+})
+
+// Tapping the overview picks the day under the pointer, for the chart above
+function pickDayFromLine(event, elements, chart) {
+  const x = chart.scales.x.getValueForPixel(event.x)
+  if (!Number.isFinite(x)) return
+  const days = props.model.days
+  for (let i = days.length - 1; i >= 0; i--) {
+    if (x >= days[i].startMs) {
+      emit('select-day', days[i].key)
+      return
+    }
+  }
+  if (days.length > 0) emit('select-day', days[0].key)
+}
+
+function pickDayFromBars(event, elements, chart) {
+  const index = chart.scales.x.getValueForPixel(event.x)
+  const day = props.days[Math.round(index)]
+  if (day) emit('select-day', day.key)
+}
+
+const barOptions = computed(() => {
+  void currentTimeFormat.value
+  const isEnergy = props.mode === 'energy'
+  return {
+    responsive: true,
+    maintainAspectRatio: false,
+    onClick: pickDayFromBars,
+    interaction: { mode: 'index', intersect: false },
+    plugins: {
+      legend: { display: false },
+      tooltip: {
+        backgroundColor: themeColors.value.bgTertiary,
+        titleColor: themeColors.value.textPrimary,
+        bodyColor: themeColors.value.textSecondary,
+        borderColor: themeColors.value.borderColor,
+        borderWidth: 1,
+        padding: 10,
+        displayColors: false,
+        callbacks: {
+          title: items => (items.length ? dailyTotalsTooltipLines(props.days[items[0].dataIndex], props.mode)[0] || '' : ''),
+          // One block of lines for the day, on its first row only
+          label: context => (context.datasetIndex === 0 ? dailyTotalsTooltipLines(props.days[context.dataIndex], props.mode).slice(1) : [])
+        }
+      }
+    },
+    scales: {
+      x: {
+        stacked: isEnergy,
+        grid: { display: false },
+        border: { color: themeColors.value.borderColor },
+        ticks: { color: themeColors.value.textSecondary, maxRotation: 0, autoSkip: false, font: { size: window.innerWidth <= 600 ? 9 : 11 } }
+      },
+      y: {
+        stacked: isEnergy,
+        grid: { color: withAlpha(themeColors.value.textSecondary, 0.15) },
+        border: { display: false },
+        ticks: {
+          color: themeColors.value.textSecondary,
+          font: { size: 10 },
+          callback: value => (isEnergy ? `${Math.abs(value)}` : `£${Number(value).toFixed(2)}`)
+        },
+        title: { display: isEnergy, text: 'kWh', color: themeColors.value.textSecondary, font: { size: 10 } }
+      }
+    }
+  }
+})
+
 const chartOptions = computed(() => {
   // Read so the chart redraws when the time format changes
   void currentTimeFormat.value
@@ -163,6 +295,7 @@ const chartOptions = computed(() => {
   return {
     responsive: true,
     maintainAspectRatio: false,
+    onClick: pickDayFromLine,
     interaction: { mode: 'nearest', axis: 'x', intersect: false },
     plugins: {
       legend: { display: false },
@@ -256,6 +389,7 @@ const chartOptions = computed(() => {
 .outlook-chart {
   position: relative;
   height: 200px;
+  cursor: pointer;
 }
 
 .outlook-legend {
@@ -281,6 +415,14 @@ const chartOptions = computed(() => {
   width: 22px;
   height: 0;
   border-top: 2px dashed rgba(52, 152, 219, 0.85);
+}
+
+.swatch-box {
+  display: inline-block;
+  width: 14px;
+  height: 10px;
+  border: 1px dashed;
+  border-radius: 2px;
 }
 
 .swatch-solar {

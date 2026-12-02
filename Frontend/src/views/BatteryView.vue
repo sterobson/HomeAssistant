@@ -75,7 +75,7 @@
         {{ showOutlook ? 'Hide next 7 days' : 'Show next 7 days' }}
       </button>
     </div>
-    <BatteryOutlook v-if="showOutlook && outlook && !isYearlyMode && !isMonthlyMode" :model="outlook" :date-key="dateString" />
+    <BatteryOutlook v-if="showOutlook && outlook && !isYearlyMode && !isMonthlyMode" :model="outlook" :mode="outlookMode" :days="outlookDays" :date-key="dateString" @select-day="showDay" />
 
     <div v-if="overlapError" class="overlap-toast">
       This zone overlaps an existing zone
@@ -164,6 +164,7 @@ import {
   lastProjectionDay,
   normaliseProjection,
   outlookModel,
+  dailyProjectionTotals,
   projectionToShow
 } from '../utils/projection.js'
 
@@ -238,6 +239,14 @@ function goToPreviousDay() {
   const d = new Date(selectedDate.value)
   d.setDate(d.getDate() - 1)
   selectedDate.value = d
+}
+
+// A day tapped on the "Next 7 days" overview: shown in the chart above, scrolled back up to it
+function showDay(dateKey) {
+  const [year, month, day] = String(dateKey).split('-').map(Number)
+  if (!year || !month || !day) return
+  selectedDate.value = new Date(year, month - 1, day)
+  document.querySelector('.battery-view')?.scrollTo({ top: 0, behavior: 'smooth' })
 }
 
 function goToNextDay() {
@@ -886,6 +895,10 @@ const forecastCost = computed(() => forecastCostByHour(projection.value, dateStr
 // should show the way the history does, a day at a time, not all 7 days at once), and remembered.
 const showOutlook = ref(localStorage.getItem('battery-show-outlook') === '1')
 watch(showOutlook, (on) => localStorage.setItem('battery-show-outlook', on ? '1' : '0'))
+// It follows the chart above: the battery % line, or one bar per day of the energy (hourly energy chart) or of the
+// net cost (hourly cost chart).
+const outlookMode = computed(() => (chartMode.value === 'energy' ? 'energy' : chartMode.value === 'cost-hourly' ? 'cost' : 'battery'))
+const outlookDays = computed(() => dailyProjectionTotals(projection.value, now.value))
 const outlook = computed(() =>
   outlookModel(projection.value, vppEvents.value, Number.isFinite(liveBatteryPercent.value) ? liveBatteryPercent.value : null, now.value)
 )
@@ -1231,6 +1244,7 @@ function handleDelete(ruleId) {
 }
 
 .chart-wrapper {
+  position: relative;
   /* At least most of the screen, so the "Next 7 days" overview below it is reached by scrolling */
   flex: 1 0 max(320px, calc(100dvh - 200px));
   min-height: 0;
