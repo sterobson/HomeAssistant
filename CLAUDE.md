@@ -678,8 +678,19 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   the zones repeat daily because their minutes wrap), so with no Auto zone it shows what the manual rules do, and its
   floor is the Auto zone's target (the default's minimum counts too, where some time is uncovered) or else the inverter's `MinDischargePercent`. Inputs: `SolarForecaster` on Open-Meteo's
   now 8 forecast days (an hour without a sunlight forecast falls back to last week's average), `LoadForecaster`,
-  `PriceAt` (now repeats the last known day's local pattern however far past; it used to stop after 3 days and would
-  have held the last price flat), Octopus planned dispatches, and VPP export events. **The car is not forecast on its own**: only
+  `PriceAt` (repeats the last known day's local pattern however far past; it used to stop after 3 days and would
+  have held the last price flat; the owner asked on 2026-12-02 whether the plan "takes into account the regular tariff
+  changes" on future days, and `ProjectionTariffPatternTests` shows it does, with or without tomorrow's rates published,
+  through the slots and through the plan itself, so **the gap was the page**: the app pushes rates for today and tomorrow
+  only, so the day chart and the overview showed none beyond. They now repeat the latest stored day, marked as assumed:
+  [Frontend/README.md](Frontend/README.md), "Prices on days past the ones the app stores". No backend or DTO change.
+  **Open follow-up, read from the code and not run or fixed:** `ReactToRateChangeAsync` writes a live-rate override
+  (a dispatch at 7.6p) into `_cachedPricingSlots`, which `BuildPricePoints` hands the planner, and
+  `ElectricityRatePushService` stores overrides in today's pushed day. While tomorrow's rates are not published, today is
+  the last day known, so `PriceAt` repeats that override's half hour on every later day, and so do the page's assumed
+  lines and cheap-rate bands (`cheapWindows` would count a daytime 7.6p dip as cheap). With tomorrow published the later
+  days follow tomorrow, which has no override (`ARateOverrideOnToday_IsNotRepeated…`). It lasts only until tomorrow's
+  rates arrive, which is in the afternoon), Octopus planned dispatches, and VPP export events. **The car is not forecast on its own**: only
   a charge already running (first slot) and Octopus's planned dispatches are known, **plus the owner's expected car
   charging** (2026-12-02, built, not yet deployed): the device setting `carCharger.expectedCharging`, recurring windows (days
   they start on, local `start`/`end` "HH:mm" on the Europe/London wall clock, the end the next day when not later than the

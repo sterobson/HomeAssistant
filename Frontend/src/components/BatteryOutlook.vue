@@ -11,6 +11,8 @@
     <ul v-if="mode === 'battery'" class="outlook-legend">
       <li><span class="swatch swatch-battery" aria-hidden="true"></span>Predicted battery %</li>
       <li><span class="swatch swatch-solar" aria-hidden="true"></span>Forecast solar</li>
+      <li v-if="hasPublishedCheap"><span class="swatch-box swatch-cheap" aria-hidden="true"></span>Cheap rate</li>
+      <li v-if="hasAssumedCheap"><span class="swatch-box swatch-cheap swatch-cheap-assumed" aria-hidden="true"></span>Cheap rate, assumed (repeats the last published day)</li>
       <li v-if="model.bands.length > 0"><span class="swatch swatch-vpp" aria-hidden="true"></span>VPP event</li>
       <li v-if="model.boostBands.length > 0"><span class="swatch swatch-boost" aria-hidden="true"></span>Usage {{ BOOST_WORD }}</li>
     </ul>
@@ -61,7 +63,10 @@ const props = defineProps({
   mode: { type: String, default: 'battery' },
   days: { type: Array, default: () => [] },
   // The day shown above, 'YYYY-MM-DD': lightly shaded here so the two charts can be read together
-  dateKey: { type: String, default: '' }
+  dateKey: { type: String, default: '' },
+  // The cheap-rate stretches of every day (utils/assumedPricing.js → priceBandsForDays); `assumed` ones repeat the last
+  // published day's pattern, as the planner does, because Octopus has not published rates that far ahead.
+  priceBands: { type: Array, default: () => [] }
 })
 
 const { formatTimeDisplay, currentTimeFormat } = useFormatting()
@@ -90,6 +95,8 @@ onMounted(() => {
 
 // The owner's usage boosts are marked in pink, as on the day chart.
 const BOOST_COLOUR = '#e84393'
+// The cheap-rate window: the green of the export price line on the day chart.
+const CHEAP_COLOUR = '#27ae60'
 
 // Same blue as the battery % line on the day chart, dashed and lighter; the solar yellow of its energy bars.
 const BATTERY_COLOUR = 'rgba(52, 152, 219, 0.85)'
@@ -157,6 +164,27 @@ const outlookBackdropPlugin = {
       ctx.fillRect(left, chartArea.top, Math.max(0, right - left), chartArea.bottom - chartArea.top)
     }
 
+    // The cheap rate, behind everything else: solid for the days Octopus has published, fainter and dashed along the top for
+    // the days that repeat the pattern
+    for (const band of props.priceBands) {
+      const left = clampX(band.startMs)
+      const right = clampX(band.endMs)
+      if (right <= left) continue
+      ctx.fillStyle = withAlpha(CHEAP_COLOUR, band.assumed ? 0.1 : 0.2)
+      ctx.fillRect(left, chartArea.top, right - left, chartArea.bottom - chartArea.top)
+      if (band.assumed) {
+        ctx.save()
+        ctx.strokeStyle = withAlpha(CHEAP_COLOUR, 0.7)
+        ctx.lineWidth = 2
+        ctx.setLineDash([3, 3])
+        ctx.beginPath()
+        ctx.moveTo(left, chartArea.top + 1)
+        ctx.lineTo(right, chartArea.top + 1)
+        ctx.stroke()
+        ctx.restore()
+      }
+    }
+
     for (const band of props.model.boostBands || []) {
       const left = clampX(band.startMs)
       const right = Math.max(left + 3, clampX(band.endMs))
@@ -188,6 +216,9 @@ const outlookBackdropPlugin = {
 }
 
 const isBars = computed(() => props.mode === 'energy' || props.mode === 'cost')
+
+const hasPublishedCheap = computed(() => props.priceBands.some(b => !b.assumed))
+const hasAssumedCheap = computed(() => props.priceBands.some(b => b.assumed))
 
 // Whether the car is in the prediction (the projection carries `carKwh` only where the owner has set expected car
 // charging windows, see the "Expected car charging" editor).
@@ -466,6 +497,16 @@ const chartOptions = computed(() => {
   border: 0;
   background: var(--color-warning, #f39c12);
   opacity: 0.45;
+}
+
+.swatch-cheap {
+  border: 1px solid #27ae60;
+  background: rgba(39, 174, 96, 0.22);
+}
+
+.swatch-cheap-assumed {
+  border-style: dashed;
+  background: rgba(39, 174, 96, 0.08);
 }
 
 .swatch-boost {
