@@ -577,8 +577,19 @@ the Intelligent Octopus Go question are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEA
   is weighed at a little under what it costs to buy back (cheapest import ahead, after losses), at any time of day, so
   only a VPP event or solar that would otherwise be lost makes it worth exporting; the plan's decision cost therefore
   differs from its real cost. Without it the plan cycled the battery all night, and charged to 100% overnight to export
-  at 12p in the morning, leaving no room for the sun. This forgoes the 12p-out/7.6p-in margin the owner's manual rules
-  earn each evening (~£17 in July 2026) for ~4× fewer battery cycles and almost no lost solar. Cost = imports − exports − 100p × net export in VPP events; charge left at the end is
+  at 12p in the morning, leaving no room for the sun. **Battery wear is switched off for now** (owner, 2026-12-02: "ignore
+  it for now, we'll come back to that after future investigations"): `AutoPlanner.WearPencePerKwh` is 0, so the plan's
+  decision cost has no wear in it. The mechanism stays (`AutoBattery.WearPencePerKwh`, charged on every kWh taken from the
+  battery, tested with it set to 5p), so turning it back on is one number. The estimate it was built on, worked out
+  2026-12-02 from the owner's battery (4 × SolaX TP-HS50E, ~£6,000 to replace, warranted to 70% after 63.6 MWh, rated 6,000
+  cycles): 3.5–9p a kWh; at 5p, more than the 3.4p of buying at 7.6p to export at 12p, the plan stops that trade unless a
+  VPP event, the peak rate or lost solar pays for it. With wear off, the only no-arbitrage rule left is the owner's
+  original one (battery energy is weighed at a little under its rebuy cost during cheap-import periods, import below
+  export, `NoArbitrageAllDay` false), so an evening export at 12p against a 7.6p night is allowed again. Replay Mar–Nov
+  2026 (275 days, run 2026-12-02, wear 0, cost = imports − exports): owner's rules £607.75, **Auto £669.15** (perfect
+  forecasts £696.63), 99.7 kWh solar lost against 498.7, 244 battery cycles against 270. For comparison, the same replay
+  with wear at 5p, counted in the net: owner's rules £335, Auto without wear £422, Auto never exporting bought energy
+  £467, Auto with wear £498 (45 kWh solar lost, 61 cycles). Cost = imports − exports − 100p × net export in VPP events; charge left at the end is
   worth the cheapest import price (valuing it at the last slot's price made it hoard and buy at the peak). Plans with
   use × 1.1 and solar as forecast (solar × 0.9 lost ~50 kWh more solar in the replay; owner chose none, 2026-12-01), a 0.3p cost per change of action. Slots outside the Auto zone follow their zone (none:
   self-use). [AutoPlanService](Backend/App/Services/Energy/Auto/AutoPlanService.cs) re-plans every pass, at most once a
@@ -590,7 +601,10 @@ the Intelligent Octopus Go question are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEA
   won the backtest in `tools/ha/solar-backtest.cjs`: last week's solar per unit of sunlight × the sunlight forecast,
   today's rest corrected halfway towards how today has gone. The decision is recorded with cause `auto`, and the plan is
   published in `battery-plan` → `slots`. `Backend/Tests/AutoReplay.cs` (opt-in, `AUTO_REPLAY_INPUT`) replays the past
-  through it against the owner's rules.
+  through it against the owner's rules (its input is the file `node tools/ha/solar-backtest.cjs --offline --out f.json`
+  writes from `analysis/battery/history.json`, not that cache itself). The planner allocates its working buffers once per
+  plan: a `stackalloc` inside the slot loop is never freed until return and would overflow NetDaemon's 1 MB thread stack on a
+  long plan (CA2014; `ALongPlan_DoesNotOverflowAOneMegabyteStack` plans 360 slots on such a thread).
 - **Deploy order:** Functions first (it links `VppEventDto`, `AxleStatusDto` and `BatteryDecisionDto`, and drops
   unknown energy fields), then the NetDaemon app on each house (it then reports its public key), then the frontend,
   then enter each house's token on the website.
