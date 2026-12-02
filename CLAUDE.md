@@ -591,7 +591,15 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   pass that follows (`_forceRePlan`, `_forceProjection`), which publishes at once; before, they were reused for up to a minute
   and 15 minutes. `ElectricityRatePushService` keeps a list of the day's overrides (`_overrides`), applies every one on
   each push (the hourly push used to drop them: the stored prices came from the published rates alone), ends an override at
-  the moment the sensor leaves its rate and pushes the day again. The Functions app tells the page with
+  the moment the sensor leaves its rate and pushes the day again. **The list is only in memory, so a restart used to wipe
+  the day's dispatch dips from the stored prices** (2026-12-02: the 15:18 restart replaced 10:30-11:00 and 12:00-12:30 with
+  the published rates, HOME-ASSISTANT.md gotcha 47). Before the first push of each day, in each run of the app,
+  `RestoreOverridesFromSensorHistoryAsync` rebuilds today's overrides from the import-rate sensor's recorder history
+  (`OverrideRunsFromSensorHistory`: every stretch where it differed from the published rate by 0.1p or more; a stretch
+  that reaches now ends where HA's half hours say, as a live change does). It adds only the minutes the app's own
+  overrides do not already cover, and a failed read is tried again at the next push. Pinned by `RateOverridePricingTests`
+  (`AfterARestart_*`, `ADispatchStillRunningAtTheRestart_*`). Not covered: `BatteryControlService._activeOverride`
+  (the planner's own price for a dispatch running at the restart) is still in memory only. The Functions app tells the page with
   `battery-pricing-changed { date }`, and the battery page also reloads everything when its SignalR connection comes back
   after dropping (`utils/liveRefresh.js`), as it already did when the tab becomes visible again.
 - **Why the battery did what it did** (owner, 2026-12-01): every change of commanded state is recorded with a cause

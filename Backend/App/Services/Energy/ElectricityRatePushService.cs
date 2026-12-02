@@ -20,6 +20,7 @@ internal class ElectricityRatePushService
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<ElectricityRatePushService> _logger;
     private readonly IGracefulShutdownService _shutdownService;
+    private readonly IEnergyRateHistoryReader _rateHistoryReader;
 
     public ElectricityRatePushService(
         IScheduler scheduler,
@@ -31,8 +32,10 @@ internal class ElectricityRatePushService
         IDeviceSettingsPersistenceService settingsPersistence,
         TimeProvider timeProvider,
         ILogger<ElectricityRatePushService> logger,
-        IGracefulShutdownService shutdownService)
+        IGracefulShutdownService shutdownService,
+        IEnergyRateHistoryReader rateHistoryReader)
     {
+        _rateHistoryReader = rateHistoryReader;
         _scheduler = scheduler;
         _ratesReader = ratesReader;
         _electricityMeter = electricityMeter;
@@ -123,6 +126,14 @@ internal class ElectricityRatePushService
         else
         {
             slots = apiSlots;
+        }
+
+        // The overrides are only in memory, so after a restart today has none, and this push would store the published rates alone
+        // over this morning's dispatch prices (2026-12-02: the 15:18 restart wiped the 10:30 to 11:00 dip). The recorder still has
+        // what the sensor did, so today's overrides are rebuilt from it before the first push of the day.
+        if (date.Date == now.Date)
+        {
+            await RestoreOverridesFromSensorHistoryAsync(apiSlots, importRates, now, dayStartUtc, dayEndUtc);
         }
 
         // Every override the live sensor has put on this day, so the hourly push does not undo them: the published rates
@@ -343,6 +354,173 @@ internal class ElectricityRatePushService
     }
 
     private readonly List<AppliedOverride> _overrides = [];
+
+    /// <summary>The day whose overrides have been rebuilt from the sensor's history in this run of the app.</summary>
+    private DateTime? _overridesRestoredFor;
+
+    /// <summary>A rate must differ from the published one by this much (p/kWh) to count as an override, as when the sensor changes.</summary>
+    private const double OverrideTolerancePence = 0.1;
+
+    /// <summary>
+    /// Rebuilds today's overrides from the import-rate sensor's history, once per day per run of the app. Overrides the app
+    /// already holds are kept as they are (they know where a dispatch really ends); the rebuilt ones fill the minutes they do
+    /// not cover. Any failure leaves things as they were and is tried again at the next push, so a recorder that is not
+    /// reachable in the first seconds after a start only delays it.
+    /// </summary>
+    private async Task RestoreOverridesFromSensorHistoryAsync(
+        List<PricingSlot> publishedSlots, List<EnergyRate> publishedImportRates, DateTime now, DateTime dayStartUtc, DateTime dayEndUtc)
+    {
+        if (_overridesRestoredFor == now.Date)
+        {
+            return;
+        }
+
+        try
+        {
+            DeviceSettingsDto settings = await _settingsPersistence.GetSettingsAsync();
+            string? sensorId = settings?.Battery?.ElectricityRateSensorId;
+            DateTime nowUtc = _timeProvider.GetUtcNow().UtcDateTime;
+            if (string.IsNullOrEmpty(sensorId) || nowUtc <= dayStartUtc)
+            {
+                return;
+            }
+
+            EnergyRateHistory? history = await _rateHistoryReader.GetAsync(sensorId, false, dayStartUtc, nowUtc);
+            if (history == null)
+            {
+                return;
+            }
+
+            int currentMinute = now.Hour * 60 + now.Minute;
+            List<(int Start, int End, double Pence)> runs = OverrideRunsFromSensorHistory(history.Entries, publishedSlots, now.Date, currentMinute);
+
+            // A run that reaches now is a dispatch still going: it ends where Home Assistant's half hours say, as for a live change.
+            if (runs.Count > 0 && runs[^1].End == currentMinute + 1)
+            {
+                (int Start, int End, double Pence) active = runs[^1];
+                List<EnergyRate>? dispatchAwareRates = null;
+                try
+                {
+                    dispatchAwareRates = await _ratesReader.GetDispatchAwareImportRatesAsync(dayStartUtc, dayEndUtc.AddDays(1));
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Could not read Home Assistant's half hours to end the running rate override; guessing");
+                }
+
+                int revertMinute = PriceAnalysis.DetermineOverrideEndMinutes(publishedImportRates, now, active.Pence, dispatchAwareRates: dispatchAwareRates);
+                runs[^1] = (active.Start, Math.Max(currentMinute + 1, revertMinute), active.Pence);
+            }
+
+            int restored = 0;
+            List<AppliedOverride> existing = _overrides.Where(o => o.Date == now.Date).ToList();
+            foreach ((int start, int end, double pence) in runs)
+            {
+                foreach ((int pieceStart, int pieceEnd) in SubtractCovered(start, end, existing))
+                {
+                    _overrides.Add(new AppliedOverride { Date = now.Date, StartMinute = pieceStart, EndMinute = pieceEnd, Pence = pence });
+                    restored++;
+                }
+            }
+
+            _overridesRestoredFor = now.Date;
+            if (restored > 0)
+            {
+                _logger.LogInformation("Restored {Count} rate override(s) for today from the history of {Sensor}", restored, sensorId);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not rebuild today's rate overrides from the sensor's history; will try again at the next push");
+        }
+    }
+
+    /// <summary>
+    /// The stretches of a day, up to <paramref name="currentMinute"/>, in which the sensor's rate differed from the published
+    /// one, as (start minute, end minute exclusive, the sensor's pence). The current minute is included, so a run that reaches it ends at current + 1.
+    /// </summary>
+    internal static List<(int Start, int End, double Pence)> OverrideRunsFromSensorHistory(
+        IReadOnlyList<NumericHistoryEntry> entries, List<PricingSlot> publishedSlots, DateTime localDay, int currentMinute)
+    {
+        List<(int Minute, double Pence)> sensor = [];
+        foreach (NumericHistoryEntry entry in entries.OrderBy(e => e.LastChanged))
+        {
+            DateTime local = TimeZoneInfo.ConvertTimeFromUtc(entry.LastChanged.ToUniversalTime(), TimeZoneInfo.Local);
+            int minute = Math.Clamp((int)(local - localDay).TotalMinutes, 0, currentMinute);
+            sensor.Add((minute, entry.State * 100));
+        }
+
+        List<PricingSlot> published = publishedSlots.OrderBy(s => s.TimeMinutes).ToList();
+        int limit = currentMinute + 1;
+        SortedSet<int> boundaries = [0, limit];
+        foreach ((int minute, double _) in sensor)
+        {
+            boundaries.Add(minute);
+        }
+
+        foreach (PricingSlot slot in published.Where(s => s.TimeMinutes > 0 && s.TimeMinutes < limit))
+        {
+            boundaries.Add(slot.TimeMinutes);
+        }
+
+        List<int> points = boundaries.ToList();
+        List<(int Start, int End, double Pence)> runs = [];
+        for (int i = 0; i + 1 < points.Count; i++)
+        {
+            int from = points[i];
+            int to = points[i + 1];
+
+            // Nothing recorded yet at the start of the stretch: say nothing about it.
+            List<(int Minute, double Pence)> known = sensor.Where(s => s.Minute <= from).ToList();
+            PricingSlot? publishedHere = published.LastOrDefault(s => s.TimeMinutes <= from);
+            if (known.Count == 0 || publishedHere == null)
+            {
+                continue;
+            }
+
+            double sensorPence = known[^1].Pence;
+            if (Math.Abs(sensorPence - publishedHere.ImportPrice) < OverrideTolerancePence)
+            {
+                continue;
+            }
+
+            if (runs.Count > 0 && runs[^1].End == from && Math.Abs(runs[^1].Pence - sensorPence) < 0.001)
+            {
+                runs[^1] = (runs[^1].Start, to, sensorPence);
+            }
+            else
+            {
+                runs.Add((from, to, sensorPence));
+            }
+        }
+
+        return runs;
+    }
+
+    /// <summary>The parts of [start, end) that none of <paramref name="covered"/> already overrides.</summary>
+    private static List<(int Start, int End)> SubtractCovered(int start, int end, List<AppliedOverride> covered)
+    {
+        List<(int Start, int End)> pieces = [(start, end)];
+        foreach (AppliedOverride other in covered)
+        {
+            List<(int Start, int End)> next = [];
+            foreach ((int pieceStart, int pieceEnd) in pieces)
+            {
+                if (other.EndMinute <= pieceStart || other.StartMinute >= pieceEnd)
+                {
+                    next.Add((pieceStart, pieceEnd));
+                    continue;
+                }
+
+                if (other.StartMinute > pieceStart) next.Add((pieceStart, other.StartMinute));
+                if (other.EndMinute < pieceEnd) next.Add((other.EndMinute, pieceEnd));
+            }
+
+            pieces = next;
+        }
+
+        return pieces;
+    }
 
     internal async Task HandleRateChangeAsync(double? newSensorRate)
     {
