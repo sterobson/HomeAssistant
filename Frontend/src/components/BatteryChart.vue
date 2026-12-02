@@ -143,7 +143,6 @@ import {
   Legend,
   Filler
 } from 'chart.js'
-import { chartPixelRatioGuard } from '../utils/chartPixelRatioGuard.js'
 
 ChartJS.register(
   LinearScale,
@@ -154,8 +153,7 @@ ChartJS.register(
   Title,
   Tooltip,
   Legend,
-  Filler,
-  chartPixelRatioGuard
+  Filler
 )
 
 const props = defineProps({

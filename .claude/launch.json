@@ -6,12 +6,6 @@
       "runtimeExecutable": "npm",
       "runtimeArgs": ["run", "dev", "--prefix", "Frontend"],
       "port": 3000
-    },
-    {
-      "name": "frontend-3100",
-      "runtimeExecutable": "npm",
-      "runtimeArgs": ["run", "dev", "--prefix", "Frontend", "--", "--port", "3100", "--strictPort"],
-      "port": 3100
     }
   ]
 }

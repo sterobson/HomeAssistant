@@ -20,7 +20,6 @@ import {
   TimeScale
 } from 'chart.js'
 import 'chartjs-adapter-date-fns'
-import { chartPixelRatioGuard } from '../utils/chartPixelRatioGuard.js'
 import { useFormatting } from '../composables/useFormatting.js'
 import { useSettings } from '../composables/useSettings.js'
 
@@ -34,8 +33,7 @@ ChartJS.register(
   Tooltip,
   Legend,
   Filler,
-  TimeScale,
-  chartPixelRatioGuard
+  TimeScale
 )
 
 const { convertToDisplay, currentTempUnit } = useFormatting()
