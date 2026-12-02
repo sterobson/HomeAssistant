@@ -203,8 +203,8 @@ internal class AutoPlanService : IAutoPlanService
 
             List<AutoSlot> scaled = scenario.Apply(slots);
             AutoPlan plan = await PlanOnLargeStackAsync(scaled, scenario.Apply(BatteryFor(request)), request.CapacityKwh * request.SocPercent / 100,
-                request.CurrentAction, zone);
-            return new ScenarioOutcome(new AutoProjection(scaled, plan, now), null);
+                scenario.StartingAction(request.CurrentAction), zone);
+            return new ScenarioOutcome(new AutoProjection(scaled, scenario.Relabel(plan), now), null);
         }
         catch (Exception ex)
         {

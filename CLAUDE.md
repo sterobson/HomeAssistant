@@ -643,6 +643,9 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   export" is the inverter's export limit set to 0, not a price:** forced exports (a VPP event, an export zone) are rewritten
   too (`IsVppExport` off, `ExportTo` → `SelfUseOnly`), because the planner's Export action against a closed grid would clip
   the solar surplus instead of storing it and still call the hour a "VPP export event" (`NoExport_AMiddayVppEventWith…`).
+  With the grid closed, "feed-in" and "export" hours are simulated exactly as self-use, so the plan's labels are renamed
+  to self-use (`ProjectionScenario.Relabel`; a feed-in start is also taken as self-use, or the planner's cost for changing
+  action keeps every hour "feed-in": "Sending solar to the grid first" with no grid; `NoExport_NeverLabels…`).
   Not changed by a scenario: prices, Octopus dispatches, the starting charge and the 1.1× use margin. The day charts'
   VPP bands and the planned-VPP lines still come from the real events while a no-export what-if is shown. Tests:
   `BatteryScenarioTests`, `scenario.test.js`. The DTO is [BatteryScenarioDto.cs](Backend/App/Shared/Energy/BatteryScenarioDto.cs),

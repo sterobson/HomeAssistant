@@ -98,7 +98,22 @@ public class BatteryScenarioFunctions
                 error = result.Error,
                 retry = result.Retry,
                 generatedAt = result.GeneratedAt,
-                projection = result.Projection
+                // By hand, as every other relay here does: a DTO would go out with whatever naming the SignalR
+                // serialiser uses, and the page reads these exact camelCase names.
+                projection = result.Projection.Select(p => new
+                {
+                    at = p.At,
+                    socPercent = p.SocPercent,
+                    solarKwh = p.SolarKwh,
+                    loadKwh = p.LoadKwh,
+                    importKwh = p.ImportKwh,
+                    exportKwh = p.ExportKwh,
+                    clippedKwh = p.ClippedKwh,
+                    costPence = p.CostPence,
+                    action = p.Action,
+                    reason = p.Reason,
+                    vpp = p.Vpp
+                })
             });
         }
         catch (Exception ex)

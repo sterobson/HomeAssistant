@@ -387,6 +387,9 @@ answer matched by `requestId` (one that beats the POST's reply is kept until the
 asked again every 3.5 s up to 4 times, and "The house app did not answer. Is it running?" after 20 s. The result has the same
 points as `battery-plan`'s `projection`, so `normaliseProjection`, `projectionToShow`, `dailyProjectionTotals` and the
 chart code are reused unchanged. Back-end: see "What if? scenarios" in the root `CLAUDE.md`.
+`useSignalR`'s `ensureConnected()` (called when a phone's tab becomes visible again) used to lose every handler registered
+with `on()` when it had to reconnect, because `disconnect()` forgets them; it now keeps the instance's handlers across
+the reconnect (found while adding this; it affected the battery page's other events too).
 **Testing it locally:** the browser's cookie jar is shared across `localhost` ports, so another page's house ID can
 replace yours; use a host like `scenario.localhost:3000` and `VITE_API_URL` in a git-ignored `.env.local`.
 

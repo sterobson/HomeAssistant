@@ -129,6 +129,53 @@ public sealed class BatteryScenarioTests
     }
 
     [TestMethod]
+    public void NoExport_NeverLabelsAnHourAsExportOrFeedIn_EvenFromAFeedInStart()
+    {
+        // A day with solar well over the house's use, a battery that starts in feed-in, and a high export price: with the
+        // grid open the planner would feed in or export; with it closed those labels would be false.
+        List<AutoSlot> slots = DaySlots();
+        AutoBattery battery = new(20.4, 4.08, 5, 8, 3.68);
+        ProjectionScenario noExport = new(1, 1, false);
+
+        AutoPlan fromFeedIn = noExport.Relabel(AutoPlanner.Plan(noExport.Apply(slots), noExport.Apply(battery), 10,
+            noExport.StartingAction(AutoAction.FeedIn), TimeZoneInfo.Utc));
+        AutoPlan fromExport = noExport.Relabel(AutoPlanner.Plan(noExport.Apply(slots), noExport.Apply(battery), 15,
+            noExport.StartingAction(AutoAction.Export), TimeZoneInfo.Utc));
+
+        foreach (AutoPlan plan in new[] { fromFeedIn, fromExport })
+        {
+            plan.Slots.ShouldAllBe(s => s.Action != AutoAction.Export && s.Action != AutoAction.FeedIn);
+            plan.Slots.ShouldAllBe(s => !s.Reason.Contains("grid"));
+            plan.Slots.Sum(s => s.ExportKwh).ShouldBe(0, 1e-9);
+        }
+
+        // Relabelling changes names only: the energy and the cost are the planner's.
+        AutoPlan raw = AutoPlanner.Plan(noExport.Apply(slots), noExport.Apply(battery), 10, noExport.StartingAction(AutoAction.FeedIn), TimeZoneInfo.Utc);
+        fromFeedIn.CostPence.ShouldBe(raw.CostPence);
+        fromFeedIn.Slots.Select(s => s.SocEndKwh).ShouldBe(raw.Slots.Select(s => s.SocEndKwh));
+
+        // With export allowed nothing is renamed, and a feed-in start stays one.
+        new ProjectionScenario(1, 1, true).StartingAction(AutoAction.FeedIn).ShouldBe(AutoAction.FeedIn);
+        new ProjectionScenario(1, 1, true).Relabel(raw).ShouldBeSameAs(raw);
+    }
+
+    [TestMethod]
+    public async Task NoExport_FromAFeedInStart_ThroughTheService_NeverSaysFeedIn()
+    {
+        FakeTimeProvider time = new();
+        time.SetSpecificDateTime(Noon);
+        AutoPlanService service = MakeService(NoSunlight(), time);
+        AutoPlanRequest request = Request(Noon) with { CurrentAction = AutoAction.FeedIn };
+        await service.GetProjectionAsync(request, force: false);
+
+        ScenarioOutcome outcome = await service.GetScenarioProjectionAsync(new ProjectionScenario(1, 1, false));
+
+        outcome.Projection.ShouldNotBeNull();
+        outcome.Projection.Plan.Slots.ShouldAllBe(s => s.Action != AutoAction.FeedIn && s.Action != AutoAction.Export);
+        service.LatestProjection!.Plan.Slots.ShouldContain(s => s.Action == AutoAction.FeedIn || s.Action == AutoAction.SelfUse);
+    }
+
+    [TestMethod]
     public void MoreUse_CostsMore_AndLessSolar_MeansMoreImport()
     {
         List<AutoSlot> slots = DaySlots();

@@ -36,4 +36,33 @@ public record ProjectionScenario(double LoadFactor, double SolarFactor, bool Exp
 
     /// <summary>The battery with the export limit taken away when export is off.</summary>
     public AutoBattery Apply(AutoBattery battery) => ExportAllowed ? battery : battery with { ExportLimitKw = 0 };
+
+    /// <summary>
+    /// What the battery is doing as the plan starts. With export off, an export or feed-in start is taken as self-use:
+    /// closed to the grid they are the same thing, and the planner's small cost for changing action would otherwise keep
+    /// it in the one that was running, calling every hour "feed-in".
+    /// </summary>
+    public AutoAction? StartingAction(AutoAction? current) =>
+        !ExportAllowed && current is AutoAction.FeedIn or AutoAction.Export ? AutoAction.SelfUse : current;
+
+    /// <summary>
+    /// The plan with export off, its hours that say "export" or "feed-in" said as self-use. With the grid closed the planner
+    /// simulates both exactly as self-use (feed-in sends nothing to the grid; an export in an hour the house is drawing
+    /// only covers the house), so only the label would be wrong ("Sending solar to the grid first" with no grid), never the
+    /// energy. A plan that allows export is returned as it is.
+    /// </summary>
+    public AutoPlan Relabel(AutoPlan plan)
+    {
+        if (ExportAllowed)
+        {
+            return plan;
+        }
+
+        return plan with
+        {
+            Slots = [.. plan.Slots.Select(s => s.Action is AutoAction.FeedIn or AutoAction.Export
+                ? s with { Action = AutoAction.SelfUse, Reason = "Self-use: the battery covers the house" }
+                : s)]
+        };
+    }
 }
