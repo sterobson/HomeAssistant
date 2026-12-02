@@ -527,8 +527,9 @@ other, its runs are long enough to give it samples of its own; nothing is copied
 
 The owner joined Axle Energy's virtual power plant. Axle pays about £1 per kWh *net* exported during a "grid event"
 (usually an hour, announced the day before), on top of the export tariff. **Our battery code runs the export itself**
-(owner: Axle's Self Dispatch mode, not SolaXCloud), so nothing else may command the inverter. Background, sources and
-the Intelligent Octopus Go question are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
+(owner: Axle's Self Dispatch mode, not SolaXCloud), so nothing else may command the inverter. The owner confirmed on
+2026-12-02 that Axle offers Self Dispatch for this SolaX inverter and that it is allowed on Intelligent Octopus Go.
+Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
 
 - **The token** (owner, 2026-12-01: some owners can't reach their Home Assistant) is entered on the website, battery
   setup → "Axle VPP". The page encrypts it in the browser to the app's RSA-4096 public key (RSA-OAEP SHA-256), so the

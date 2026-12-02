@@ -3,7 +3,8 @@
 Researched 2026-11-26 and 27 for the owner, who asked whether to join Axle Energy's virtual power plant with the home
 battery and whether `BatteryControlService` could support it. **On 2026-11-27 the owner signed up with Axle, but joining is
 blocked on an inverter firmware upgrade (see the section near the end). No code has been changed.**
-The owner wants to stay on Intelligent Octopus Go (IOG), so the open question is whether IOG allows it. Everything
+The owner wants to stay on Intelligent Octopus Go (IOG), so the open question was whether IOG allows it (answered
+"yes" by the owner on 2026-12-02, as was Self Dispatch for SolaX; see the 2026-12-01 section at the end). Everything
 below comes from the vendors' own pages, third-party guides and forums, as fetched on those dates. Re-check them before
 acting, since terms and prices change.
 
@@ -164,9 +165,10 @@ app polling Axle itself rather than through HA's integration. What was learnt on
 - **Measured from the recorder, 14 days to 2026-12-01:** grid export peaks at ~3.7 kW (the inverter's export limit,
   3680 W, binds even while the battery discharges at 8.4 kW). So a 1-hour event uses about 24% of the 20.4 kWh battery
   plus house load. The inverter's self-use floor is 20% (`number.solax_inverter_selfuse_discharge_min_soc`).
-- **Still open:** whether Axle offers Self Dispatch for a SolaX inverter without the SolaXCloud link (and so without
-  the firmware upgrade); the token generated in the Axle account; and the IOG question above. How it is built:
-  CLAUDE.md → "Battery: Axle VPP events".
+- **Answered 2026-12-02 (owner, both "yes"; how they found out was not recorded):** Axle does offer Self Dispatch for
+  this SolaX inverter, and the owner can take part while staying on Intelligent Octopus Go. This supersedes the IOG
+  blocker section above, which is kept as the research trail. Still to do: the owner generates the token in the Axle
+  account and enters it on the website. How it is built: CLAUDE.md → "Battery: Axle VPP events".
 
 ## Sources
 
