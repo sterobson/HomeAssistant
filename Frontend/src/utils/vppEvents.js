@@ -222,3 +222,16 @@ export function vppEventsQueryRange(dateKey, now = new Date()) {
   const to = new Date(now.getTime() + 2 * 86_400_000)
   return { from: from.toISOString(), to: to.toISOString() }
 }
+
+/**
+ * The query range for GET vpp-events on the battery page: the shown day (as vppEventsQueryRange) but always reaching
+ * 9 days ahead, so the events of the next 7 days (which the API's default of 2 days ahead leaves out) can be drawn on
+ * a future day and on the "Next 7 days" overview.
+ *
+ * @returns {{ from: string, to: string }} ISO 8601 UTC instants
+ */
+export function vppEventsPageRange(dateKey, now = new Date()) {
+  const base = vppEventsQueryRange(dateKey, now)
+  const from = base ? base.from : new Date(now.getTime() - 30 * 86_400_000).toISOString()
+  return { from, to: new Date(now.getTime() + 9 * 86_400_000).toISOString() }
+}

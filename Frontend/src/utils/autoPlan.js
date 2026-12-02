@@ -161,13 +161,13 @@ export function plannedSegmentsForDay(plan, dateKey, now = new Date(), timeZone 
 
 /**
  * The lines of the strip's tooltip for a planned stretch:
- *   "Planned: Charging"
+ *   "Predicted: Charging"
  *   "02:00–05:30" ("Wed 2 Dec, 23:30–Thu 3 Dec, 05:30" style when an end is not on the day shown)
  *   the planner's reason, when it gave one
  */
 export function plannedTooltipLines(segment, dateKey, formatTime = t => t, timeZone = HOUSE_TIME_ZONE) {
   if (!segment) return []
-  const lines = [`Planned: ${plannedActionLabel(segment.action)}`]
+  const lines = [`Predicted: ${plannedActionLabel(segment.action)}`]
   lines.push(`${timeOnDay(segment.start, dateKey, formatTime, timeZone)}–${timeOnDay(segment.end, dateKey, formatTime, timeZone)}`)
   if (segment.reason) lines.push(segment.reason)
   return lines
@@ -193,7 +193,10 @@ export function plannedBatteryLineForDay(plan, dateKey, startPercent = null, now
   const dayEnd = window.end.getTime()
 
   const first = Number.isFinite(startPercent) ? startPercent : slots[0].socPercent
-  const series = [{ atMs: slots[0].start.getTime(), percent: first }]
+  // From now: the first slot may have begun a while ago (a projection's first hour began on the hour), and what has
+  // already happened is the real line's.
+  const nowMs = now instanceof Date ? now.getTime() : -Infinity
+  const series = [{ atMs: Math.max(slots[0].start.getTime(), nowMs), percent: first }]
   for (const slot of slots) series.push({ atMs: slot.end.getTime(), percent: slot.socPercent })
   if (series[series.length - 1].atMs <= dayStart || series[0].atMs >= dayEnd) return []
 

@@ -1,0 +1,299 @@
+<template>
+  <section class="outlook" aria-label="Next 7 days">
+    <header class="outlook-header">
+      <h3 class="outlook-title">Next 7 days</h3>
+      <span class="outlook-note">Predicted from the weather forecast, average use, prices and your battery rules. Doesn't include the car.</span>
+    </header>
+    <div class="outlook-chart">
+      <Line :data="chartData" :options="chartOptions" :plugins="[outlookBackdropPlugin]" />
+    </div>
+    <ul class="outlook-legend">
+      <li><span class="swatch swatch-battery" aria-hidden="true"></span>Predicted battery %</li>
+      <li><span class="swatch swatch-solar" aria-hidden="true"></span>Forecast solar</li>
+      <li v-if="model.bands.length > 0"><span class="swatch swatch-vpp" aria-hidden="true"></span>VPP event</li>
+    </ul>
+  </section>
+</template>
+
+<script setup>
+import { computed, onMounted, ref } from 'vue'
+import { Line } from 'vue-chartjs'
+import {
+  Chart as ChartJS,
+  LinearScale,
+  PointElement,
+  LineElement,
+  Title,
+  Tooltip,
+  Filler
+} from 'chart.js'
+import { useFormatting } from '../composables/useFormatting.js'
+import { outlookTooltipLines } from '../utils/projection.js'
+
+ChartJS.register(LinearScale, PointElement, LineElement, Title, Tooltip, Filler)
+
+// The "Next 7 days" overview (owner, 2026-12-02): the projection from now to the end of the seventh day after today on
+// one compact chart. `model` is utils/projection.js → outlookModel. Everything on it is a prediction, so the battery %
+// is dashed and the solar a faint area, as on the day charts.
+const props = defineProps({
+  model: { type: Object, required: true },
+  // The day shown above, 'YYYY-MM-DD': lightly shaded here so the two charts can be read together
+  dateKey: { type: String, default: '' }
+})
+
+const { formatTimeDisplay, currentTimeFormat } = useFormatting()
+
+const themeColors = ref({
+  textSecondary: '#666666',
+  textPrimary: '#000000',
+  bgTertiary: '#f5f5f5',
+  borderColor: '#e0e0e0',
+  vppExport: '#f39c12',
+  vppImport: '#42a5f5'
+})
+
+onMounted(() => {
+  const styles = getComputedStyle(document.documentElement)
+  const read = (name, fallback) => styles.getPropertyValue(name).trim() || fallback
+  themeColors.value = {
+    textSecondary: read('--text-secondary', '#666666'),
+    textPrimary: read('--text-primary', '#000000'),
+    bgTertiary: read('--bg-tertiary', '#f5f5f5'),
+    borderColor: read('--border-color', '#e0e0e0'),
+    vppExport: read('--color-warning', '#f39c12'),
+    vppImport: read('--color-primary', '#42a5f5')
+  }
+})
+
+// Same blue as the battery % line on the day chart, dashed and lighter; the solar yellow of its energy bars.
+const BATTERY_COLOUR = 'rgba(52, 152, 219, 0.85)'
+const SOLAR_COLOUR = 'rgba(241, 196, 15, 0.85)'
+
+const withAlpha = (colour, alpha) => {
+  const match = /^#([0-9a-f]{6})$/i.exec(colour)
+  if (!match) return colour
+  const n = parseInt(match[1], 16)
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`
+}
+
+const chartData = computed(() => ({
+  datasets: [
+    {
+      label: 'Predicted battery %',
+      data: props.model.battery,
+      borderColor: BATTERY_COLOUR,
+      backgroundColor: BATTERY_COLOUR,
+      borderWidth: 2,
+      borderDash: [6, 4],
+      pointRadius: 0,
+      pointHoverRadius: 4,
+      pointHitRadius: 12,
+      fill: false,
+      tension: 0,
+      yAxisID: 'yCharge',
+      order: 1
+    },
+    {
+      label: 'Forecast solar',
+      data: props.model.solar,
+      borderColor: 'rgba(241, 196, 15, 0.6)',
+      backgroundColor: 'rgba(241, 196, 15, 0.16)',
+      borderWidth: 1,
+      pointRadius: 0,
+      pointHoverRadius: 0,
+      pointHitRadius: 12,
+      fill: 'origin',
+      tension: 0.3,
+      yAxisID: 'ySolar',
+      order: 2
+    }
+  ]
+}))
+
+// Behind the lines: the shown day, the VPP event bands, and a line at each midnight.
+const outlookBackdropPlugin = {
+  id: 'outlookBackdrop',
+  beforeDatasetsDraw(chart) {
+    const { ctx, chartArea, scales } = chart
+    if (!chartArea || !scales.x) return
+    const x = scales.x
+    const clampX = ms => Math.min(chartArea.right, Math.max(chartArea.left, x.getPixelForValue(ms)))
+    ctx.save()
+    ctx.beginPath()
+    ctx.rect(chartArea.left, chartArea.top, chartArea.right - chartArea.left, chartArea.bottom - chartArea.top)
+    ctx.clip()
+
+    const shown = props.model.days.find(d => d.key === props.dateKey)
+    if (shown) {
+      const left = clampX(shown.startMs)
+      const right = clampX(shown.startMs + 24 * 3600000)
+      ctx.fillStyle = withAlpha(themeColors.value.textSecondary, 0.07)
+      ctx.fillRect(left, chartArea.top, Math.max(0, right - left), chartArea.bottom - chartArea.top)
+    }
+
+    for (const band of props.model.bands) {
+      const colour = band.direction === 'import' ? themeColors.value.vppImport : themeColors.value.vppExport
+      const left = clampX(band.startMs)
+      // An event is often an hour on a week-wide axis: never narrower than a few pixels
+      const right = Math.max(left + 3, clampX(band.endMs))
+      ctx.fillStyle = withAlpha(colour, band.optedOut ? 0.12 : 0.3)
+      ctx.fillRect(left, chartArea.top, right - left, chartArea.bottom - chartArea.top)
+    }
+
+    ctx.strokeStyle = withAlpha(themeColors.value.textSecondary, 0.35)
+    ctx.lineWidth = 1
+    for (const day of props.model.days) {
+      if (day.startMs <= props.model.startMs) continue
+      const px = Math.round(x.getPixelForValue(day.startMs)) + 0.5
+      ctx.beginPath()
+      ctx.moveTo(px, chartArea.top)
+      ctx.lineTo(px, chartArea.bottom)
+      ctx.stroke()
+    }
+    ctx.restore()
+  }
+}
+
+const chartOptions = computed(() => {
+  // Read so the chart redraws when the time format changes
+  void currentTimeFormat.value
+  const days = props.model.days
+  const solarMax = Math.max(1, Math.ceil(props.model.maxSolarKwh * 1.15))
+  return {
+    responsive: true,
+    maintainAspectRatio: false,
+    interaction: { mode: 'nearest', axis: 'x', intersect: false },
+    plugins: {
+      legend: { display: false },
+      tooltip: {
+        backgroundColor: themeColors.value.bgTertiary,
+        titleColor: themeColors.value.textPrimary,
+        bodyColor: themeColors.value.textSecondary,
+        borderColor: themeColors.value.borderColor,
+        borderWidth: 1,
+        padding: 10,
+        displayColors: false,
+        callbacks: {
+          title: items => (items.length ? outlookTooltipLines(items[0].raw, formatTimeDisplay)[0] || '' : ''),
+          label: context => outlookTooltipLines(context.raw, formatTimeDisplay).slice(1)
+        }
+      }
+    },
+    scales: {
+      x: {
+        type: 'linear',
+        min: props.model.startMs,
+        max: props.model.endMs,
+        grid: { display: false },
+        border: { color: themeColors.value.borderColor },
+        afterBuildTicks(axis) {
+          axis.ticks = days.map(d => ({ value: d.middayMs }))
+        },
+        ticks: {
+          color: themeColors.value.textSecondary,
+          maxRotation: 0,
+          autoSkip: false,
+          font: { size: window.innerWidth <= 600 ? 9 : 11 },
+          callback: value => (days.find(d => d.middayMs === value) || {}).label || ''
+        }
+      },
+      yCharge: {
+        type: 'linear',
+        position: 'left',
+        min: 0,
+        max: 100,
+        grid: { color: withAlpha(themeColors.value.textSecondary, 0.15) },
+        border: { display: false },
+        ticks: {
+          color: themeColors.value.textSecondary,
+          stepSize: 25,
+          font: { size: 10 },
+          callback: value => `${value}%`
+        }
+      },
+      ySolar: {
+        type: 'linear',
+        position: 'right',
+        min: 0,
+        max: solarMax,
+        display: false
+      }
+    }
+  }
+})
+</script>
+
+<style scoped>
+.outlook {
+  flex-shrink: 0;
+  margin: 0.5rem 0.5rem 2rem;
+  padding: 0.5rem 0.75rem 0.75rem;
+  background: var(--bg-secondary, var(--bg-tertiary));
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+}
+
+.outlook-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.75rem;
+  margin-bottom: 0.25rem;
+}
+
+.outlook-title {
+  margin: 0;
+  font-size: 0.95rem;
+  color: var(--text-primary);
+}
+
+.outlook-note {
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+}
+
+.outlook-chart {
+  position: relative;
+  height: 200px;
+}
+
+.outlook-legend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.25rem 1rem;
+  margin: 0.35rem 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.75rem;
+  color: var(--text-primary);
+}
+
+.outlook-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.swatch {
+  display: inline-block;
+  width: 22px;
+  height: 0;
+  border-top: 2px dashed rgba(52, 152, 219, 0.85);
+}
+
+.swatch-solar {
+  height: 10px;
+  border: 1px solid rgba(241, 196, 15, 0.6);
+  background: rgba(241, 196, 15, 0.16);
+  width: 16px;
+}
+
+.swatch-vpp {
+  height: 10px;
+  width: 16px;
+  border: 0;
+  background: var(--color-warning, #f39c12);
+  opacity: 0.45;
+}
+</style>

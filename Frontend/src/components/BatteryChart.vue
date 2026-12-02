@@ -228,9 +228,10 @@ const props = defineProps({
     type: String,
     default: ''
   },
-  // The Auto plan still to come on this day (utils/autoPlan.js): its stretches for the strip (plannedSegmentsForDay),
-  // the planned battery % as { x: minutes, y } (plannedBatteryLineForDay), and the forecast solar and use per hour
-  // (forecastEnergyByHour: [{ hour, solarKwh, loadKwh }]). Empty on past days and without an Auto zone.
+  // What is predicted still to come on this day (utils/projection.js, or an older app's Auto plan, utils/autoPlan.js):
+  // the stretches for the strip (plannedSegmentsForDay), the predicted battery % as { x: minutes, y }
+  // (plannedBatteryLineForDay), and the forecast solar and use per hour (forecastEnergyByHour: [{ hour, solarKwh,
+  // loadKwh }]). Empty on past days.
   plannedSegments: {
     type: Array,
     default: () => []
@@ -240,6 +241,12 @@ const props = defineProps({
     default: () => []
   },
   forecastEnergy: {
+    type: Array,
+    default: () => []
+  },
+  // The projection's net cost per hour of this day still to come (forecastCostByHour: [{ hour, costPence }]), drawn on
+  // the hourly cost chart in the hours with no real figure yet.
+  forecastCost: {
     type: Array,
     default: () => []
   }
@@ -306,7 +313,7 @@ const themeColors = ref({
   auto: '#7986cb'
 })
 
-// The battery % line's colour (hard-coded, as before); the planned battery % is the same colour, dashed and lighter.
+// The battery % line's colour (hard-coded, as before); the predicted battery % is the same colour, dashed and lighter.
 const BATTERY_LINE_COLOUR = '#3498db'
 const PLANNED_BATTERY_COLOUR = 'rgba(52, 152, 219, 0.65)'
 const PLANNED_BATTERY_DASH = [6, 4]
@@ -580,12 +587,19 @@ const planSwatches = computed(() => {
 // The planned battery % line's legend swatch (usePointStyle would otherwise hide its dash).
 const plannedBatterySwatch = computed(() => lineSwatch(PLANNED_BATTERY_COLOUR, PLANNED_BATTERY_DASH) || 'line')
 
-// The forecast hours drawn on the hourly energy chart: those of the plan with no real data for the hour yet. The
+// The forecast hours drawn on the hourly energy chart: those of the prediction with no real data for the hour yet. The
 // current hour, until its real data arrives, shows the forecast for the rest of it.
 const forecastHours = computed(() => {
   if (props.forecastEnergy.length === 0) return []
   const realHours = new Set(props.energyHistory.map(p => p.hour))
   return props.forecastEnergy.filter(f => !realHours.has(f.hour))
+})
+
+// The same for the hourly cost chart, in pounds like its real bars.
+const forecastCostHours = computed(() => {
+  if (props.forecastCost.length === 0) return []
+  const realHours = new Set(props.energyHistory.map(p => p.hour))
+  return props.forecastCost.filter(f => !realHours.has(f.hour)).map(f => ({ hour: f.hour, pounds: f.costPence / 100 }))
 })
 
 const batteryDecisionsPlugin = {
@@ -1935,7 +1949,8 @@ const chartData = computed(() => {
     // The Auto plan's forecast for the hours still to come, as faint outlined bars in the same stack (so the real
     // bars keep their width), only in hours with no real data yet.
     if (forecastHours.value.length > 0) {
-      const forecastBase = { type: 'bar', yAxisID: 'yEnergy', barPercentage: 1.0, categoryPercentage: 1.0, borderWidth: 1.5, stack: 'energy' }
+      // Dashed outlines, like the predicted battery % line
+      const forecastBase = { type: 'bar', yAxisID: 'yEnergy', barPercentage: 1.0, categoryPercentage: 1.0, borderWidth: 1.5, borderDash: [4, 3], stack: 'energy' }
       datasets.push(
         {
           ...forecastBase,
@@ -2102,6 +2117,23 @@ const chartData = computed(() => {
         order: 2
       })
     }
+    // The prediction for the hours with no real figure yet: faint outlined bars, red for a cost and green for income
+    if (forecastCostHours.value.length > 0) {
+      const predicted = forecastCostHours.value.map(f => ({ x: f.hour * 60 + 30, y: f.pounds }))
+      datasets.push({
+        type: 'bar',
+        label: 'Predicted net cost',
+        data: predicted,
+        backgroundColor: predicted.map(d => d.y >= 0 ? 'rgba(231, 76, 60, 0.15)' : 'rgba(39, 174, 96, 0.15)'),
+        borderColor: predicted.map(d => d.y >= 0 ? 'rgba(231, 76, 60, 0.85)' : 'rgba(39, 174, 96, 0.85)'),
+        borderWidth: 1.5,
+        borderDash: [4, 3],
+        barPercentage: 1.0,
+        categoryPercentage: 1.0,
+        yAxisID: 'yCostDaily',
+        order: 3
+      })
+    }
   } else if (props.chartMode === 'cost-daily') {
     // Daily net cost bar chart
     if (props.dailyEnergy.length > 0) {
@@ -2153,9 +2185,9 @@ const chartData = computed(() => {
       })
     }
     if (props.plannedBatteryLine.length >= 2) {
-      // The Auto plan's battery %, carrying the real line on into the future
+      // The predicted battery %, carrying the real line on into the future
       datasets.push({
-        label: 'Planned battery %',
+        label: 'Predicted battery %',
         data: props.plannedBatteryLine,
         borderColor: PLANNED_BATTERY_COLOUR,
         backgroundColor: PLANNED_BATTERY_COLOUR,
@@ -2257,9 +2289,14 @@ const yCostDailyBounds = computed(() => {
     : props.chartMode === 'cost-daily' ? props.dailyEnergy
     : props.chartMode === 'cost-hourly' ? props.energyHistory
     : []
-  if (!data || data.length === 0) return { min: -1, max: 1 }
+  const predicted = props.chartMode === 'cost-hourly' ? forecastCostHours.value : []
+  if ((!data || data.length === 0) && predicted.length === 0) return { min: -1, max: 1 }
   let maxVal = 0
   let minVal = 0
+  for (const f of predicted) {
+    maxVal = Math.max(maxVal, f.pounds)
+    minVal = Math.min(minVal, f.pounds)
+  }
   for (const p of data) {
     const net = netCostPence(p) / 100
     maxVal = Math.max(maxVal, net)
@@ -2455,7 +2492,7 @@ const chartOptions = computed(() => {
   },
   plugins: {
     legend: {
-      display: !isCostMode,
+      display: !isCostMode || (isCostHourly && forecastCostHours.value.length > 0),
       position: 'bottom',
       labels: {
         color: themeColors.value.textPrimary,
@@ -2512,7 +2549,9 @@ const chartOptions = computed(() => {
           } else if (context.dataset.yAxisID === 'yEnergy') {
             label += Math.abs(context.parsed.y).toFixed(3) + ' kWh'
           } else if (context.dataset.yAxisID === 'yCostDaily') {
-            label = (context.parsed.y >= 0 ? 'Net cost: ' : 'Net income: ') + '£' + Math.abs(context.parsed.y).toFixed(2)
+            const predictedBar = context.dataset.label === 'Predicted net cost'
+            label = (predictedBar ? 'Predicted ' : '') + (context.parsed.y >= 0 ? (predictedBar ? 'net cost: ' : 'Net cost: ') : (predictedBar ? 'net income: ' : 'Net income: '))
+              + '£' + Math.abs(context.parsed.y).toFixed(2)
           } else {
             label += context.parsed.y.toFixed(1) + 'p'
           }
