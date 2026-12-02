@@ -695,6 +695,49 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   `BatteryProjectionPointDto`). Tests: `UsageBoostTests` (including the controller re-planning). The frontend is in
   [Frontend/README.md](Frontend/README.md) ("Usage boosts"). Not seen with a real inverter or house; replayed only against a
   stub API in the browser.
+- **Quick battery overrides** (owner, 2026-12-02: "Charge now for an hour", "Hold until 16:00", "Don't export today"; built, **not yet
+  deployed or tried on a real inverter**: tested with fakes only, and the page seen against a stub API at 375x812 and desktop size). Four
+  kinds, stored like usage boosts in the device settings as **`battery.overrides`**, `{ id, kind: charge | hold | discharge | noExport,
+  start, end, targetPercent?, created }` (ISO instants; `BatteryOverrideDto` in `Backend/App/Shared`, copied in Functions, which drops ended
+  ones by itself, `BatteryOverrideRetention`). The logic is a separate layer so it merges cleanly with the zone code:
+  [Overrides/BatteryOverrides.cs](Backend/App/Services/Energy/Overrides/BatteryOverrides.cs) (pure: reading, which is in force, reasons) and
+  [BatteryOverrideRules.cs](Backend/App/Services/Energy/Overrides/BatteryOverrideRules.cs) (what each kind asks of the battery).
+  - **What each does.** *Charge now*: force charge up to `targetPercent` (default 100); at the level it falls back to self-use (or the car stop),
+    and is not started again until 2% below it, as a zone is not. *Hold*: `Stopped`. *Discharge now*: force discharge down to `targetPercent` (default
+    the inverter's `minDischargePercent`, else 20); never blind (no charge reading, no discharge) and never into the car. *Don't export*: whatever
+    else decided stands, minus `ForceDischarging` and `FeedInPriority` (both become self-use, or `Stopped` while the car charges): no battery
+    energy to the grid and no feed-in first. Solar surplus the battery cannot take still exports; that is the inverter's own self-use.
+  - **Priority.** `SetBatteryState` applies the override *after* the zone, Auto and VPP decisions and *before* `BatteryWriteGuard.Assess`, so
+    it beats all three, and the inverter guard (30 s read-back, held-back repeats, back-off) judges an override's command like any other
+    (`AnInverterThatRevertsAnOverridesCommand_IsStillHeldBack_ByTheWriteGuard`). The **car-charging stop** yields only to *Charge now* below its
+    level (as a zone charge already did); *Hold*, *Discharge* and *Don't export* keep it. `SetMaxChargeCurrentHeadroom` is untouched.
+  - **Decision for a VPP export event during an override: the override wins** (the owner's suggestion, taken). A hold, charge or "don't export"
+    over an event means the battery does not export into it and the event earns nothing for that time (the plan does not count it either:
+    `IsVppExport` is cleared in those slots, so the projection's hour is not marked VPP); a *discharge* override still exports into it. The decision
+    record says what it replaced ("Holding now: your override until 18:00 (instead of the VPP export event at 16:00)"), the app logs a warning once
+    per event and override, and the page warns **before** saving (a confirm on the quick actions, a note in the editor) and in the banner.
+  - **Conflicts: the newest wins, and the page says which.** Charge, hold and discharge are alternatives; "don't export" goes with charge and hold
+    but not with discharge (`kindsConflict`); two of the same kind conflict. When one is added the page trims, splits or drops the older one
+    (`addOverride`: "Hold until 16:00 pauses for this, then carries on", "… ends when this starts", "… is replaced") and stamps the new one `created`
+    now; an edit counts as new. The app also resolves any leftover conflict itself by `created` (`BatteryOverrides.At`), so two devices cannot
+    leave it ambiguous. Cancel at any time; a finished one is never saved or listed.
+  - **Decisions.** Recorded with cause `override` and a reason ("Charging now: your override until 12:00", "No battery export: your override until
+    midnight"). They are recorded when an override **starts, changes or ends**, not only when the commanded state changes (`_overrideDecisionKey`),
+    so a "don't export" over self-use, or a cancel that changes nothing, still gets its row on the strip, with no write to the inverter.
+  - **The plan follows.** `AutoPlanService.BuildSlotsWithCar` reads the overrides from the settings (`ReadOverridesAsync`, like the boosts) and fixes
+    each slot's rule by *instant*, not by wall-clock minute like zones: `SlotRule.OwnerOverride(inner, noExport, label, byMode)` (`HoldOnly` is new;
+    charge and discharge reuse `ChargeTo` and `ExportTo`), which `AutoPlanner.Allowed` honours over a VPP export slot, and `Explain` names. Slots are
+    **cut at each override's start and end**, so a 12:37-14:07 hold is exact in the plan and the projection. `RuleAt` and the zone branches are not
+    touched. The what-if's "no export" rewrites a discharge override to self-use (`ProjectionScenario.WithoutExport`). Known imprecision: like a charge
+    zone, the plan can run one slot's charge past a charge override's level (the controller itself stops at it).
+  - **Re-planning at once.** The `SettingsUpdated` handler now compares the usage-boost key *and* the override key
+    (`BatteryOverrides.Key`), forces the Auto plan and the projection, and runs a pass (`"battery overrides changed"`); `ReadOverridesAsync` remembers
+    the key on every pass. A wake-up is scheduled at the next start or end of any override (`ScheduleOverrideWake`, 1 s after) and also forces both plans.
+    Unreadable settings mean no overrides, never an exception out of the pass.
+  - **Page.** The quick actions, banner and VPP confirm are [BatteryOverrideBar.vue](Frontend/src/components/BatteryOverrideBar.vue); the list and
+    editor [BatteryOverrideModal.vue](Frontend/src/components/BatteryOverrideModal.vue); see [Frontend/README.md](Frontend/README.md) ("Battery overrides").
+  - **Not built / not done:** no "Discharge now" quick action (it is in the editor: exporting is a deliberate choice); not seen on a real
+    inverter; an override ending at a boundary is acted on up to ~1 s late (the wake-up delay).
 - **"What if?" scenarios** (owner, 2026-12-02; built, not yet deployed; **run end to end on 2026-12-02 in LocalEnv**: a
   slider in the web page, the local Functions app on Azurite and the SignalR emulator, and the real NetDaemon app on the
   real devices behind the guard, which planned the week with the changed inputs in 10–16 ms in a Release build and answered
@@ -754,7 +797,7 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   size. **Deploy Functions first** (new endpoint and table; the shared DTO is in `BatteryDecisionDto.cs`), then the
   NetDaemon app (an older Functions app answers its POST with 404, so it retries every 5 minutes without harm), then
   the frontend (a 404 reads as "no prediction kept").
-- **Deploy order:** Functions first (it links `VppEventDto`, `AxleStatusDto`, `BatteryDecisionDto`, `InverterStatusDto` and, for the
+- **Deploy order:** Functions first (it links `VppEventDto`, `AxleStatusDto`, `BatteryDecisionDto`, `InverterStatusDto`, and its `DeviceSettingsDto` copy must know `battery.overrides` (`BatteryOverrideDto`) or a save drops them, and, for the
   projection, `BatteryProjectionPointDto` (with `carKwh`, `boostKwh`, and `socMidPercent` for the half-hour line) and `DeviceSettingsDto`'s `carCharger.expectedCharging` and
   `battery.usageBoosts` (the Functions copy of the DTO must know both or a save drops them), and drops
   unknown energy fields), then the NetDaemon app on each house (it then reports its public key), then the frontend,

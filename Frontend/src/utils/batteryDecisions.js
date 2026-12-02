@@ -29,6 +29,11 @@ export function isVppDecision(decision) {
   return !!decision && decision.cause === 'vpp'
 }
 
+/** Whether a decision (or segment) was made because of one of the owner's quick overrides (2026-12-02). */
+export function isOverrideDecision(decision) {
+  return !!decision && decision.cause === 'override'
+}
+
 function finiteOrNull(value) {
   if (value == null || value === '') return null
   const n = Number(value)
@@ -227,7 +232,7 @@ export function timeOnDay(instant, dateKey, formatTime = t => t, timeZone = HOUS
  */
 export function decisionTooltipLines(segment, dateKey, formatTime = t => t, timeZone = HOUSE_TIME_ZONE) {
   if (!segment) return []
-  const lines = [decisionStateLabel(segment.state) + (isVppDecision(segment) ? ' (VPP)' : '')]
+  const lines = [decisionStateLabel(segment.state) + (isVppDecision(segment) ? ' (VPP)' : isOverrideDecision(segment) ? ' (your override)' : '')]
 
   const start = timeOnDay(segment.start, dateKey, formatTime, timeZone)
   if (segment.running) {

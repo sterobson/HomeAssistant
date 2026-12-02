@@ -89,7 +89,7 @@
     <!-- The canvas gets its own box below the toggles (the chart sizes itself to its parent, so with the toggles in the
          same parent it ran as far below it as the toggles are tall, and over whatever sits under this component) -->
     <div v-else class="chart-canvas-area">
-      <Line ref="chartRef" :data="chartData" :options="chartOptions" :plugins="[vppEventPlugin, usageBoostPlugin, batteryDecisionsPlugin, zoneRenderingPlugin, zoneInteractionPlugin]" />
+      <Line ref="chartRef" :data="chartData" :options="chartOptions" :plugins="[vppEventPlugin, usageBoostPlugin, batteryOverridePlugin, batteryDecisionsPlugin, zoneRenderingPlugin, zoneInteractionPlugin]" />
       <div
         v-if="stripTooltip"
         class="decision-tooltip"
@@ -222,6 +222,12 @@ const props = defineProps({
   // The owner's usage boosts on this day (utils/usageBoosts.js → boostBandsForDay), as minutes of the day:
   // [{ id, kwh, startMinutes, endMinutes }]. Marked as a faint pink band with its energy; draw-only.
   boostBands: {
+    type: Array,
+    default: () => []
+  },
+  // The owner's quick battery overrides on this day (utils/batteryOverrides.js → overrideBandsForDay), as minutes of the day:
+  // [{ id, kind, label, startMinutes, endMinutes }]. Marked as a faint teal band with its name; draw-only.
+  overrideBands: {
     type: Array,
     default: () => []
   },
@@ -644,6 +650,83 @@ watch(() => props.boostBands, () => {
   chartRef.value?.chart?.update('none')
 })
 
+// The owner's quick battery overrides (charge now, hold, discharge, don't export) as a faint teal band over the time they cover,
+// edged with solid lines (the usage boosts' are dotted), and named in a small pill at the top of the plot. Draw-only, like the
+// VPP and boost bands, so the zone interactions are untouched.
+const OVERRIDE_COLOUR = '#16a085'
+
+const hasVisibleOverrideBands = computed(() =>
+  MINUTE_AXIS_MODES.includes(props.chartMode) && props.overrideBands.length > 0
+)
+
+const batteryOverridePlugin = {
+  id: 'batteryOverrides',
+
+  beforeDatasetsDraw(chart) {
+    if (!hasVisibleOverrideBands.value) return
+    const { ctx, chartArea } = chart
+    if (!chartArea || !chart.scales.x) return
+    ctx.save()
+    for (const band of props.overrideBands) {
+      const { left, right } = boostBandPixels(chart, band)
+      if (right <= left) continue
+      ctx.globalAlpha = props.chartMode === 'battery' ? 0.12 : 0.07
+      ctx.fillStyle = OVERRIDE_COLOUR
+      ctx.fillRect(left, chartArea.top, right - left, chartArea.bottom - chartArea.top)
+      ctx.globalAlpha = 0.8
+      ctx.strokeStyle = OVERRIDE_COLOUR
+      ctx.lineWidth = 1.5
+      ctx.beginPath()
+      ctx.moveTo(left, chartArea.top)
+      ctx.lineTo(left, chartArea.bottom)
+      ctx.moveTo(right, chartArea.top)
+      ctx.lineTo(right, chartArea.bottom)
+      ctx.stroke()
+    }
+    ctx.restore()
+  },
+
+  afterDatasetsDraw(chart) {
+    if (!hasVisibleOverrideBands.value) return
+    const { ctx, chartArea } = chart
+    if (!chartArea || !chart.scales.x) return
+    ctx.save()
+    ctx.font = 'bold 10px sans-serif'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    for (const band of props.overrideBands) {
+      const { left, right } = boostBandPixels(chart, band)
+      if (right <= left) continue
+      const text = band.label
+      const pillW = ctx.measureText(text).width + 10
+      const pillH = 14
+      // Too narrow for its name: leave it to the band, rather than a label wider than what it names
+      if (right - left < pillW * 0.6) continue
+      const centerX = Math.max(chartArea.left + pillW / 2, Math.min(chartArea.right - pillW / 2, (left + right) / 2))
+      const pillY = chartArea.top + 26
+      ctx.globalAlpha = 1
+      ctx.fillStyle = themeColors.value.bgTertiary
+      ctx.strokeStyle = OVERRIDE_COLOUR
+      ctx.lineWidth = 1
+      ctx.beginPath()
+      if (ctx.roundRect) {
+        ctx.roundRect(centerX - pillW / 2, pillY, pillW, pillH, 4)
+      } else {
+        ctx.rect(centerX - pillW / 2, pillY, pillW, pillH)
+      }
+      ctx.fill()
+      ctx.stroke()
+      ctx.fillStyle = themeColors.value.textPrimary
+      ctx.fillText(text, centerX, pillY + pillH / 2 + 0.5)
+    }
+    ctx.restore()
+  }
+}
+
+watch(() => props.overrideBands, () => {
+  chartRef.value?.chart?.update('none')
+})
+
 // --- Battery decisions plugin ---
 // The "what the battery did" strip just below the Battery % plot (utils/batteryDecisions.js), with its own HTML
 // tooltip, and the controller's VPP plan as a dashed reserve line and a dotted hold line on the battery % axis.
@@ -671,6 +754,7 @@ function decisionColours() {
     stopped: c.textSecondary,
     selfUse: c.textSecondary,
     vpp: c.vppExport,
+    override: OVERRIDE_COLOUR,
     labelBackground: c.bgTertiary,
     labelText: c.textPrimary
   }

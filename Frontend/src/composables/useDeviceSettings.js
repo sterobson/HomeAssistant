@@ -6,6 +6,7 @@ import { firstSaveMap } from '../utils/deviceRules.js'
 import { occupancyFirstSaveMap } from '../utils/zoneOccupancy.js'
 import { carWindowsForSave, normaliseCarWindows } from '../utils/expectedCarCharging.js'
 import { normaliseUsageBoosts, usageBoostsForSave } from '../utils/usageBoosts.js'
+import { normaliseOverrides, overridesForSave } from '../utils/batteryOverrides.js'
 
 // Who runs the boiler: by hand with the boiler thermostat, or the app through the boiler relay (which replaced the
 // fingerbot on 2026-10-31, keeping its value). Values match the BoilerControlPath enum in the API.
@@ -246,6 +247,31 @@ async function saveUsageBoosts(boosts) {
   })
 }
 
+// The owner's quick battery overrides (charge now, hold, discharge, don't export, each for a while): a clean, start-ordered list
+// of { id, kind, start: Date, end: Date, targetPercent, created: Date } (utils/batteryOverrides.js). One that has ended is
+// still in it until the next save drops it, so filter with currentOverrides before showing it.
+const batteryOverrides = computed(() => normaliseOverrides(settings.value?.battery?.overrides))
+
+// Changes the overrides: fetches the settings afresh, hands the current list to `change` (which returns { list, notes }, see
+// addOverride), saves what it returns, keeping everything else in the blob, and returns that result. Fetched afresh, not
+// from what this tab holds, because an override cancelled on another device would otherwise come back when this one saves.
+// The NetDaemon app hears of it over the usual settings-changed event and re-plans at once.
+async function changeBatteryOverrides(change) {
+  await reloadSettings()
+
+  requireServerSettings('battery override')
+
+  const result = change(normaliseOverrides(settings.value?.battery?.overrides))
+  await saveSettings({
+    ...settings.value,
+    battery: {
+      ...(settings.value.battery || {}),
+      overrides: overridesForSave(result.list)
+    }
+  })
+  return result
+}
+
 const isPowerMonitorConfigured = computed(() => {
   const rp = settings.value?.realtimePower
   if (!rp) return false
@@ -281,6 +307,8 @@ export function useDeviceSettings() {
     saveExpectedCarCharging,
     usageBoosts,
     saveUsageBoosts,
+    batteryOverrides,
+    changeBatteryOverrides,
     BOILER_CONTROL_PATHS
   }
 }

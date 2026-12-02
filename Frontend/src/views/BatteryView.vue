@@ -66,6 +66,8 @@
       </button>
     </div>
 
+    <BatteryOverrideBar v-if="!isYearlyMode && !isMonthlyMode" :vpp-events="vppEvents" @open-modal="showOverrideModal = true" />
+
     <div class="chart-wrapper">
       <BatteryChart
         :pricing-data="pricingData"
@@ -82,6 +84,7 @@
         :pending-rule-ids="savingRuleIds"
         :vpp-bands="vppBands"
         :boost-bands="boostBands"
+        :override-bands="overrideBands"
         :decision-segments="decisionSegments"
         :vpp-plan="vppPlanLines"
         :date-key="dateString"
@@ -162,6 +165,7 @@
     <ExpectedCarChargingModal v-if="showCarModal" @save="showCarModal = false" @cancel="showCarModal = false" />
 
     <UsageBoostModal v-if="showBoostModal" :has-auto-zone="hasAutoZone" @close="showBoostModal = false" />
+    <BatteryOverrideModal v-if="showOverrideModal" :vpp-events="vppEvents" @close="showOverrideModal = false" />
 
     <BatterySetupModal
       v-if="showSetupModal"
@@ -186,9 +190,12 @@ import ForecastRecap from '../components/ForecastRecap.vue'
 import { useForecastRecap } from '../composables/useForecastRecap.js'
 import ExpectedCarChargingModal from '../components/ExpectedCarChargingModal.vue'
 import UsageBoostModal from '../components/UsageBoostModal.vue'
+import BatteryOverrideBar from '../components/BatteryOverrideBar.vue'
+import BatteryOverrideModal from '../components/BatteryOverrideModal.vue'
 import { useDeviceSettings } from '../composables/useDeviceSettings.js'
 import { BOOST_WORD } from '../utils/boostWord.js'
 import { boostBandsForDay, boostNoticeText, currentBoosts } from '../utils/usageBoosts.js'
+import { currentOverrides, overrideBandsForDay } from '../utils/batteryOverrides.js'
 import Toast from '../components/Toast.vue'
 import { batteryApi } from '../services/batteryApi.js'
 import { batteryPlanApi } from '../services/batteryPlanApi.js'
@@ -879,10 +886,13 @@ const { formatTimeDisplay } = useFormatting()
 
 // The owner's usage boosts (extra use they said they'd have, see utils/usageBoosts.js): the ones not yet over, marked on the
 // shown day's chart, listed above it, and drawn on the 7-day overview. Read here so they show without opening the editor.
-const { usageBoosts, loadSettings: loadDeviceSettings } = useDeviceSettings()
+const { usageBoosts, batteryOverrides, loadSettings: loadDeviceSettings, reloadSettings: reloadDeviceSettings } = useDeviceSettings()
 loadDeviceSettings()
 const liveBoosts = computed(() => currentBoosts(usageBoosts.value, now.value))
 const boostBands = computed(() => boostBandsForDay(liveBoosts.value, dateString.value))
+// The owner's quick battery overrides (utils/batteryOverrides.js): the ones not yet over, marked on the shown day's chart. The
+// banner and the quick actions are in BatteryOverrideBar, which reads the same settings.
+const overrideBands = computed(() => overrideBandsForDay(currentOverrides(batteryOverrides.value, now.value), dateString.value))
 const boostNotices = computed(() => liveBoosts.value.map(boost => ({
   key: boost.id,
   text: boostNoticeText(boost, formatTimeDisplay, now.value)
@@ -1073,6 +1083,11 @@ async function initializeSignalR() {
       loadVppEvents()
     })
 
+    // The device settings changed, possibly on another device (an override set or cancelled there): read them again
+    signalR.on('device-settings-changed', () => {
+      reloadDeviceSettings()
+    })
+
     signalR.on('battery-decisions-changed', () => {
       loadBatteryDecisions()
     })
@@ -1169,6 +1184,7 @@ function handleEditZoneFromList(ruleId) {
 const showSetupModal = ref(false)
 const showCarModal = ref(false)
 const showBoostModal = ref(false)
+const showOverrideModal = ref(false)
 // Only Auto zones plan around a usage boost, so the editor says so when there are none
 const hasAutoZone = computed(() => (rules.value || []).some(rule => rule.action === 'auto'))
 

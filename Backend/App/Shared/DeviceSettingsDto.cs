@@ -83,6 +83,14 @@ public class BatterySettingsDto
     /// Functions project, or a save drops them.
     /// </summary>
     public List<UsageBoostDto>? UsageBoosts { get; set; }
+
+    /// <summary>
+    /// The owner's quick battery overrides (2026-12-02): charge now, hold, discharge, or don't export, each for a limited
+    /// time. They win over zones, Auto and VPP events while they last. One-offs: an ended one is ignored by the app and dropped
+    /// by the Functions app. <c>null</c> or empty means none. Delivered by the device-settings change event. Keep in step with
+    /// the Functions copy, or a save drops them.
+    /// </summary>
+    public List<BatteryOverrideDto>? Overrides { get; set; }
 }
 
 /// <summary>One usage boost: <see cref="Kwh"/> used evenly between <see cref="Start"/> and <see cref="End"/>. Keep in step with the Functions copy.</summary>
@@ -151,4 +159,29 @@ public enum BoilerControlPath
     /// the fingerbot pressing the boiler's button; the relay replaced it, so a saved 1 now means the relay.
     /// </summary>
     Relay = 1
+}
+
+/// <summary>
+/// One quick battery override (owner, 2026-12-02): "Charge now for an hour", "Hold until 16:00", "Don't export today". It
+/// wins over the zones, the Auto plan and a VPP event between <see cref="Start"/> and <see cref="End"/>, and then ends by
+/// itself. Keep in step with the Functions copy, or a save drops it.
+/// </summary>
+public class BatteryOverrideDto
+{
+    public string Id { get; set; } = string.Empty;
+
+    /// <summary><c>charge</c>, <c>hold</c>, <c>discharge</c> or <c>noExport</c>.</summary>
+    public string Kind { get; set; } = string.Empty;
+
+    /// <summary>When it starts, ISO 8601 (an instant; the page writes UTC).</summary>
+    public string Start { get; set; } = string.Empty;
+
+    /// <summary>When it ends, ISO 8601, later than the start. The override expires by itself then.</summary>
+    public string End { get; set; } = string.Empty;
+
+    /// <summary>Charge: the level to charge up to (default 100). Discharge: the level to discharge down to (default the inverter's minimum). Unused by the others.</summary>
+    public double? TargetPercent { get; set; }
+
+    /// <summary>When it was made or last changed, ISO 8601. Of two that conflict in time, the newer wins.</summary>
+    public string Created { get; set; } = string.Empty;
 }

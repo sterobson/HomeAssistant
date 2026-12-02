@@ -3,6 +3,7 @@ using HomeAssistant.Devices.Batteries;
 using HomeAssistant.Devices.CarChargers;
 using HomeAssistant.Devices.Meters;
 using HomeAssistant.Services.Energy.Auto;
+using HomeAssistant.Services.Energy.Overrides;
 using HomeAssistant.Services.Energy.Vpp;
 using HomeAssistant.Shared;
 using HomeAssistant.Shared.Energy;
@@ -66,6 +67,17 @@ internal class BatteryControlService
 
     /// <summary>The usage boosts the plans were last told about (<see cref="UsageBoosts.Key"/>), to notice a change.</summary>
     private string _usageBoostsKey = string.Empty;
+
+    // The owner's quick overrides (2026-12-02). The key of those the plans were last told about, to notice a settings change
+    // that matters; the key of what was in force when a decision was last recorded (null: no pass yet), because a decision is
+    // recorded when an override starts or ends even if the commanded state does not change; the id of the charge or
+    // discharge that has reached its level; and the wake-up at the next start or end.
+    private string _overridesKey = string.Empty;
+    private string? _overrideDecisionKey;
+    private string? _overrideReachedId;
+    private IDisposable? _overrideWake;
+    private DateTimeOffset? _overrideWakeAt;
+    private string? _overrideVppWarnedKey;
 
     private VppEvent? _lastPlanEvent;
     private VppBatteryFacts? _lastPlanFacts;
@@ -183,18 +195,22 @@ internal class BatteryControlService
         {
             try
             {
-                string key = UsageBoosts.Key(UsageBoosts.Current((await _deviceSettingsPersistence.GetSettingsAsync())?.Battery?.UsageBoosts,
-                    _timeProvider.GetUtcNow()));
-                if (key == _usageBoostsKey)
+                DateTimeOffset changedAt = _timeProvider.GetUtcNow();
+                BatterySettingsDto? battery = (await _deviceSettingsPersistence.GetSettingsAsync())?.Battery;
+                string key = UsageBoosts.Key(UsageBoosts.Current(battery?.UsageBoosts, changedAt));
+                string overrides = BatteryOverrides.Key(BatteryOverrides.Current(battery?.Overrides, changedAt));
+                if (key == _usageBoostsKey && overrides == _overridesKey)
                 {
                     return;
                 }
 
+                bool overridesChanged = overrides != _overridesKey;
                 _usageBoostsKey = key;
+                _overridesKey = overrides;
                 _forceProjection = true;
                 _forceAutoPlan = true;
-                _logger.LogInformation("Usage boosts changed via device settings, re-planning");
-                await SetBatteryState("usage boosts changed");
+                _logger.LogInformation("{What} changed via device settings, re-planning", overridesChanged ? "Battery overrides" : "Usage boosts");
+                await SetBatteryState(overridesChanged ? "battery overrides changed" : "usage boosts changed");
             }
             catch (ObjectDisposedException)
             {
@@ -637,6 +653,19 @@ internal class BatteryControlService
             BatteryState zoneDesiredState = desiredHomeBatteryState;
             desiredHomeBatteryState = ApplyVppPlan(vppPlan, desiredHomeBatteryState, currentHomeBatteryState, homeBatteryChargePct, isCarCharging);
 
+            // The owner's quick overrides (2026-12-02) go last, over zones, Auto and the VPP plan alike, and before the inverter
+            // guard below, so a command an override sends is judged and held back like any other.
+            DateTimeOffset overrideNow = _timeProvider.GetUtcNow();
+            (List<BatteryOverride> overrides, double overrideFloorPercent) = await ReadOverridesAsync(overrideNow);
+            BatteryOverrideEffect overrideEffect = BatteryOverrides.At(overrides, overrideNow);
+            OverrideApplication applied = BatteryOverrideRules.Apply(overrideEffect, desiredHomeBatteryState, currentHomeBatteryState,
+                homeBatteryChargePct, isCarCharging, overrideFloorPercent, ref _overrideReachedId);
+            string overrideKey = overrideEffect.Key;
+            bool overrideChanged = overrideKey != (_overrideDecisionKey ?? "/");
+            string? overrideReason = DescribeOverride(overrideEffect, applied, overrideChanged, vppPlan, overrideNow);
+            desiredHomeBatteryState = applied.State;
+            ScheduleOverrideWake(overrides, overrideNow);
+
             // Did the inverter keep the last command? Asked on every pass, even when nothing needs sending: a command is
             // judged only 30 s after it was sent, and nothing is sent again for the same state before then.
             DateTimeOffset passAt = _timeProvider.GetUtcNow();
@@ -660,7 +689,8 @@ internal class BatteryControlService
                 _writeGuard.NoteSent(desiredHomeBatteryState, passAt);
                 ScheduleWriteGuardWake(passAt + BatteryWriteGuard.ReadBackAfter, passAt);
                 RecordDecision(desiredHomeBatteryState, zoneDesiredState, vppPlan, activeZone, zoneOwnTargetPercent,
-                    effectiveTargetPercent, homeBatteryChargePct, isCarCharging, autoSlot);
+                    effectiveTargetPercent, homeBatteryChargePct, isCarCharging, autoSlot, overrideReason);
+                _overrideDecisionKey = overrideKey;
 
                 _logger.LogInformation(
                     "Battery state changed:\n" +
@@ -689,6 +719,16 @@ internal class BatteryControlService
                 );
             }
 
+            else if (overrideChanged)
+            {
+                // An override started, changed or ended without the commanded state changing (a "don't export" over self-use,
+                // a hold while the car had already stopped the battery, a cancel that leaves things as they were): the strip
+                // still needs its row, so record it. Nothing is sent to the inverter.
+                RecordDecision(desiredHomeBatteryState, zoneDesiredState, vppPlan, activeZone, zoneOwnTargetPercent,
+                    effectiveTargetPercent, homeBatteryChargePct, isCarCharging, autoSlot, overrideReason);
+                _overrideDecisionKey = overrideKey;
+            }
+
             // The 7-day projection goes last, once the battery has been told what to do: it must never delay that.
             await UpdateProjectionAsync(resolvedZones, activeZone, homeBatteryChargePct, desiredHomeBatteryState, isCarCharging,
                 force: _forceProjection || isCarCharging != _previousIsCarCharging);
@@ -713,6 +753,99 @@ internal class BatteryControlService
         {
             _setBatteryStateSemaphore.Release();
         }
+    }
+
+    /// <summary>
+    /// The owner's quick overrides that have not ended, and the level a discharge goes down to when it names none. Reading
+    /// them must never stop a pass: unreadable settings mean none. Remembers which it saw, so a later settings change is compared
+    /// with what was really in use.
+    /// </summary>
+    private async Task<(List<BatteryOverride> Overrides, double FloorPercent)> ReadOverridesAsync(DateTimeOffset now)
+    {
+        try
+        {
+            BatterySettingsDto? battery = (await _deviceSettingsPersistence.GetSettingsAsync())?.Battery;
+            List<BatteryOverride> overrides = BatteryOverrides.Current(battery?.Overrides, now);
+            _overridesKey = BatteryOverrides.Key(overrides);
+            return (overrides, battery?.MinDischargePercent ?? VppDefaultFloorPercent);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not read the battery overrides; treating them as none");
+            return ([], VppDefaultFloorPercent);
+        }
+    }
+
+    /// <summary>
+    /// What to say in the decision record when an override is why the battery does what it does ("Charging now: your override
+    /// until 12:00"), or null when it is not (or has nothing new to say). Over a VPP export event it says so, and warns once
+    /// per event: the owner's call wins, and the event earns less or nothing.
+    /// </summary>
+    private string? DescribeOverride(BatteryOverrideEffect effect, OverrideApplication applied, bool changed, VppPlan vppPlan, DateTimeOffset now)
+    {
+        BatteryOverride? shown = effect.Mode ?? effect.NoExport;
+        if (shown == null || !(effect.Mode != null || applied.Changed || changed))
+        {
+            return null;
+        }
+
+        TimeZoneInfo zone = _timeProvider.LocalTimeZone;
+        string reason = BatteryOverrides.Reason(shown, zone, now, live: true);
+        if (vppPlan.Action == VppPlanAction.Discharge && vppPlan.Event != null && applied.State != BatteryState.ForceDischarging)
+        {
+            string at = TimeZoneInfo.ConvertTime(vppPlan.Event.Start, zone).ToString("HH:mm", CultureInfo.InvariantCulture);
+            reason += $" (instead of the VPP export event at {at})";
+            string warnKey = $"{shown.Id}|{vppPlan.Event.Start:O}";
+            if (_overrideVppWarnedKey != warnKey)
+            {
+                _overrideVppWarnedKey = warnKey;
+                _logger.LogWarning("A battery override is in force during a VPP export event: the override wins, so the event earns less or nothing ({Reason})", reason);
+            }
+        }
+
+        if (effect.Mode is { Kind: BatteryOverrideKind.Charge or BatteryOverrideKind.Discharge } mode && applied.State is BatteryState.NormalTOU or BatteryState.Stopped
+            && _overrideReachedId == mode.Id)
+        {
+            reason += mode.Kind == BatteryOverrideKind.Charge ? " (reached its level)" : " (reached its floor)";
+        }
+
+        return reason;
+    }
+
+    /// <summary>
+    /// Asks for another pass the moment an override starts or ends, so neither waits for the 10-minute check, and with the Auto
+    /// plan and the projection re-made at once, since what they were made from has just changed.
+    /// </summary>
+    private void ScheduleOverrideWake(IReadOnlyList<BatteryOverride> overrides, DateTimeOffset now)
+    {
+        DateTimeOffset? next = BatteryOverrides.NextBoundaryAfter(overrides, now);
+        if (next == _overrideWakeAt)
+        {
+            return;
+        }
+
+        _overrideWake?.Dispose();
+        _overrideWake = null;
+        _overrideWakeAt = next;
+        if (!next.HasValue)
+        {
+            return;
+        }
+
+        _overrideWake = _scheduler.Schedule(next.Value - now + TimeSpan.FromSeconds(1), async () =>
+        {
+            if (_shutdownService.ShutdownToken.IsCancellationRequested) return;
+            try
+            {
+                _forceProjection = true;
+                _forceAutoPlan = true;
+                await SetBatteryState("a battery override started or ended");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error at a battery override boundary");
+            }
+        });
     }
 
     /// <summary>A real reading of the lock select, not a blank or HA's "unavailable" / "unknown".</summary>
@@ -973,13 +1106,20 @@ internal class BatteryControlService
     /// the cause when it changed the zones' decision, or kept an export zone from exporting.
     /// </summary>
     private void RecordDecision(BatteryState state, BatteryState zoneState, VppPlan plan, ResolvedZone? activeZone,
-        double zoneOwnTargetPercent, double effectiveTargetPercent, double? soc, bool isCarCharging, PlannedSlot? autoSlot)
+        double zoneOwnTargetPercent, double effectiveTargetPercent, double? soc, bool isCarCharging, PlannedSlot? autoSlot,
+        string? overrideReason = null)
     {
         bool vppHeldAnExportZone = activeZone?.Action == BatteryZoneAction.Export && effectiveTargetPercent > zoneOwnTargetPercent
             && soc > zoneOwnTargetPercent && state != BatteryState.ForceDischarging;
         string cause;
         string reason;
-        if (state != zoneState || vppHeldAnExportZone)
+        if (overrideReason != null)
+        {
+            // The owner's override (2026-12-02) beats everything else, so it is the cause whatever the others would have said.
+            cause = "override";
+            reason = overrideReason;
+        }
+        else if (state != zoneState || vppHeldAnExportZone)
         {
             cause = "vpp";
             reason = plan.Reason;

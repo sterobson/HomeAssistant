@@ -2,7 +2,7 @@
 // batteryDecisionsPlugin). Plain functions of the canvas context and the chart's scales, so a smoke test can run them
 // against a stub context: a throw inside a Chart.js draw hook would blank the whole chart.
 
-import { isVppDecision } from './batteryDecisions.js'
+import { isOverrideDecision, isVppDecision } from './batteryDecisions.js'
 
 // The strip sits just below the plot area, in room the x axis leaves by pushing its tick labels down
 // (DECISION_STRIP_SPACE), so it never covers the zones' edge icons and a click on it never reaches the zone editor.
@@ -42,7 +42,7 @@ function segmentPixels(xScale, chartArea, segment) {
  * @param {{ left, right, top, bottom }} chartArea
  * @param {{ getPixelForValue(minutes): number }} xScale
  * @param {Array} segments - from decisionSegmentsForDay
- * @param {{ charging, discharging, stopped, selfUse, vpp, labelBackground, labelText }} colours
+ * @param {{ charging, discharging, stopped, selfUse, vpp, override, labelBackground, labelText }} colours
  */
 export function drawDecisionStrip(ctx, chartArea, xScale, segments, colours) {
   if (!Array.isArray(segments) || segments.length === 0) return
@@ -91,6 +91,33 @@ export function drawDecisionStrip(ctx, chartArea, xScale, segments, colours) {
         ctx.textAlign = 'center'
         ctx.textBaseline = 'middle'
         ctx.fillText('VPP', centerX, strip.top + height / 2 + 0.5)
+      }
+    }
+
+    if (isOverrideDecision(segment)) {
+      // The owner's override (2026-12-02): outlined in its colour with a heavy top edge, and "Override" on it when there is room,
+      // so it reads as a row of its own on the strip even when the battery did nothing different (a "don't export" over self-use).
+      const colour = colours.override || colours.vpp
+      ctx.globalAlpha = 1
+      ctx.strokeStyle = colour
+      ctx.lineWidth = 1
+      ctx.strokeRect(left + 0.5, strip.top + 0.5, Math.max(0, width - 1), height - 1)
+      ctx.lineWidth = 3
+      ctx.beginPath()
+      ctx.moveTo(left, strip.top + 1.5)
+      ctx.lineTo(right, strip.top + 1.5)
+      ctx.stroke()
+
+      ctx.font = 'bold 9px sans-serif'
+      const textWidth = ctx.measureText('Override').width
+      if (width > textWidth + 10) {
+        const centerX = left + width / 2
+        ctx.fillStyle = colours.labelBackground
+        ctx.fillRect(centerX - textWidth / 2 - 2, strip.top + 3, textWidth + 4, height - 5)
+        ctx.fillStyle = colours.labelText
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.fillText('Override', centerX, strip.top + height / 2 + 1.5)
       }
     }
   }

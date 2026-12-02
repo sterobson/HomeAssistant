@@ -138,3 +138,20 @@ describe('plannedActionColour', () => {
     expect(plannedActionColour('selfUse', colours)).toBe('grey')
   })
 })
+
+describe('drawDecisionStrip with an override', () => {
+  it('outlines an override decision in its colour and names it when there is room, even when the battery did nothing different', () => {
+    const { ctx, calls } = stubContext()
+    drawDecisionStrip(ctx, chartArea, xScale, [
+      { startMinutes: 600, endMinutes: 900, state: 'NormalTOU', cause: 'override' }
+    ], { ...colours, override: 'teal' })
+
+    expect(calls).toContainEqual(['fillText', 'Override', 790, expect.any(Number)])
+    expect(calls.filter(c => c[0] === 'set' && c[1] === 'strokeStyle').map(c => c[2])).toContain('teal')
+    // a narrow one is outlined but not labelled
+    const narrow = stubContext()
+    drawDecisionStrip(narrow.ctx, chartArea, xScale, [{ startMinutes: 600, endMinutes: 620, state: 'Stopped', cause: 'override' }], { ...colours, override: 'teal' })
+    expect(narrow.calls.some(c => c[0] === 'fillText')).toBe(false)
+    expect(narrow.calls.some(c => c[0] === 'strokeRect')).toBe(true)
+  })
+})

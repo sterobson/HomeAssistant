@@ -395,6 +395,30 @@ day** (`canGoToNextDay`); on a future day the Energy view shows the forecast sol
 as the history's is) in hours with no real figure. Prices past the day Octopus has published are empty on the Battery
 chart, though the projection assumed the last known day's pattern. `GET vpp-events` is now always asked for 31 days back
 to 9 ahead (`vppEventsPageRange`; the API's default stops 2 days ahead), so a future day's bands show.
+**Battery overrides** (owner, 2026-12-02; built, not yet deployed or tried on a real inverter, checked in the browser against a stub API at
+375x812 and desktop size): quick "take over the battery for a while" actions that end by themselves. Four kinds (`charge`, `hold`, `discharge`,
+`noExport`), saved in the device settings as `battery.overrides` (`{ id, kind, start, end, targetPercent?, created }`). The app follows them over zones,
+Auto and VPP events, records each as cause `override`, and re-plans at once (CLAUDE.md → "Quick battery overrides"). On the battery page:
+- **[BatteryOverrideBar.vue](src/components/BatteryOverrideBar.vue)** sits above the chart (not on the yearly or monthly views): a **banner** for each override
+  in force ("Charging now: your override until 13:45", with **Cancel**) and a dashed one for each still to come; then the **quick actions** *Charge for 1 hour*,
+  *Hold until…* (a time picker that opens in the same row, starting at the next whole hour, tomorrow if the time has passed), *No export today* (to midnight)
+  and *More…*. One tap saves, except where it would replace an Axle export event: then it asks first ("This replaces the VPP export event at 16:00–17:00, which
+  would earn nothing while it lasts." **Go ahead** / **Keep the event**) and the banner repeats the warning. A line under the actions says what was set and
+  which override it replaced, trimmed or split ("Hold until 16:00 pauses for this, then carries on"). Discharge is only in the editor.
+- **[BatteryOverrideModal.vue](src/components/BatteryOverrideModal.vue)** (*More…*, `zIndex` prop, base 1000): the list (**Edit**, **Cancel override**) and a form: the kind, a
+  level for charge and discharge (blank = 100%, and the inverter's minimum), *Starts* now or at a set time, *Ends* after hours and minutes or at a set time, with a
+  preview, the same conflict and VPP notes before saving, and validation in sentence case (end in the future, no later than the end of the last prediction day).
+- **On the chart** ([BatteryChart.vue](src/components/BatteryChart.vue), `overrideBands` prop, `batteryOverrides` plugin; draw-only, on the Battery %, Energy and hourly Cost
+  charts): a teal band with solid edges and a pill naming it ("Hold", "Charge to 80%", "Don't export"). **On the decision strip**
+  ([utils/batteryDecisionsCanvas.js](src/utils/batteryDecisionsCanvas.js)): an override decision (`cause: 'override'`) is outlined in teal with a heavy top edge and
+  "Override" on it when there is room, even when the battery did nothing different; its tooltip adds "(your override)" and the app's reason.
+- **Rules** are in [utils/batteryOverrides.js](src/utils/batteryOverrides.js) (tested): reading and sorting, `effectAt` (the same rule as the app's `BatteryOverrides.At`),
+  `addOverride` (newest wins, with the wording), `validateOverride`, the quick-action builders, form conversions on the house's clock (reusing
+  `wallTimeToInstant` from `usageBoosts.js`), the words (`bannerText`, `describeOverride`), `vppEventsInTheWay` (any kind but discharge, export events that earn) and
+  `overrideBandsForDay`. A finished override is never listed or saved (`overridesForSave`).
+- **Saving** is `changeBatteryOverrides(change)` in `useDeviceSettings`: it **fetches the settings afresh first** (`reloadSettings`), hands the current list to
+  `change`, and saves the result merged into the blob, so an override cancelled on another device is not brought back by a stale tab. The page also listens for
+  `device-settings-changed` and reloads the settings, so a change made elsewhere shows at once.
 **Usage boosts** (owner, 2026-12-02; built, not yet deployed or tried on a real house, checked in the browser against a stub API
 at 375x812 and desktop size): a one-off amount of extra use ("4 kWh between 16:00 and 18:00 today") that the planner and the
 prediction take into account. The **Add usage boost** button in the row under the chart opens

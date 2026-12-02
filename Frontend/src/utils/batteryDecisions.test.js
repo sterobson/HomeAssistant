@@ -4,6 +4,7 @@ import {
   decisionStateLabel,
   decisionTooltipLines,
   decisionsQueryRange,
+  isOverrideDecision,
   isVppDecision,
   localDayWindow,
   normaliseBatteryPlan,
@@ -328,5 +329,20 @@ describe('planLinesForDay', () => {
     expect(planLinesForDay(p, '2026-12-01')).toBeNull()
     expect(planLinesForDay(p, '2026-12-03')).toBeNull()
     expect(planLinesForDay(null, '2026-12-02')).toBeNull()
+  })
+})
+
+describe('override decisions', () => {
+  it('are recognised and named in the strip tooltip', () => {
+    const segments = decisionSegmentsForDay(
+      decisions(decision('2026-12-02T12:00:00Z', 'Stopped', 'override', { reason: 'Holding now: your override until 16:00' })),
+      '2026-12-02', new Date('2026-12-02T13:00:00Z'))
+    expect(isOverrideDecision(segments[0])).toBe(true)
+    expect(isOverrideDecision({ cause: 'zone' })).toBe(false)
+    expect(decisionTooltipLines(segments[0], '2026-12-02')).toEqual([
+      'Holding (battery stopped) (your override)',
+      'Since 12:00',
+      'Holding now: your override until 16:00'
+    ])
   })
 })

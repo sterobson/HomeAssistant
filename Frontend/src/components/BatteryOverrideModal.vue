@@ -1,0 +1,639 @@
+<template>
+  <div class="override-overlay" :style="{ zIndex }" @click.self="emit('close')">
+    <div class="override-modal" role="dialog" aria-modal="true" aria-label="Battery overrides">
+      <div class="override-header">
+        <h3>Battery overrides</h3>
+        <button class="close-btn" aria-label="Close" @click="emit('close')">
+          <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor">
+            <path d="M4.646 4.646a.5.5 0 01.708 0L10 9.293l4.646-4.647a.5.5 0 01.708.708L10.707 10l4.647 4.646a.5.5 0 01-.708.708L10 10.707l-4.646 4.647a.5.5 0 01-.708-.708L9.293 10 4.646 5.354a.5.5 0 010-.708z"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="override-body">
+        <p class="override-intro">
+          Take over the battery for a while: charge it, hold it, discharge it, or stop it exporting. An override wins over your zones,
+          Auto and an Axle export event, ends by itself, and can be cancelled at any time. If two disagree, the newest wins.
+        </p>
+
+        <p v-if="loadFailed" class="error-text" role="alert">
+          The settings couldn't be loaded, so changes can't be saved yet. Close this and try again.
+        </p>
+
+        <ul v-if="current.length > 0" class="override-list" aria-label="Current overrides">
+          <li v-for="item in current" :key="item.id" class="override-item" :class="{ editing: editingId === item.id }">
+            <div class="override-summary">
+              <span class="override-text">{{ describeOverride(item, formatTimeDisplay, now) }}</span>
+              <span class="override-status">{{ overrideStatusText(item, formatTimeDisplay, now) }}</span>
+            </div>
+            <div class="override-buttons">
+              <button type="button" class="small-btn" :disabled="saving" @click="startEdit(item)">Edit</button>
+              <button type="button" class="small-btn danger" :disabled="saving" @click="cancelOverride(item)">Cancel override</button>
+            </div>
+          </li>
+        </ul>
+        <p v-else-if="!editing" class="none-yet">No overrides set.</p>
+
+        <form v-if="editing" class="editor" novalidate @submit.prevent="applyEdit">
+          <h4 class="editor-title">{{ editingIsNew ? 'Add override' : 'Edit override' }}</h4>
+
+          <fieldset class="field-group">
+            <legend class="field-label">What should the battery do?</legend>
+            <label v-for="kind in OVERRIDE_KINDS" :key="kind" class="choice">
+              <input v-model="draft.kind" type="radio" name="override-kind" :value="kind" />
+              <span class="choice-text">
+                <span class="choice-title">{{ KIND_LABELS[kind] }}</span>
+                <span class="choice-help">{{ KIND_HELP[kind] }}</span>
+              </span>
+            </label>
+          </fieldset>
+
+          <label v-if="draft.kind === 'charge' || draft.kind === 'discharge'" class="field">
+            <span>{{ draft.kind === 'charge' ? 'Charge up to (%)' : 'Discharge down to (%)' }}</span>
+            <input v-model="draft.target" type="number" min="0" max="100" step="1" inputmode="numeric"
+              :placeholder="draft.kind === 'charge' ? '100' : 'The inverter minimum'" aria-label="Level in percent" />
+          </label>
+
+          <fieldset class="field-group">
+            <legend class="field-label">Starts</legend>
+            <div class="segmented" role="radiogroup" aria-label="When it starts">
+              <label :class="{ on: draft.startMode === 'now' }"><input v-model="draft.startMode" type="radio" value="now" :disabled="!editingIsNew" /> Now</label>
+              <label :class="{ on: draft.startMode === 'later' }"><input v-model="draft.startMode" type="radio" value="later" /> At a set time</label>
+            </div>
+            <div v-if="draft.startMode === 'later'" class="field-row">
+              <input v-model="draft.startDate" type="date" :min="minDate" :max="maxDate" required aria-label="Start date" />
+              <input v-model="draft.startTime" type="time" required aria-label="Start time" />
+            </div>
+          </fieldset>
+
+          <fieldset class="field-group">
+            <legend class="field-label">Ends</legend>
+            <div class="segmented" role="radiogroup" aria-label="When it ends">
+              <label :class="{ on: draft.endMode === 'for' }"><input v-model="draft.endMode" type="radio" value="for" /> After a while</label>
+              <label :class="{ on: draft.endMode === 'until' }"><input v-model="draft.endMode" type="radio" value="until" /> At a set time</label>
+            </div>
+            <div v-if="draft.endMode === 'for'" class="field-row duration">
+              <label class="inline-field"><input v-model="draft.durationHours" type="number" min="0" max="168" step="1" inputmode="numeric" aria-label="Hours" /> hours</label>
+              <label class="inline-field"><input v-model="draft.durationMinutes" type="number" min="0" max="59" step="5" inputmode="numeric" aria-label="Minutes" /> minutes</label>
+            </div>
+            <div v-else class="field-row">
+              <input v-model="draft.endDate" type="date" :min="minDate" :max="maxDate" required aria-label="End date" />
+              <input v-model="draft.endTime" type="time" required aria-label="End time" />
+            </div>
+          </fieldset>
+
+          <p v-if="draftError" class="error-text" role="alert">{{ draftError }}</p>
+          <p v-else-if="previewText" class="field-note preview">{{ previewText }}</p>
+          <p v-if="!draftError && conflictText" class="field-note conflict" data-testid="conflict-note">{{ conflictText }}</p>
+          <p v-if="!draftError && vppText" class="field-note warning" role="alert" data-testid="vpp-warning">{{ vppText }}</p>
+
+          <div class="editor-actions">
+            <button type="button" class="btn btn-secondary" :disabled="saving" @click="cancelEdit">Cancel</button>
+            <button type="submit" class="btn btn-primary" :disabled="saving || !!draftError || loadFailed">
+              {{ saving ? 'Saving…' : editingIsNew ? 'Add override' : 'Save changes' }}
+            </button>
+          </div>
+        </form>
+
+        <button v-else type="button" class="add-btn" :disabled="saving || loadFailed" @click="startAdd">Add override</button>
+
+        <p v-if="note" class="note-text" role="status">{{ note }}</p>
+        <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+      </div>
+
+      <div class="override-actions">
+        <button type="button" class="btn btn-secondary" @click="emit('close')">Close</button>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { useDeviceSettings } from '../composables/useDeviceSettings.js'
+import { useFormatting } from '../composables/useFormatting.js'
+import {
+  addOverride,
+  conflictingOverrides,
+  currentOverrides,
+  defaultOverrideForm,
+  describeOverride,
+  formToOverride,
+  KIND_HELP,
+  KIND_LABELS,
+  newOverrideId,
+  OVERRIDE_KINDS,
+  overrideDateRange,
+  overrideStatusText,
+  overrideToForm,
+  validateOverride,
+  vppEventsInTheWay,
+  vppWarningText,
+  withoutOverride
+} from '../utils/batteryOverrides.js'
+
+// The "Battery overrides" editor (owner, 2026-12-02): the details behind the quick actions on the battery page, and the list
+// of what is set, with edit and cancel. Each add, edit or cancel is saved at once, so the app hears of it straight away.
+const props = defineProps({
+  // Opened from the battery page, so the base modal level; raise it by 100 when opened from another modal.
+  zIndex: { type: Number, default: 1000 },
+  // The Axle events as the page holds them, to warn before one is replaced
+  vppEvents: { type: Array, default: () => [] }
+})
+
+const emit = defineEmits(['close'])
+
+const { batteryOverrides, loadSettings, changeBatteryOverrides, error: settingsError } = useDeviceSettings()
+const { formatTimeDisplay } = useFormatting()
+
+const saving = ref(false)
+const error = ref('')
+const note = ref('')
+const loadFailed = ref(false)
+
+const now = ref(new Date())
+let timer = null
+
+const draft = reactive(defaultOverrideForm(new Date()))
+const editing = ref(false)
+const editingId = ref('')
+const editingIsNew = ref(false)
+
+onMounted(async () => {
+  timer = setInterval(() => { now.value = new Date() }, 30000)
+  await loadSettings()
+  // A failed load leaves nothing, or only an old saved copy: saving then could replace what the server holds.
+  loadFailed.value = !!settingsError.value
+})
+
+onUnmounted(() => clearInterval(timer))
+
+const current = computed(() => currentOverrides(batteryOverrides.value, now.value))
+
+const minDate = computed(() => overrideDateRange(now.value).min)
+const maxDate = computed(() => overrideDateRange(now.value).max)
+
+const loadDraft = (form) => Object.assign(draft, form)
+
+const startAdd = () => {
+  error.value = ''
+  note.value = ''
+  loadDraft(defaultOverrideForm(new Date()))
+  editingId.value = ''
+  editingIsNew.value = true
+  editing.value = true
+}
+
+const startEdit = (item) => {
+  error.value = ''
+  note.value = ''
+  loadDraft(overrideToForm(item))
+  editingId.value = item.id
+  editingIsNew.value = false
+  editing.value = true
+}
+
+const cancelEdit = () => {
+  editing.value = false
+  editingId.value = ''
+}
+
+// A new one takes its id when saved; an edit keeps its own
+const draftOverride = computed(() => formToOverride(draft, now.value))
+const draftError = computed(() => validateOverride(draftOverride.value, now.value))
+
+const previewText = computed(() => {
+  const o = draftOverride.value
+  if (!o.start || !o.end || draftError.value) return ''
+  return `${describeOverride(o, formatTimeDisplay, now.value)}.`
+})
+
+// Which of the others this would replace, trim or split: the newest wins, and it says so before saving
+const conflictText = computed(() => {
+  const o = { ...draftOverride.value, id: draft.id }
+  if (!o.start || !o.end) return ''
+  const others = batteryOverrides.value.filter(b => b.id !== draft.id)
+  if (conflictingOverrides(current.value.filter(b => b.id !== draft.id), o).length === 0) return ''
+  const { notes } = addOverride(others, o, now.value, { formatTime: formatTimeDisplay })
+  return `The newest wins. ${notes.join('. ')}.`
+})
+
+const vppText = computed(() => {
+  const o = draftOverride.value
+  if (!o.start || !o.end) return ''
+  return vppWarningText(vppEventsInTheWay(o, props.vppEvents, now.value), formatTimeDisplay, now.value)
+})
+
+async function persist(change) {
+  saving.value = true
+  error.value = ''
+  try {
+    const result = await changeBatteryOverrides(change)
+    now.value = new Date()
+    return result
+  } catch (err) {
+    error.value = err.message || 'The override was not saved.'
+    return null
+  } finally {
+    saving.value = false
+  }
+}
+
+async function applyEdit() {
+  if (draftError.value) return
+  const asked = { ...draftOverride.value, id: draft.id || newOverrideId() }
+  const result = await persist(list => addOverride(list, asked, new Date(), { formatTime: formatTimeDisplay }))
+  if (result) {
+    note.value = result.notes.length > 0 ? `${result.notes.join('. ')}.` : ''
+    cancelEdit()
+  }
+}
+
+async function cancelOverride(item) {
+  const result = await persist(list => ({ list: withoutOverride(list, item.id), notes: [] }))
+  if (result && editingId.value === item.id) cancelEdit()
+}
+</script>
+
+<style scoped>
+.override-overlay {
+  position: fixed;
+  inset: 0;
+  background-color: var(--overlay);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: max(1rem, var(--safe-top)) max(1rem, var(--safe-right)) max(1rem, var(--safe-bottom)) max(1rem, var(--safe-left));
+  animation: fadeIn 0.2s;
+  cursor: default;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.override-modal {
+  background: var(--bg-secondary);
+  border-radius: 12px;
+  box-shadow: 0 8px 32px var(--shadow-md);
+  width: 100%;
+  max-width: 480px;
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  animation: slideUp 0.3s;
+}
+
+@keyframes slideUp {
+  from { transform: translateY(20px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+
+.override-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1.25rem 1.5rem;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.override-header h3 {
+  font-size: 1.25rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin: 0;
+}
+
+.close-btn {
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: var(--icon-color);
+  padding: 0.25rem;
+  display: flex;
+  border-radius: 4px;
+  flex: 0 0 auto;
+}
+
+.close-btn:hover {
+  background-color: var(--hover-bg);
+}
+
+.override-body {
+  padding: 1rem 1.5rem;
+  overflow-y: auto;
+  flex: 1 1 auto;
+}
+
+.override-intro {
+  margin: 0 0 0.75rem;
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+}
+
+.none-yet {
+  margin: 0 0 0.75rem;
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.override-list {
+  list-style: none;
+  margin: 0 0 0.75rem;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.override-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.6rem 0.75rem;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+}
+
+.override-item.editing {
+  border-color: var(--color-primary);
+}
+
+.override-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.override-text {
+  color: var(--text-primary);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.override-status {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.override-buttons {
+  display: flex;
+  gap: 0.4rem;
+  flex: 0 0 auto;
+}
+
+.small-btn,
+.add-btn {
+  padding: 0.4rem 0.7rem;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.add-btn {
+  padding: 0.5rem 0.75rem;
+  font-size: 0.9rem;
+}
+
+.small-btn:hover,
+.add-btn:hover {
+  background-color: var(--hover-bg);
+}
+
+.small-btn.danger {
+  color: var(--color-danger, #e74c3c);
+}
+
+.small-btn:disabled,
+.add-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.editor {
+  padding: 0.75rem;
+  margin-bottom: 0.5rem;
+  background: var(--bg-primary);
+  border: 1px solid var(--color-primary);
+  border-radius: 8px;
+}
+
+.editor-title {
+  margin: 0 0 0.6rem;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.field,
+.field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin: 0.75rem 0 0;
+  padding: 0;
+  border: none;
+  min-width: 0;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.field-label {
+  padding: 0;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.4rem 0.5rem;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.choice:has(input:checked) {
+  border-color: #16a085;
+}
+
+.choice input {
+  margin-top: 0.2rem;
+}
+
+.choice-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+}
+
+.choice-title {
+  font-size: 0.9rem;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.choice-help {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.segmented {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.segmented label {
+  flex: 1 1 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  padding: 0.45rem 0.5rem;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.segmented label.on {
+  border-color: #16a085;
+}
+
+.segmented input {
+  margin: 0;
+}
+
+.field-row {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.field-row input {
+  flex: 1 1 0;
+}
+
+.inline-field {
+  flex: 1 1 0;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--text-primary);
+  font-size: 0.9rem;
+}
+
+.field input,
+.field-row input[type='date'],
+.field-row input[type='time'],
+.inline-field input {
+  padding: 0.5rem;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: 1rem;
+  min-width: 0;
+}
+
+.inline-field input {
+  width: 100%;
+}
+
+.field-note {
+  margin: 0.5rem 0 0;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.field-note.preview {
+  color: var(--text-primary);
+}
+
+.field-note.warning {
+  color: var(--color-warning, #b9770e);
+}
+
+.note-text {
+  margin: 0.5rem 0 0;
+  font-size: 0.85rem;
+  color: var(--text-primary);
+}
+
+.error-text {
+  margin: 0.5rem 0 0;
+  font-size: 0.85rem;
+  color: var(--color-danger, #e74c3c);
+}
+
+.editor-actions {
+  display: flex;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+}
+
+.override-actions {
+  display: flex;
+  gap: 0.75rem;
+  padding: 1rem 1.5rem 1.25rem;
+  border-top: 1px solid var(--border-color);
+}
+
+.btn {
+  flex: 1;
+  padding: 0.75rem;
+  border: none;
+  border-radius: 8px;
+  font-size: 0.95rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.btn-secondary {
+  background-color: var(--btn-secondary-bg);
+  color: var(--text-primary);
+}
+
+.btn-primary {
+  background-color: var(--color-primary);
+  color: white;
+}
+
+@media (max-width: 600px) {
+  .override-modal {
+    border-radius: 0;
+    max-height: calc(100vh - var(--safe-top) - var(--safe-bottom));
+    height: 100%;
+    max-width: none;
+  }
+
+  .override-body {
+    padding: 1rem;
+  }
+
+  .override-item {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .override-buttons .small-btn {
+    flex: 1;
+  }
+}
+</style>
