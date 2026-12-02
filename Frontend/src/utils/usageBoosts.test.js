@@ -10,14 +10,15 @@ import {
   describeBoostWindow,
   formToBoost,
   hasBoosts,
+  boostDateRange,
   instantToWallFields,
-  KEEP_ENDED_MS,
   MAX_BOOST_KWH,
   normaliseUsageBoosts,
   remainingKwh,
   usageBoostsForSave,
   validateBoost,
-  wallTimeToInstant
+  wallTimeToInstant,
+  withoutBoost
 } from './usageBoosts.js'
 import { BOOST_WORD, BOOST_WORD_PLURAL } from './boostWord.js'
 
@@ -90,18 +91,42 @@ describe('boosts that have ended', () => {
     expect(currentBoosts([b], new Date(NOW.getTime() - 1))).toHaveLength(1)
   })
 
-  it('are kept for an hour when saving, then dropped, and the save has the API shape', () => {
+  it('are not kept when saving, however recently they ended, and the save has the API shape', () => {
     const saved = usageBoostsForSave([
       boost('2026-12-02T06:00:00Z', '2026-12-02T08:00:00Z', 3, 'long ago'),
-      boost('2026-12-02T10:30:00Z', '2026-12-02T11:30:00Z', 2, 'recent'),
+      boost('2026-12-02T11:00:00Z', '2026-12-02T12:09:59Z', 2, 'just ended'),
+      boost('2026-12-02T11:00:00Z', '2026-12-02T12:10:00Z', 2, 'ends this instant'),
+      boost('2026-12-02T11:00:00Z', '2026-12-02T14:00:00Z', 6, 'running'),
       boost('2026-12-02T16:00:00Z', '2026-12-02T18:00:00Z', 4.256, 'later')
     ], NOW)
-    expect(saved.map(b => b.id)).toEqual(['recent', 'later'])
+    expect(saved.map(b => b.id)).toEqual(['running', 'later'])
     expect(saved[1]).toEqual({ id: 'later', kwh: 4.26, start: '2026-12-02T16:00:00.000Z', end: '2026-12-02T18:00:00.000Z' })
-    // A boost that ended exactly an hour ago is dropped
-    const edge = boost('2026-12-02T10:00:00Z', new Date(NOW.getTime() - KEEP_ENDED_MS).toISOString(), 1, 'edge')
-    expect(usageBoostsForSave([edge], NOW)).toEqual([])
     expect(usageBoostsForSave(null, NOW)).toEqual([])
+    expect(usageBoostsForSave([boost('2026-12-02T06:00:00Z', '2026-12-02T08:00:00Z')], NOW)).toEqual([])
+  })
+})
+
+describe('cancelling a boost', () => {
+  const list = [
+    boost('2026-12-02T11:00:00Z', '2026-12-02T14:00:00Z', 6, 'running'),
+    boost('2026-12-02T16:00:00Z', '2026-12-02T18:00:00Z', 4, 'later')
+  ]
+
+  it('takes a boost that has not started out of the list', () => {
+    expect(withoutBoost(list, 'later').map(b => b.id)).toEqual(['running'])
+  })
+
+  it('takes a running boost out too, so no energy is left of it to save', () => {
+    const after = withoutBoost(list, 'running')
+    expect(after.map(b => b.id)).toEqual(['later'])
+    expect(usageBoostsForSave(after, NOW).map(b => b.id)).toEqual(['later'])
+    expect(remainingKwh(list[0], NOW)).toBeGreaterThan(0)
+  })
+
+  it('leaves the list alone for an id it does not have, and copes with no list', () => {
+    expect(withoutBoost(list, 'nope')).toEqual(list)
+    expect(withoutBoost(null, 'x')).toEqual([])
+    expect(list).toHaveLength(2)
   })
 })
 
@@ -149,7 +174,17 @@ describe('validateBoost', () => {
   it('allows one already under way, and any day the prediction covers, but not beyond', () => {
     expect(validateBoost({ ...ok, start: at('2026-12-02T11:00:00Z'), end: at('2026-12-02T14:00:00Z') }, NOW)).toBe('')
     expect(validateBoost({ ...ok, start: at('2026-12-09T20:00:00Z'), end: at('2026-12-09T23:00:00Z') }, NOW)).toBe('')
-    expect(validateBoost({ ...ok, start: at('2026-12-09T23:00:00Z'), end: at('2026-12-10T01:00:00Z') }, NOW)).toMatch(/can't be after/)
+    // Running past the end of the last day is allowed: the rest is stored and counts once the prediction reaches it
+    expect(validateBoost({ ...ok, start: at('2026-12-09T23:00:00Z'), end: at('2026-12-10T01:00:00Z') }, NOW)).toBe('')
+    expect(validateBoost({ ...ok, start: at('2026-12-10T00:00:00Z'), end: at('2026-12-10T02:00:00Z') }, NOW)).toMatch(/start can't be after/)
+    expect(validateBoost({ ...ok, start: at('2026-12-10T10:00:00Z'), end: at('2026-12-10T12:00:00Z') }, NOW)).toMatch(/start can't be after/)
+  })
+
+  it('is satisfied by a boost on each of the days from today to a week ahead', () => {
+    for (let k = 0; k <= 7; k++) {
+      const day = String(2 + k).padStart(2, '0')
+      expect(validateBoost({ ...ok, start: at('2026-12-' + day + 'T16:00:00Z'), end: at('2026-12-' + day + 'T18:00:00Z') }, NOW)).toBe('')
+    }
   })
 })
 
@@ -271,5 +306,41 @@ describe("boosts on a day's chart", () => {
     expect(boostBandsForDay([], '2026-12-02')).toEqual([])
     expect(boostBandsForDay(null, '2026-12-02')).toEqual([])
     expect(boostBandsForDay([boost('2026-12-02T16:00:00Z', '2026-12-02T18:00:00Z')], '')).toEqual([])
+  })
+})
+
+describe('the dates a boost can be planned on', () => {
+  it('are today to today + 7, matching the 7-day prediction', () => {
+    expect(boostDateRange(NOW)).toEqual({ min: '2026-12-02', max: '2026-12-09' })
+  })
+
+  it("follow the house's day, not the browser's", () => {
+    // 23:30 UTC on 2 June is 00:30 BST on the 3rd
+    expect(boostDateRange(new Date('2027-06-02T23:30:00Z'))).toEqual({ min: '2027-06-03', max: '2027-06-10' })
+  })
+
+  it('cross a month end', () => {
+    expect(boostDateRange(new Date('2026-12-28T12:00:00Z'))).toEqual({ min: '2026-12-28', max: '2027-01-04' })
+  })
+})
+
+describe('several boosts, overlapping', () => {
+  it('each get a band on the day, overlapping ones side by side in time', () => {
+    const bands = boostBandsForDay([
+      boost('2026-12-02T16:00:00Z', '2026-12-02T18:00:00Z', 4, 'a'),
+      boost('2026-12-02T17:00:00Z', '2026-12-02T19:00:00Z', 6, 'b'),
+      boost('2026-12-02T08:00:00Z', '2026-12-02T09:00:00Z', 1, 'c')
+    ], '2026-12-02')
+    expect(bands.map(b => [b.id, b.startMinutes, b.endMinutes])).toEqual([['a', 960, 1080], ['b', 1020, 1140], ['c', 480, 540]])
+  })
+
+  it('all stay in the list after one of them is cancelled', () => {
+    const list = [
+      boost('2026-12-02T16:00:00Z', '2026-12-02T18:00:00Z', 4, 'a'),
+      boost('2026-12-02T17:00:00Z', '2026-12-02T19:00:00Z', 6, 'b'),
+      boost('2026-12-02T17:30:00Z', '2026-12-02T18:00:00Z', 1, 'c')
+    ]
+    expect(usageBoostsForSave(withoutBoost(list, 'b'), NOW).map(b => b.id)).toEqual(['a', 'c'])
+    expect(currentBoosts(list, NOW)).toHaveLength(3)
   })
 })

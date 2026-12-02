@@ -25,9 +25,6 @@ export const MAX_BOOST_KWH = 100
 /** A boost lasts at most a day: it is for a short while, not a change in habits (that is what average use is for). */
 export const MAX_BOOST_HOURS = 24
 
-/** How long a boost that has ended is kept in the settings before the next save drops it. */
-export const KEEP_ENDED_MS = 60 * 60 * 1000
-
 const HOUR_MS = 3600000
 
 let counter = 0
@@ -71,16 +68,28 @@ export const currentBoosts = (boosts, now = new Date()) =>
 export const hasBoosts = (boosts, now = new Date()) => currentBoosts(boosts, now).length > 0
 
 /**
- * What to save: the boosts that have not ended, or ended less than an hour ago, in the shape the API takes. Older ones
- * are dropped, so the list does not grow without bound; the app ignores an ended boost anyway.
+ * What to save: the boosts that have not ended, in the shape the API takes. A boost that has ended is not kept, no history
+ * (owner, 2026-12-02); the Functions app drops ended ones from what it stores too, so one disappears even if nobody saves.
  */
 export function usageBoostsForSave(boosts, now = new Date()) {
-  const keepAfter = now.getTime() - KEEP_ENDED_MS
   return (Array.isArray(boosts) ? boosts : [])
-    .filter(b => b && b.end instanceof Date && b.start instanceof Date && b.end.getTime() > keepAfter)
+    .filter(b => b && b.end instanceof Date && b.start instanceof Date && b.end > now)
     .sort((a, b) => a.start - b.start || a.end - b.end)
     .map(b => ({ id: b.id, kwh: Math.round(b.kwh * 100) / 100, start: b.start.toISOString(), end: b.end.toISOString() }))
 }
+
+/** The boosts without the one with this id: cancelling it, whether it has started or not, which takes any energy it had left out of the plan. */
+export const withoutBoost = (boosts, id) => (Array.isArray(boosts) ? boosts : []).filter(b => b.id !== id)
+
+/**
+ * The days the date pickers offer: today to the last day the 7-day prediction covers (today + 7). A boost can be planned
+ * that far ahead; one that runs past the end of that day is stored whole and counts only the part the prediction covers.
+ * @returns {{ min: string, max: string }} 'YYYY-MM-DD'
+ */
+export const boostDateRange = (now = new Date(), timeZone = HOUSE_TIME_ZONE) => ({
+  min: wallClock(now, timeZone).date,
+  max: lastProjectionDay(now, timeZone)
+})
 
 /** A new boost's id. */
 export const newBoostId = () => makeId()
@@ -98,8 +107,9 @@ export function validateBoost(boost, now = new Date(), timeZone = HOUSE_TIME_ZON
   if (end <= start) return 'The end must be after the start.'
   if ((end - start) / HOUR_MS > MAX_BOOST_HOURS) return `A ${BOOST_WORD} can last at most ${MAX_BOOST_HOURS} hours.`
   if (end <= now) return 'The end must be in the future.'
+  // It may run past the end of the last day (the part beyond is stored and counts once the prediction reaches it), but must start inside
   const last = localDayWindow(lastProjectionDay(now, timeZone), timeZone)
-  if (last && end > last.end) return `The end can't be after the last day the prediction covers.`
+  if (last && start >= last.end) return `The start can't be after the last day the prediction covers.`
   return ''
 }
 

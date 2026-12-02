@@ -386,11 +386,11 @@ way and how much is left, **Edit** and **Cancel boost**), and a form for the ene
 defaulting to today and the next whole hour, for an hour, and allowing today to the last day the prediction covers. Moving the
 start moves the end with it. Unlike the car's list, each add, edit or cancel is **saved at once** to `battery.usageBoosts` in the
 device settings (`saveUsageBoosts` in `useDeviceSettings`, which merges into the loaded blob), because the app re-plans at
-that moment; the same save drops boosts that ended more than an hour ago. The modal says whether an Auto zone exists: "Auto zones
+that moment. **Cancel boost** works before a boost starts and while it runs (its remaining energy leaves the plan at once, `withoutBoost`). Many can be planned and they may overlap (their energy adds up in the shared slots, in the app). A boost that has ended disappears by itself: it is not listed, not marked and not saved (`usageBoostsForSave` leaves it out; the Functions app drops it from storage too). The date pickers offer today to today + 7 (`boostDateRange`); a boost may run past the end of that last day, and what is beyond the prediction is stored and counts once the prediction reaches it. The modal says whether an Auto zone exists: "Auto zones
 plan around boosts: the battery keeps or buys charge for them." or, with none, "Only Auto zones plan around boosts; the
 prediction still includes it." (`hasAutoZone` from the page's rules). All the rules are in
 [utils/usageBoosts.js](src/utils/usageBoosts.js) (tested): reading and sorting (`normaliseUsageBoosts`), validation (energy
-above 0 and at most 100 kWh, an end after the start and in the future, at most 24 hours, not past the prediction's last day),
+above 0 and at most 100 kWh, an end after the start and in the future, at most 24 hours, not starting after the prediction's last day),
 the wall-clock fields to instants on the house's clock (`wallTimeToInstant`, right across a clock change; the form is never in
 the browser's zone), the descriptions ("Today 16:00–18:00") and `boostBandsForDay`. The page marks each boost on the day chart
 as a faint pink band with its energy in a pill at the foot ([BatteryChart.vue](src/components/BatteryChart.vue), `boostBands` prop,

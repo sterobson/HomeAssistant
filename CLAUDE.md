@@ -641,9 +641,16 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   today"; built, not yet deployed or tried on a real house): the owner tells the planner about extra use ahead. A boost is
   a one-off: `{ id, kwh, start, end }` (ISO instants) in the device setting **`battery.usageBoosts`** (chosen over the battery
   rules: it is a short-lived list that needs no zone resolution, the app already hears of it through the
-  "device-settings-changed" event, and `BatterySetupModal` now keeps the rest of `battery` when it saves). The page prunes
-  boosts that ended more than an hour ago on each save; the app ignores an ended one whatever is stored
-  (`UsageBoosts.Current`). `AutoPlanService.BuildSlotsWithCar` adds each boost's energy to the slots it covers, evenly over
+  "device-settings-changed" event, and `BatterySetupModal` now keeps the rest of `battery` when it saves). Owner's
+  rules, added the same day: **cancel at any time**, before it starts or while it runs (a running one's remaining energy leaves the plan
+  at once: the settings change forces an immediate re-plan of the Auto plan and the projection); **a finished boost disappears by
+  itself, no history**: the app ignores an ended one (`UsageBoosts.Current`), the page never saves one, and the Functions app drops ended
+  (and unreadable) ones from the stored blob itself, on the next read or save of the device settings (`UsageBoostRetention`; on a
+  read it writes back only if nobody saved in between, by ETag), which the NetDaemon app makes at least every 10 minutes;
+  **many at once, overlapping allowed** (energy adds in the slots they share); **up to a week ahead**, today to today + 7, matching
+  the projection, and a boost past the projection's horizon is stored but counts only once its slots are inside it (one across the
+  end counts the part inside). `BatteryControlService` remembers the boosts each pass plans with (`NoteUsageBoostsAsync`) so that
+  cancelling the only boost that was there when the app started is still seen as a change. `AutoPlanService.BuildSlotsWithCar` adds each boost's energy to the slots it covers, evenly over
   the time (`UsageBoost.KwhBetween`, so one already under way counts only what is left of it from now), divided by
   `AutoPlanner.LoadMargin` as the car's is so the planned use holds exactly the boost's kWh, and records it in
   `AutoSlot.BoostKwh` (and the boost's whole size in `BoostTotalKwh`). **Both** the plan the controller follows and the

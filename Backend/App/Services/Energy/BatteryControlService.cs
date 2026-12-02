@@ -508,6 +508,8 @@ internal class BatteryControlService
                 effectiveTargetPercent = _graduatedInitialPercent.Value + (activeZone.TargetPercent - _graduatedInitialPercent.Value) * progress;
             }
 
+            await NoteUsageBoostsAsync();
+
             // An Axle VPP event: while one is coming the zones may not export what it needs, and the plan may charge or
             // hold the battery for it; while an export event runs, it discharges whatever the zones say.
             VppPlan vppPlan = await BuildVppPlanAsync(homeBatteryChargePct);
@@ -809,6 +811,24 @@ internal class BatteryControlService
 
     private static string? InverterKey(InverterStatusDto? status) =>
         status == null ? null : $"{status.Locked}|{status.IgnoringCommands}|{status.LockState}|{status.Wanted}|{status.Reads}|{status.Since}";
+
+    /// <summary>
+    /// Remembers which usage boosts this pass plans with, so a later settings change is compared with what was really in use.
+    /// Without it the first change after a start is compared with "none": cancelling the only boost, which was there when the
+    /// app started, would look like no change and no re-plan would be forced.
+    /// </summary>
+    private async Task NoteUsageBoostsAsync()
+    {
+        try
+        {
+            _usageBoostsKey = UsageBoosts.Key(UsageBoosts.Current((await _deviceSettingsPersistence.GetSettingsAsync())?.Battery?.UsageBoosts,
+                _timeProvider.GetUtcNow()));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Could not read the usage boosts to remember them");
+        }
+    }
 
     private async Task<VppPlan> BuildVppPlanAsync(double? stateOfChargePercent)
     {

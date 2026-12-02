@@ -39,7 +39,7 @@
         </ul>
         <p v-else-if="!editing" class="none-yet">No usage {{ BOOST_WORD_PLURAL }} set.</p>
 
-        <form v-if="editing" class="editor" @submit.prevent="applyEdit">
+        <form v-if="editing" class="editor" novalidate @submit.prevent="applyEdit">
           <h4 class="editor-title">{{ editingIsNew ? `Add usage ${BOOST_WORD}` : `Edit usage ${BOOST_WORD}` }}</h4>
 
           <label class="field">
@@ -90,9 +90,9 @@
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useDeviceSettings } from '../composables/useDeviceSettings.js'
 import { useFormatting } from '../composables/useFormatting.js'
-import { lastProjectionDay } from '../utils/projection.js'
 import { BOOST_WORD, BOOST_WORD_PLURAL } from '../utils/boostWord.js'
 import {
+  boostDateRange,
   boostEnergyText,
   boostStatus,
   boostToForm,
@@ -104,9 +104,9 @@ import {
   MAX_BOOST_KWH,
   newBoostId,
   remainingKwh,
-  validateBoost
+  validateBoost,
+  withoutBoost
 } from '../utils/usageBoosts.js'
-import { wallClock } from '../utils/vppEvents.js'
 
 // The "Usage boosts" editor (owner, 2026-12-02): extra energy the house will use at a known time, which the Auto plan
 // and the 7-day prediction take into account. One-offs: each ends by itself. Unlike the car's windows, each add, edit
@@ -157,9 +157,9 @@ const statusText = (boost) => {
     : 'Not started yet'
 }
 
-// The dates the pickers offer: today to the last day the prediction covers
-const minDate = computed(() => wallClock(now.value).date)
-const maxDate = computed(() => lastProjectionDay(now.value))
+// The dates the pickers offer: today to the last day the prediction covers (today + 7)
+const minDate = computed(() => boostDateRange(now.value).min)
+const maxDate = computed(() => boostDateRange(now.value).max)
 
 const draftBoost = computed(() => formToBoost(draft))
 // Shown only for what can be wrong while typing; the same check stops the save button.
@@ -246,7 +246,7 @@ async function applyEdit() {
 }
 
 async function cancelBoost(boost) {
-  if (await persist(usageBoosts.value.filter(b => b.id !== boost.id)) && editingId.value === boost.id) cancelEdit()
+  if (await persist(withoutBoost(usageBoosts.value, boost.id)) && editingId.value === boost.id) cancelEdit()
 }
 </script>
 

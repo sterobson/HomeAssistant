@@ -70,3 +70,28 @@ describe("the owner's usage boosts in the projection", () => {
     expect(outlookTooltipLines({ slot: projectionOf([point('2026-12-02T16:00:00Z')]).slots[0], x: 0, y: 50 }).some(l => l.includes('boost'))).toBe(false)
   })
 })
+
+describe('several usage boosts, and ones beyond the prediction', () => {
+  const raw = run(START, 12, i => ({ loadKwh: 0.5 + (i === 4 ? 3 : 0), boostKwh: i === 4 ? 3 : 0 }))
+
+  it('are all marked on the overview, overlapping ones too', () => {
+    const boosts = [
+      { id: 'a', kwh: 4, start: new Date('2026-12-02T16:00:00Z'), end: new Date('2026-12-02T18:00:00Z') },
+      { id: 'b', kwh: 6, start: new Date('2026-12-02T17:00:00Z'), end: new Date('2026-12-02T19:00:00Z') },
+      { id: 'c', kwh: 1, start: new Date('2026-12-02T17:30:00Z'), end: new Date('2026-12-02T18:00:00Z') }
+    ]
+    expect(outlookModel(projectionOf(raw), [], 50, NOW, undefined, boosts).boostBands.map(b => b.id)).toEqual(['a', 'b', 'c'])
+  })
+
+  it('are not marked until the prediction reaches them, and the part inside is', () => {
+    const beyond = { id: 'far', kwh: 4, start: new Date('2026-12-10T10:00:00Z'), end: new Date('2026-12-10T12:00:00Z') }
+    const across = { id: 'edge', kwh: 4, start: new Date('2026-12-09T23:00:00Z'), end: new Date('2026-12-10T01:00:00Z') }
+    const bands = outlookModel(projectionOf(raw), [], 50, NOW, undefined, [beyond, across]).boostBands
+    expect(bands.map(b => b.id)).toEqual(['edge'])
+    // Only up to the end of the 9th is drawn
+    expect(bands[0].endMs).toBe(Date.parse('2026-12-10T00:00:00Z'))
+    // Two days on, the far one is inside
+    const later = new Date('2026-12-05T12:10:00Z')
+    expect(outlookModel(projectionOf(run(Date.parse('2026-12-05T12:00:00Z'), 12)), [], 50, later, undefined, [beyond]).boostBands.map(b => b.id)).toEqual(['far'])
+  })
+})
