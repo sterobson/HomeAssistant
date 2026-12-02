@@ -188,7 +188,7 @@ public sealed class ExpectedCarChargingTests
     }
 
     [TestMethod]
-    public void WhereADispatchOrARunningChargeAlreadyCoversASlot_TheWindowAddsNothing()
+    public void WhereADispatchOrARunningChargeAlreadyCoversASlot_TheWindowStillAddsItsEnergyOnce()
     {
         ExpectedCarChargeDto window = Window(Days.Everyday, "23:30", "03:30", kw: 7);
         // Octopus has planned 00:00 to 01:00; the window would otherwise charge through it too.
@@ -196,22 +196,28 @@ public sealed class ExpectedCarChargingTests
 
         (List<AutoSlot> slots, List<double> car) = AutoPlanService.BuildSlotsWithCar(Request(Noon), TimeZoneInfo.Utc, 2, NoPast, NoPast, NoHours, NoHours, dispatches, [window]);
 
-        // 4 h of window less the hour Octopus covers, plus the half hour on the next night.
-        car.Sum().ShouldBe(7 * 3 + 7 * 0.5, 1e-9);
+        // The dispatch adds no energy to use, so the window supplies the kWh, once, in the hour it covers too: all 4 h, plus the
+        // half hour on the next night.
+        car.Sum().ShouldBe(7 * 4 + 7 * 0.5, 1e-9);
         for (int i = 0; i < slots.Count; i++)
         {
             if (slots[i].Start >= dispatches[0].Start && slots[i].Start < dispatches[0].End)
             {
-                car[i].ShouldBe(0);
+                car[i].ShouldBe(3.5, 1e-9);
                 slots[i].CarCharging.ShouldBeTrue();
                 slots[i].ImportPence.ShouldBe(7.6);
             }
         }
 
+        // And it is the same as with no dispatch at all (the dispatch only flags the slot and prices it cheap).
+        (List<AutoSlot> noDispatch, List<double> noDispatchCar) = AutoPlanService.BuildSlotsWithCar(Request(Noon), TimeZoneInfo.Utc, 2, NoPast, NoPast, NoHours, NoHours, [], [window]);
+        noDispatchCar.ShouldBe(car);
+        slots.Select(s => s.LoadKwh).ShouldBe(noDispatch.Select(s => s.LoadKwh));
+
         // A charge running right now covers the first slot only.
         DateTimeOffset duringWindow = new(2026, 12, 2, 23, 40, 0, TimeSpan.Zero);
         (List<AutoSlot> running, List<double> runningCar) = AutoPlanService.BuildSlotsWithCar(Request(duringWindow, carNow: true), TimeZoneInfo.Utc, 2, NoPast, NoPast, NoHours, NoHours, [], [window]);
-        runningCar[0].ShouldBe(0);
+        runningCar[0].ShouldBe(7.0 / 3, 1e-9);
         running[0].CarCharging.ShouldBeTrue();
         runningCar[1].ShouldBe(3.5, 1e-9);
     }
@@ -246,6 +252,39 @@ public sealed class ExpectedCarChargingTests
         (List<AutoSlot> slots, List<double> car) = AutoPlanService.BuildSlotsWithCar(Request(Noon), TimeZoneInfo.Utc, 2, NoPast, NoPast, NoHours, NoHours, [], windows);
         AutoPlan plan = AutoPlanner.Plan(slots, new AutoBattery(20.4, 4.08, 5, 8, 3.68), 10.2);
         return new AutoProjection(slots, plan, Noon, windows == null ? null : car);
+    }
+
+    // ----- The setting as it travels: browser -> Functions -> app -----
+
+    [TestMethod]
+    public void TheWindows_SurviveTheFunctionsAppAndReachTheNetDaemonApp()
+    {
+        // As the frontend sends it: camelCase, the days as the flags number, a null rate.
+        const string fromBrowser = """
+            { "carCharger": { "chargerCurrentSensorId": "sensor.car_current", "expectedCharging": [
+              { "id": "a1", "days": 127, "start": "23:30", "end": "05:30", "kw": null, "kwh": 20 },
+              { "id": "b2", "days": 96, "start": "10:00", "end": "12:00", "kw": 3.7, "kwh": null } ] },
+              "heating": { "boilerControlPath": 1 } }
+            """;
+
+        HomeAssistant.Functions.Models.DeviceSettingsDto? stored = System.Text.Json.JsonSerializer.Deserialize<HomeAssistant.Functions.Models.DeviceSettingsDto>(
+            fromBrowser, HomeAssistant.Functions.JsonConfiguration.CreateOptions());
+        stored!.CarCharger!.ExpectedCharging!.Count.ShouldBe(2);
+        string saved = System.Text.Json.JsonSerializer.Serialize(stored, HomeAssistant.Functions.JsonConfiguration.CreateOptions());
+
+        // The app reads it with plain case-insensitive options.
+        DeviceSettingsDto? read = System.Text.Json.JsonSerializer.Deserialize<DeviceSettingsDto>(saved,
+            new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+        List<ExpectedCarChargeDto> windows = read!.CarCharger!.ExpectedCharging!;
+        read.CarCharger.ChargerCurrentSensorId.ShouldBe("sensor.car_current");
+        windows.Count.ShouldBe(2);
+        windows[0].Days.ShouldBe(Days.Everyday);
+        windows[0].Start.ShouldBe("23:30");
+        windows[0].End.ShouldBe("05:30");
+        windows[0].Kw.ShouldBeNull();
+        windows[0].Kwh.ShouldBe(20);
+        windows[1].Days.ShouldBe(Days.Weekends);
+        windows[1].Kw.ShouldBe(3.7);
     }
 
     // ----- The service: the projection has the car, the plan does not -----

@@ -261,8 +261,10 @@ internal class AutoPlanService : IAutoPlanService
     /// <see cref="AutoPlanner.LoadMargin"/>, so it is divided by that first and the planned use holds exactly the car's
     /// energy) and is marked as car charging, so the battery is held rather than discharged into the car, as the live
     /// controller does. It is priced as the slot is, unlike a dispatch, which Octopus bills at the cheap rate wherever it
-    /// falls: the owner's windows are expected to sit in the cheap window. A slot a real dispatch or a charge already
-    /// running covers gets nothing from the windows, so the same charge is never counted twice.
+    /// falls: the owner's windows are expected to sit in the cheap window. Where a real dispatch or a charge already
+    /// running covers a slot, that supplies the car flag and (for a dispatch) the cheap price, but no energy: the dispatch
+    /// adds none to the use, so the window still supplies the kWh, once, and the same charge is never counted twice. (A
+    /// dispatch outside every window still adds no car energy, as before.)
     /// </summary>
     internal static (List<AutoSlot> Slots, List<double> CarKwh) BuildSlotsWithCar(AutoPlanRequest request, TimeZoneInfo zone, int days,
         IReadOnlyDictionary<DateOnly, double?[]> pastSolar, IReadOnlyDictionary<DateOnly, double?[]> pastUse,
@@ -307,8 +309,9 @@ internal class AutoPlanService : IAutoPlanService
                 import = Math.Min(import, cheapest);
             }
 
-            // The owner's expected charging, only where Octopus's dispatch or a charge already running does not cover the slot.
-            double expectedKwh = car ? 0 : sessions.Sum(s => s.KwhBetween(start, next));
+            // The owner's expected charging. A dispatch or a running charge only says the car is charging (and, for a dispatch, at
+            // the cheap rate): it adds no energy of its own, so the window still supplies the kWh, once, in a slot they cover.
+            double expectedKwh = sessions.Sum(s => s.KwhBetween(start, next));
             double slotLoad = load.GetValueOrDefault(hourKey, LoadForecaster.DefaultKwhPerHour) * slotHours;
             if (expectedKwh > 0)
             {

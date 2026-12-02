@@ -624,8 +624,9 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   that hour ends, one in the repeated hour at its first occurrence). `ExpectedCarCharging.Expand` lays them out in real
   time and `BuildSlotsWithCar` adds each slot's car energy to its use (divided by `AutoPlanner.LoadMargin` so the planned use
   holds exactly the car's kWh) and marks it `CarCharging`, so the battery is held, as the controller does while the car
-  charges. It is priced as the slot is (not forced to the cheap rate as an Octopus dispatch is). A slot a dispatch or a running charge
-  already covers gets nothing from the windows. **Only the projection reads them**: `GetPlanAsync`, the plan the controller
+  charges. It is priced as the slot is (not forced to the cheap rate as an Octopus dispatch is). In a slot a dispatch or a running charge
+  covers, that supplies only the flag and the cheap price (it adds no energy to use), so the window still adds its kWh once; a
+  dispatch outside every window still adds no car energy. **Only the projection reads them**: `GetPlanAsync`, the plan the controller
   follows, passes `includeExpectedCar: false`. Published per hour as `carKwh` (inside `loadKwh`), drawn as a separate Car bar. It is made at the end of
   `SetBatteryState` (so it can never delay a command), at most every 15 minutes, at once when the car starts or
   stops, VPP events or the rules change, and published by `PublishPlanIfDue` as `BatteryPlanDto.Projection`:
