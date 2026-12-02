@@ -199,6 +199,15 @@ Returns `<timestamp>-<sha>`; the SHA is the deployed commit. See [DEPLOYMENT.md]
 Physical notes that aren't recoverable from code or the API. Battery levels are a
 **2026-10-17 snapshot** — re-query rather than trusting these numbers.
 
+### The NetDaemon add-on
+
+`c6a2317c_netdaemon6` (container hostname `c6a2317c-netdaemon6`): `boot: auto`, **`watchdog: true`** since
+2026-12-02, when the owner approved turning it on (read back from the Supervisor with
+`node tools/ha/addon.cjs c6a2317c_netdaemon6 info`; it had been off, so a crashed app stayed down). `hassio_api: true`,
+`hassio_role: default`, `auto_update: false`. Whether the watchdog restarts the app after a clean exit
+(code 0), as an OTA update leaves it, is not established, so the app restarts its own add-on after an update
+(DEPLOYMENT.md → OTA update). The app reports the watchdog and boot settings to the website.
+
 ### Battery replacement by device type
 
 Neither battery type nor tooling is exposed over the API, and they are what you most want

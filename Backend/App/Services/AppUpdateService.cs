@@ -12,12 +12,18 @@ internal class AppUpdateService
     private readonly IGracefulShutdownService _shutdownService;
     private readonly ISignalRConnectionService _signalRConnection;
     private readonly WebSynchronisationConfiguration _configuration;
+    private readonly IAddonSupervisor _supervisor;
+    private readonly IAddonRestarter _restarter;
+    private readonly IUpdateAttemptLog _attempts;
     private readonly ILogger<AppUpdateService> _logger;
     private readonly SemaphoreSlim _updateLock = new(1, 1);
 
     private string? _currentVersion;
+    private bool _warnedWatchdogOff;
 
     private static readonly TimeSpan PollingInterval = TimeSpan.FromHours(1);
+    private static readonly TimeSpan StatusReportInterval = TimeSpan.FromHours(6);
+    private static readonly TimeSpan SupervisorInfoTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan InitialDelay = TimeSpan.FromMinutes(5);
 
     private static readonly string[] ConfigFilesToPreserve =
@@ -33,14 +39,22 @@ internal class AppUpdateService
         IGracefulShutdownService shutdownService,
         ISignalRConnectionService signalRConnection,
         WebSynchronisationConfiguration configuration,
+        IAddonSupervisor supervisor,
+        IAddonRestarter restarter,
+        IUpdateAttemptLog attempts,
         ILogger<AppUpdateService> logger)
     {
         _apiClient = apiClient;
         _shutdownService = shutdownService;
         _signalRConnection = signalRConnection;
         _configuration = configuration;
+        _supervisor = supervisor;
+        _restarter = restarter;
+        _attempts = attempts;
         _logger = logger;
     }
+
+    internal void SetCurrentVersionForTest(string version) => _currentVersion = version;
 
     public void Initialize()
     {
@@ -53,21 +67,11 @@ internal class AppUpdateService
             return;
         }
 
-        // Report running version
+        // Report the running version now, and again every few hours with the add-on's watchdog setting, which the
+        // website shows (the Supervisor can be changed without the app noticing).
         if (!string.IsNullOrEmpty(_currentVersion))
         {
-            _ = Task.Run(async () =>
-            {
-                try
-                {
-                    await _apiClient.ReportRunningVersionAsync(_configuration.HouseId, _currentVersion);
-                    _logger.LogInformation("Reported running version {Version}", _currentVersion);
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex, "Failed to report running version");
-                }
-            });
+            _ = Task.Run(RunStatusReportLoopAsync);
         }
 
         // Register SignalR handler
@@ -79,6 +83,56 @@ internal class AppUpdateService
 
         // Start hourly polling loop
         _ = RunPollingLoopAsync();
+    }
+
+    private async Task RunStatusReportLoopAsync()
+    {
+        CancellationToken shutdownToken = _shutdownService.ShutdownToken;
+
+        while (!shutdownToken.IsCancellationRequested)
+        {
+            await ReportRunningStatusAsync();
+
+            try
+            {
+                await Task.Delay(StatusReportInterval, shutdownToken);
+            }
+            catch (TaskCanceledException)
+            {
+                break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Reports the running version with the add-on's watchdog and boot settings. Outside an add-on, or when the
+    /// Supervisor does not answer within a few seconds, it reports the version alone, as an older app did.
+    /// </summary>
+    internal async Task ReportRunningStatusAsync()
+    {
+        try
+        {
+            AddonInfo? addon = null;
+            if (_supervisor.IsAddOn)
+            {
+                using CancellationTokenSource timeout = new(SupervisorInfoTimeout);
+                addon = await _supervisor.GetInfoAsync(timeout.Token);
+            }
+
+            if (addon?.Watchdog == false && !_warnedWatchdogOff)
+            {
+                _warnedWatchdogOff = true;
+                _logger.LogWarning("This add-on's watchdog is off: Home Assistant will not restart the app if it stops");
+            }
+
+            await _apiClient.ReportRunningVersionAsync(_configuration.HouseId, _currentVersion!, addon);
+            _logger.LogInformation("Reported running version {Version} (add-on watchdog: {Watchdog}, boot: {Boot})",
+                _currentVersion, addon?.Watchdog?.ToString() ?? "unknown", addon?.Boot ?? "unknown");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to report running version");
+        }
     }
 
     private async Task RunPollingLoopAsync()
@@ -159,6 +213,16 @@ internal class AppUpdateService
 
         try
         {
+            // An applied update now restarts the add-on, so a build whose version.txt is not the version asked for
+            // would be applied and restarted for ever. Refuse the same version twice within an hour.
+            if (_attempts.WasRecentlyApplied(version, out DateTimeOffset appliedAt))
+            {
+                _logger.LogError(
+                    "Version {Version} was already applied at {AppliedAt:u} but the app running now reports {Current}. Not applying it again (that would restart the add-on in a loop); check the build's version.txt",
+                    version, appliedAt, _currentVersion ?? "unknown");
+                return;
+            }
+
             _logger.LogInformation("Starting update to version {Version}", version);
 
             // Get download URL
@@ -217,6 +281,8 @@ internal class AppUpdateService
             // Rename staging → current
             Directory.Move(stagingDir, appDir);
 
+            _attempts.RecordApplied(version);
+
             // Copy config files from previous
             foreach (string configFile in ConfigFilesToPreserve)
             {
@@ -240,8 +306,15 @@ internal class AppUpdateService
                 _logger.LogWarning(ex, "Failed to acknowledge update (non-critical)");
             }
 
-            _logger.LogInformation("Update to version {Version} complete, requesting shutdown", version);
-            await _shutdownService.RequestShutdownAsync($"Update applied: {version}");
+            // Cancel work and wait out the grace period, then ask Home Assistant to restart our add-on, which stops and
+            // starts us from the new files. If that is not possible or fails, the app stops itself as it always did
+            // (and starts again only if something else restarts the add-on).
+            _logger.LogInformation("Update to version {Version} complete, requesting shutdown and restart", version);
+            await _shutdownService.RequestShutdownAsync($"Update applied: {version}", async () =>
+            {
+                AddonRestartOutcome outcome = await _restarter.RequestRestartAsync();
+                _logger.LogInformation("Restart after update: {Outcome}; stopping the app now", outcome);
+            });
         }
         catch (Exception ex)
         {

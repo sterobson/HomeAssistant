@@ -119,6 +119,10 @@ the panel shows (`layoutJson`: `devices` in `DEVICE_SPOTS`' shape, `furniture` a
 `OPENINGS`) and it is pasted into `houseModel.js`. A device's key is its name in lower case, or `id:<device id>`
 when two devices share a name.
 
+The system configuration section shows the running and latest app versions and, from the app's report, the
+NetDaemon add-on's watchdog (`useAppUpdate().addonWatchdog`: `true`, `false` or `null`; `utils/addonWatchdog.js`).
+"Watchdog: Off" adds a hint; `null` (an older app) shows nothing.
+
 There is no `/settings` route. Settings is a menu component, `SettingsMenu.vue`, which is
 also where OTA updates are triggered.
 

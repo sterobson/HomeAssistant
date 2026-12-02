@@ -1,9 +1,12 @@
 import { ref, computed } from 'vue'
 import { appReleaseApi } from '../services/appReleaseApi.js'
 import { getHouseId } from '../utils/cookies.js'
+import { readWatchdog } from '../utils/addonWatchdog.js'
 
 const runningVersion = ref(null)
 const runningReportedAt = ref(null)
+// The add-on's watchdog as the app reported it: true, false, or null when it has not said (an older app).
+const addonWatchdog = ref(null)
 const latestVersion = ref(null)
 const loading = ref(false)
 const updateRequested = ref(false)
@@ -34,6 +37,7 @@ async function refresh() {
     runningVersion.value = null
     latestVersion.value = null
     runningReportedAt.value = null
+    addonWatchdog.value = null
     updateRequested.value = false
     return
   }
@@ -48,6 +52,7 @@ async function refresh() {
     latestVersion.value = latestResult.version || null
     runningVersion.value = runningResult.version || null
     runningReportedAt.value = runningResult.reportedAt || null
+    addonWatchdog.value = readWatchdog(runningResult)
 
     // If running matches latest, clear any pending update state
     if (runningVersion.value === latestVersion.value) {
@@ -75,6 +80,8 @@ function handleVersionReport(data) {
   if (data?.version) {
     runningVersion.value = data.version
     runningReportedAt.value = new Date().toISOString()
+    // Each report replaces the last, so an app that does not send it clears it.
+    addonWatchdog.value = readWatchdog(data)
 
     if (data.version === latestVersion.value) {
       updateRequested.value = false
@@ -86,6 +93,7 @@ export function useAppUpdate() {
   return {
     runningVersion,
     runningReportedAt,
+    addonWatchdog,
     latestVersion,
     loading,
     status,
