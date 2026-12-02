@@ -11,13 +11,6 @@
       </div>
 
       <div class="override-body">
-        <p class="override-intro">
-          Tell the battery what is coming, or take it over for a while. A usage boost is extra electricity you will use, such as cooking. The
-          others charge the battery, hold it, discharge it, or stop it exporting, and win over your zones, Auto and an Axle export event.
-          Every boost ends by itself and can be cancelled at any time. Usage boosts can overlap anything; if two of the others disagree,
-          the newest wins.
-        </p>
-
         <p v-if="draft.kind === 'usage' && editing" class="auto-note" :class="{ 'auto-note-warning': !hasAutoZone }" data-testid="auto-note">
           <template v-if="hasAutoZone">Auto zones plan around usage boosts: the battery keeps or buys charge for them.</template>
           <template v-else>Only Auto zones plan around usage boosts; the prediction still includes it.</template>
@@ -27,11 +20,37 @@
           The settings couldn't be loaded, so changes can't be saved yet. Close this and try again.
         </p>
 
+        <section v-if="!editing" class="quick" aria-label="Quick boosts" data-testid="quick-actions">
+          <span class="quick-label">Quick boost</span>
+          <div class="quick-buttons">
+            <button type="button" class="quick-btn" :disabled="quickBusy" @click="request(chargeFor(new Date()))">Charge for 1 hour</button>
+            <button type="button" class="quick-btn" :class="{ active: holdOpen }" :disabled="quickBusy" :aria-expanded="holdOpen" @click="toggleHold">Hold until…</button>
+            <button type="button" class="quick-btn" :disabled="quickBusy" @click="request(noExportToday(new Date()))">No export today</button>
+          </div>
+          <form v-if="holdOpen" class="quick-hold" @submit.prevent="submitHold">
+            <label class="quick-hold-field">
+              <span>Hold until</span>
+              <input v-model="holdTime" type="time" required aria-label="Hold until" />
+            </label>
+            <button type="submit" class="quick-btn quick-go" :disabled="quickBusy || !holdTime">Hold</button>
+            <button type="button" class="quick-btn" @click="holdOpen = false">Close</button>
+          </form>
+        </section>
+
+        <div v-if="pending" class="quick-confirm" role="alert" data-testid="override-confirm">
+          <p>{{ pending.warning }}</p>
+          <div class="quick-confirm-buttons">
+            <button type="button" class="quick-btn quick-go" :disabled="saving" @click="confirmPending">Go ahead</button>
+            <button type="button" class="quick-btn" :disabled="saving" @click="pending = null">Keep the event</button>
+          </div>
+        </div>
+
         <ul v-if="current.length > 0" class="override-list" aria-label="Current battery boosts">
           <li v-for="item in current" :key="item.id" class="override-item" :class="{ editing: editingId === item.id }">
             <div class="override-summary">
               <span class="override-text">{{ describeOverride(item, formatTimeDisplay, now) }}</span>
               <span class="override-status">{{ overrideStatusText(item, formatTimeDisplay, now) }}</span>
+              <span v-if="warningFor(item)" class="override-warning" data-testid="override-vpp-warning">{{ warningFor(item) }}</span>
             </div>
             <div class="override-buttons">
               <button type="button" class="small-btn" :disabled="saving" @click="startEdit(item)">Edit</button>
@@ -111,6 +130,13 @@
 
         <p v-if="note" class="note-text" role="status">{{ note }}</p>
         <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+
+        <p class="override-intro">
+          Tell the battery what is coming, or take it over for a while. A usage boost is extra electricity you will use, such as cooking. The
+          others charge the battery, hold it, discharge it, or stop it exporting, and win over your zones, Auto and an Axle export event.
+          Every boost is saved at once, ends by itself and can be cancelled at any time. Usage boosts can overlap anything; if two of the
+          others disagree, the newest wins.
+        </p>
       </div>
 
       <div class="override-actions">
@@ -126,14 +152,18 @@ import { useDeviceSettings } from '../composables/useDeviceSettings.js'
 import { useFormatting } from '../composables/useFormatting.js'
 import {
   addOverride,
+  chargeFor,
   conflictingOverrides,
   currentOverrides,
   defaultOverrideForm,
   describeOverride,
   formToOverride,
+  holdUntil,
   KIND_HELP,
   KIND_LABELS,
   newOverrideId,
+  nextWholeHour,
+  noExportToday,
   BOOST_KINDS,
   formForKind,
   overrideDateRange,
@@ -146,17 +176,17 @@ import {
 } from '../utils/batteryOverrides.js'
 import { MAX_BOOST_KWH } from '../utils/usageBoosts.js'
 
-// The "Battery overrides" editor (owner, 2026-12-02): the details behind the quick actions on the battery page, and the list
-// of what is set, with edit and cancel. Each add, edit or cancel is saved at once, so the app hears of it straight away.
+// The battery boost modal (owner, 2026-12-02), opened by the Boost button in the battery page's date row: the quick actions (charge for
+// an hour, hold until, no export today) at the top, the list of what is set with edit and cancel, and the editor for every kind. Each
+// add, edit or cancel is saved at once, so the app hears of it straight away. Anything that would replace an Axle export event says so,
+// in the list, in the editor, and (for a quick action) asks first, before anything is saved.
 const props = defineProps({
   // Opened from the battery page, so the base modal level; raise it by 100 when opened from another modal.
   zIndex: { type: Number, default: 1000 },
   // The Axle events as the page holds them, to warn before one is replaced
   vppEvents: { type: Array, default: () => [] },
   // Whether any Auto zone exists: only those plan around a usage boost, so the editor says what happens without one
-  hasAutoZone: { type: Boolean, default: false },
-  // Open with the add form showing (the page's "Add boost…" button), rather than just the list
-  startAdding: { type: Boolean, default: false }
+  hasAutoZone: { type: Boolean, default: false }
 })
 
 const emit = defineEmits(['close'])
@@ -182,7 +212,6 @@ onMounted(async () => {
   await loadSettings()
   // A failed load leaves nothing, or only an old saved copy: saving then could replace what the server holds.
   loadFailed.value = !!settingsError.value
-  if (props.startAdding && !loadFailed.value) startAdd()
 })
 
 onUnmounted(() => clearInterval(timer))
@@ -275,6 +304,62 @@ async function applyEdit() {
   }
 }
 
+// ----- The quick actions -----
+
+const holdOpen = ref(false)
+const holdTime = ref('')
+// A quick action that would replace an Axle export event, waiting for "Go ahead"
+const pending = ref(null)
+const quickBusy = computed(() => saving.value || loadFailed.value || !!pending.value)
+
+// The warning on a boost already set, so the list says it too
+const warningFor = (item) => vppWarningText(vppEventsInTheWay(item, props.vppEvents, now.value), formatTimeDisplay, now.value)
+
+function toggleHold() {
+  holdOpen.value = !holdOpen.value
+  if (holdOpen.value && !holdTime.value) holdTime.value = nextWholeHour(new Date())
+}
+
+function submitHold() {
+  const candidate = holdUntil(new Date(), holdTime.value)
+  if (!candidate) {
+    error.value = 'Choose a time to hold until.'
+    return
+  }
+  request(candidate)
+}
+
+// Checks it, asks first if it would replace an export event, and saves
+function request(candidate) {
+  error.value = ''
+  note.value = ''
+  const problem = validateOverride(candidate, new Date())
+  if (problem) {
+    error.value = problem
+    return
+  }
+  const clash = vppEventsInTheWay(candidate, props.vppEvents, new Date())
+  if (clash.length > 0) {
+    pending.value = { candidate, warning: vppWarningText(clash, formatTimeDisplay, new Date()) }
+    return
+  }
+  applyQuick(candidate)
+}
+
+function confirmPending() {
+  const { candidate } = pending.value
+  pending.value = null
+  applyQuick(candidate)
+}
+
+async function applyQuick(candidate) {
+  const result = await persist(list => addOverride(list, { ...candidate, id: candidate.id || newOverrideId() }, new Date(), { formatTime: formatTimeDisplay }))
+  if (!result) return
+  holdOpen.value = false
+  const set = describeOverride(candidate, formatTimeDisplay, now.value)
+  note.value = result.notes.length > 0 ? `${set}. ${result.notes.join('. ')}.` : `${set}.`
+}
+
 async function cancelOverride(item) {
   const result = await persist(list => ({ list: withoutOverride(list, item.id), notes: [] }))
   if (result && editingId.value === item.id) cancelEdit()
@@ -354,7 +439,7 @@ async function cancelOverride(item) {
 }
 
 .override-intro {
-  margin: 0 0 0.75rem;
+  margin: 1rem 0 0;
   font-size: 0.85rem;
   color: var(--text-secondary);
 }
@@ -419,6 +504,97 @@ async function cancelOverride(item) {
 .override-status {
   font-size: 0.8rem;
   color: var(--text-secondary);
+}
+
+.override-warning {
+  font-size: 0.8rem;
+  color: var(--color-warning, #b9770e);
+}
+
+.quick {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin: 0 0 0.75rem;
+}
+
+.quick-label {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.quick-buttons,
+.quick-hold,
+.quick-confirm-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.quick-btn {
+  padding: 0.4rem 0.75rem;
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-size: 0.85rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.quick-btn:hover:not(:disabled) {
+  background: var(--hover-bg);
+}
+
+.quick-btn.active {
+  border-color: #16a085;
+}
+
+.quick-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.quick-go {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: white;
+}
+
+.quick-hold-field {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+}
+
+.quick-hold-field input {
+  padding: 0.35rem 0.5rem;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: 1rem;
+}
+
+.quick-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin: 0 0 0.75rem;
+  padding: 0.5rem 0.75rem;
+  background: var(--bg-primary);
+  border: 1px solid var(--color-warning, #f39c12);
+  border-radius: 8px;
+}
+
+.quick-confirm p {
+  margin: 0;
+  font-size: 0.9rem;
+  color: var(--text-primary);
 }
 
 .override-buttons {

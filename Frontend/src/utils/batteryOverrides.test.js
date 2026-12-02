@@ -3,6 +3,7 @@ import { normaliseUsageBoosts } from './usageBoosts.js'
 import {
   addOverride,
   bannerText,
+  boostButtonSummary,
   chargeFor,
   conflictingOverrides,
   currentOverrides,
@@ -323,6 +324,43 @@ describe('a VPP event in the way', () => {
     expect(vppWarningText([event], t => t, NOON)).toBe('This replaces the VPP export event at 15:00–16:00, which would earn nothing while it lasts.')
     expect(vppWarningText([event, event], t => t, NOON)).toContain('and 1 more')
     expect(vppWarningText([], t => t, NOON)).toBe('')
+  })
+})
+
+describe('the one Boost button', () => {
+  const event = { start: at(15), end: at(16), direction: 'export', optedOut: false }
+  const summary = (boosts, events = []) => boostButtonSummary(boosts, events, NOON, t => t)
+
+  it('is plain when nothing is set, and ignores a finished boost', () => {
+    expect(summary([])).toMatchObject({ detail: '', count: 0, active: false, warning: '' })
+    expect(summary([make('a', 'hold', at(8), at(10))])).toMatchObject({ detail: '', count: 0, active: false })
+  })
+
+  it('shows the boost in force, in lower case, and how many more there are', () => {
+    expect(summary([make('a', 'hold', at(11), at(16))])).toMatchObject({ detail: 'hold until 16:00', shortDetail: 'hold 16:00', others: 0, count: 1, active: true })
+    const two = summary([make('a', 'hold', at(11), at(16)), make('b', 'noExport', at(11, 30), new Date('2026-12-03T00:00:00Z'))])
+    expect(two).toMatchObject({ detail: 'hold until 16:00', others: 1, count: 2, active: true })
+    expect(two.title).toBe('Holding now: your battery boost until 16:00\nNo battery export: your battery boost until midnight')
+  })
+
+  it('shows a boost still to come as waiting, not active', () => {
+    expect(summary([make('a', 'charge', at(14), at(16))])).toMatchObject({ detail: 'from 14:00', count: 1, active: false })
+    // One in force wins the label over one that is later
+    expect(summary([make('a', 'charge', at(14), at(16)), make('b', 'hold', at(11), at(13))]).detail).toBe('hold until 13:00')
+  })
+
+  it('names a usage boost under way', () => {
+    expect(summary([{ id: 'u', kind: 'usage', kwh: 4, start: at(11), end: at(17), targetPercent: null, created: at(11) }]).detail).toBe('usage boost 4 kWh until 17:00')
+  })
+
+  it('carries the VPP warning in the summary and the tooltip', () => {
+    const warned = summary([make('a', 'hold', at(11), at(18))], [event])
+    expect(warned.warning).toBe('Hold until 18:00: This replaces the VPP export event at 15:00–16:00, which would earn nothing while it lasts.')
+    expect(warned.title).toContain(warned.warning)
+    // A discharge still exports into the event, so it is no warning
+    expect(summary([make('a', 'discharge', at(11), at(18))], [event]).warning).toBe('')
+    // One still to come warns too
+    expect(summary([make('a', 'hold', at(14), at(18))], [event]).warning).toContain('VPP export event')
   })
 })
 

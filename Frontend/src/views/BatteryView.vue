@@ -17,6 +17,7 @@
           <path d="M12.5 5.5A5 5 0 003.2 6.5M3.5 10.5A5 5 0 0012.8 9.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
       </button>
+      <BatteryBoostButton v-if="!isYearlyMode && !isMonthlyMode" class="boost-slot" :vpp-events="vppEvents" @open="showBoostModal = true" />
     </div>
 
     <Toast
@@ -51,8 +52,6 @@
         {{ notice.text }}
       </div>
     </div>
-
-    <BatteryBoostBar v-if="!isYearlyMode && !isMonthlyMode" :vpp-events="vppEvents" @open-modal="openBoostModal" />
 
     <div class="chart-wrapper">
       <BatteryChart
@@ -160,7 +159,7 @@
 
     <ExpectedCarChargingModal v-if="showCarModal" @save="showCarModal = false" @cancel="showCarModal = false" />
 
-    <BatteryBoostModal v-if="showBoostModal" :has-auto-zone="hasAutoZone" :vpp-events="vppEvents" :start-adding="boostModalAdding" @close="showBoostModal = false" />
+    <BatteryBoostModal v-if="showBoostModal" :has-auto-zone="hasAutoZone" :vpp-events="vppEvents" @close="showBoostModal = false" />
 
     <BatterySetupModal
       v-if="showSetupModal"
@@ -189,7 +188,7 @@ import { normaliseTuning } from '../utils/forecastTuning.js'
 import BatteryHealth from '../components/BatteryHealth.vue'
 import { useForecastRecap } from '../composables/useForecastRecap.js'
 import ExpectedCarChargingModal from '../components/ExpectedCarChargingModal.vue'
-import BatteryBoostBar from '../components/BatteryBoostBar.vue'
+import BatteryBoostButton from '../components/BatteryBoostButton.vue'
 import BatteryBoostModal from '../components/BatteryBoostModal.vue'
 import { useDeviceSettings } from '../composables/useDeviceSettings.js'
 import { boostBandsForDay, currentBoosts } from '../utils/usageBoosts.js'
@@ -890,7 +889,7 @@ loadDeviceSettings()
 const liveBoosts = computed(() => currentBoosts(usageBoosts.value, now.value))
 const boostBands = computed(() => boostBandsForDay(liveBoosts.value, dateString.value))
 // The owner's action boosts (charge, hold, discharge, don't export; utils/batteryOverrides.js): the ones not yet over, marked on the shown day's chart. The
-// banner (one for every kind of boost) and the quick actions are in BatteryBoostBar, which reads the same settings.
+// Boost button (in the date row; what is in force shows on it) and the modal behind it read the same settings.
 const overrideBands = computed(() => overrideBandsForDay(currentOverrides(batteryOverrides.value, now.value), dateString.value))
 
 const vppNotices = computed(() => unfinishedVppEvents(vppEvents.value, now.value).map(event => ({
@@ -1203,13 +1202,8 @@ function handleEditZoneFromList(ruleId) {
 // Setup modal state
 const showSetupModal = ref(false)
 const showCarModal = ref(false)
-// The battery boost modal (usage boosts and the action boosts, one list): opened by the bar's "Add boost…" with the add form, or from a banner with just the list
+// The battery boost modal (every kind of boost, the quick actions, one list), opened by the Boost button in the date row
 const showBoostModal = ref(false)
-const boostModalAdding = ref(false)
-const openBoostModal = (what) => {
-  boostModalAdding.value = what === 'add'
-  showBoostModal.value = true
-}
 // Only Auto plans around a usage boost (a drawn Auto zone, or the gaps being Auto), so the editor says so when there is none
 const hasAutoZone = computed(() => hasAutoAnywhere(rules.value, outsideZones.value))
 
@@ -1400,6 +1394,43 @@ function handleDelete(ruleId) {
   min-width: 200px;
   text-align: center;
   letter-spacing: 0.01em;
+}
+
+/* The Boost button shares the date row (no row of its own). It gives way first: an active boost's text is cut short with an ellipsis. */
+.boost-slot {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 22rem;
+  margin-left: 0.25rem;
+}
+
+@media (max-width: 600px) {
+  .date-nav {
+    padding-left: 0.5rem;
+    padding-right: 0.5rem;
+    gap: 0.35rem;
+  }
+
+  .date-label {
+    min-width: 0;
+    flex: 0 0 auto;
+    font-size: 0.95rem;
+  }
+
+  .date-nav-btn {
+    padding-left: 0.55rem;
+    padding-right: 0.55rem;
+  }
+
+  .recalc-btn {
+    margin-left: 0;
+    padding-left: 0.45rem;
+    padding-right: 0.45rem;
+  }
+
+  .boost-slot {
+    margin-left: 0;
+  }
 }
 
 .chart-wrapper {

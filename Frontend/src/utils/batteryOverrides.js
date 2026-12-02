@@ -406,6 +406,52 @@ export function upcomingText(o, formatTime = t => t, now = new Date(), timeZone 
   return `Later: ${describeOverride(o, formatTime, now, timeZone)}`
 }
 
+// ----- The one Boost button on the battery page -----
+
+const lowerFirst = (text) => text.charAt(0).toLowerCase() + text.slice(1)
+
+/**
+ * What the page's single "Boost" button shows (owner, 2026-12-02: "a single boost button that doesn't cause any more vertical space"),
+ * so a boost is noticeable without a row of its own:
+ *   detail   the short text after "Boost": "" when none is set or coming, else the first in force ("hold until 16:00"), or, with
+ *            nothing in force yet, the first to come ("from 16:00"), with `others` counting the rest ("+N" on the button)
+ *   shortDetail  the same without "until" ("hold 16:00"), for a phone
+ *   count    how many boosts are in force or still to come
+ *   active   whether one is in force now (the button is filled), as against only waiting
+ *   warning  the VPP-event warning of the first boost that would replace an export event, '' if none does
+ *   title    the full detail for a tooltip and a screen reader: every boost, one per line, then the warning
+ * In-force boosts are listed as the old banner did: the action boosts in force (the app's own rule for which), then the usage boosts
+ * under way, then what is still to come, soonest first.
+ */
+export function boostButtonSummary(boosts, vppEvents = [], now = new Date(), formatTime = t => t, timeZone = HOUSE_TIME_ZONE) {
+  const live = currentOverrides(boosts, now)
+  const effect = effectAt(live, now)
+  const underwayUsage = live.filter(o => o.kind === 'usage' && o.start <= now)
+  const inForce = [effect.mode, effect.noExport, ...underwayUsage].filter(Boolean)
+  const ids = new Set(inForce.map(o => o.id))
+  const later = live.filter(o => o.start > now && !ids.has(o.id)).sort((a, b) => a.start - b.start)
+  const all = [...inForce, ...later]
+  if (all.length === 0) return { detail: '', shortDetail: '', others: 0, count: 0, active: false, warning: '', title: 'Battery boost: charge, hold, discharge, stop exporting or plan for extra use' }
+
+  const first = all[0]
+  const text = (o) => describeOverride(o, formatTime, now, timeZone)
+  const others = all.length - 1
+  const waiting = inForce.length === 0
+  const detail = waiting ? `from ${describeInstant(first.start, formatTime, now, timeZone)}` : lowerFirst(text(first))
+  // The same without "until", for a phone: "hold 16:00" for "hold until 16:00" (the whole of it is in the tooltip and the modal)
+  const shortDetail = waiting ? detail : detail.replace(' until ', ' ').replace(' now ', ' ')
+
+  const warned = all
+    .map(o => ({ o, text: vppWarningText(vppEventsInTheWay(o, vppEvents, now), formatTime, now, timeZone) }))
+    .filter(w => w.text)
+  const warning = warned.length > 0 ? `${text(warned[0].o)}: ${warned[0].text}` : ''
+  const lines = [
+    ...inForce.map(o => bannerText(o, formatTime, now, timeZone)),
+    ...later.map(o => upcomingText(o, formatTime, now, timeZone))
+  ]
+  return { detail, shortDetail, others, count: all.length, active: inForce.length > 0, warning, title: [...lines, warning].filter(Boolean).join('\n') }
+}
+
 // ----- A VPP event in the way -----
 
 /**

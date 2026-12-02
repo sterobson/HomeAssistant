@@ -782,9 +782,12 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   - **Re-planning at once.** The `SettingsUpdated` handler compares the usage-boost key *and* the action-boost key (`BatteryOverrides.Key`), forces the Auto plan and the
     projection, and runs a pass; a wake-up is scheduled at the next start or end of any action boost (`ScheduleOverrideWake`, 1 s after) and forces both plans too.
     Unreadable settings mean no boosts, never an exception out of the pass. Pinned through the real `AutoPlanService` for the live plan, the projection and the what-if.
-  - **Page.** One control: [BatteryBoostBar.vue](Frontend/src/components/BatteryBoostBar.vue) (one banner for whatever is active, of any kind, the quick actions, and
-    "Add boost…") and one modal, [BatteryBoostModal.vue](Frontend/src/components/BatteryBoostModal.vue) (one list of every kind with edit and cancel, and a form where
-    you choose the kind). The old "Add usage boost" button, `UsageBoostModal` and the separate usage notices are gone. See [Frontend/README.md](Frontend/README.md).
+  - **Page.** One control: a single "Boost" button, [BatteryBoostButton.vue](Frontend/src/components/BatteryBoostButton.vue), in the battery page's existing date row (owner,
+    2026-12-02: "too many options on the screen ... a single boost button that doesn't cause any more vertical space"), so the page is no taller than with no boost UI. It shows what is
+    in force on itself (the first boost's text, "+N" for the rest, dashed when only waiting, an orange "!" when a boost would replace an export event; on a phone just
+    "hold 16:00" with the tooltip holding all of it) and opens [BatteryBoostModal.vue](Frontend/src/components/BatteryBoostModal.vue): the quick actions (charge for an hour,
+    hold until, no export today, which ask before replacing an export event), one list of every kind with edit and cancel and the per-boost VPP warning, and a form where you choose
+    the kind. The old bar, with its banner per boost and its own rows, is gone. See [Frontend/README.md](Frontend/README.md).
   - **Known limit: a stale tab can undo a boost.** `changeBoosts` fetches the settings afresh before it merges, so adding, editing or cancelling a boost is safe; but every
     *other* save in `useDeviceSettings` (boiler path, car windows, device rules...) merges into the copy that tab holds and does not refetch, so a tab left open since
     before a boost was set or cancelled can bring a cancelled one back, or drop a new one, the next time it saves something else. Action boosts move the inverter,
