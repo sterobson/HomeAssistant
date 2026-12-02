@@ -206,6 +206,22 @@
             </transition>
           </div>
 
+          <!-- Notifications (every page). The body is only built once opened: it registers the service worker and asks
+               the server about this device, which a person who never opens it should not cost. -->
+          <div class="setting-group">
+            <button class="accordion-header" :class="{ expanded: expandedSection === 'notifications' }" @click="toggleSection('notifications')">
+              <span>Notifications</span>
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" class="chevron">
+                <path d="M4 6l4 4 4-4H4z"/>
+              </svg>
+            </button>
+            <transition name="accordion">
+              <div v-show="expandedSection === 'notifications'" class="accordion-content">
+                <NotificationSettings v-if="expandedSection === 'notifications'" />
+              </div>
+            </transition>
+          </div>
+
           <!-- System configuration -->
           <div class="setting-group">
             <button class="accordion-header" :class="{ expanded: expandedSection === 'system' }" @click="toggleSection('system')">
@@ -361,6 +377,7 @@ import { useAppUpdate } from '../composables/useAppUpdate.js'
 import { useSignalR } from '../composables/useSignalR.js'
 import { useDeviceSettings } from '../composables/useDeviceSettings.js'
 import ConfirmModal from './ConfirmModal.vue'
+import NotificationSettings from './NotificationSettings.vue'
 import { getHouseId, getSavedHouses, updateSavedHouseName } from '../utils/cookies.js'
 import { heatingApi } from '../services/heatingApi.js'
 import { watchdogLabel, watchdogHint } from '../utils/addonWatchdog.js'

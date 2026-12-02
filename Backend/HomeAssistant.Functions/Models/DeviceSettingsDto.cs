@@ -6,6 +6,18 @@ public class DeviceSettingsDto
     public CarChargerSettingsDto? CarCharger { get; set; }
     public RealtimePowerSettingsDto? RealtimePower { get; set; }
     public HeatingSettingsDto? Heating { get; set; }
+
+    /// <summary>House-wide push notification settings, read by the NetDaemon app. Mirrors Backend/App/Shared/DeviceSettingsDto.cs — keep the two in step.</summary>
+    public NotificationSettingsDto? Notifications { get; set; }
+}
+
+/// <summary>Quiet hours and the evening import cost threshold. Mirrors Backend/App/Shared/DeviceSettingsDto.cs.</summary>
+public class NotificationSettingsDto
+{
+    public bool? QuietHoursEnabled { get; set; }
+    public string? QuietHoursStart { get; set; }
+    public string? QuietHoursEnd { get; set; }
+    public double? ImportCostThresholdPence { get; set; }
 }
 
 public class RealtimePowerSettingsDto

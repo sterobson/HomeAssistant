@@ -4,6 +4,7 @@ using HomeAssistant.Devices.CarChargers;
 using HomeAssistant.Devices.Meters;
 using HomeAssistant.Services.Energy.Auto;
 using HomeAssistant.Services.Energy.Vpp;
+using HomeAssistant.Services.Notifications;
 using HomeAssistant.Shared;
 using HomeAssistant.Shared.Energy;
 using System.Collections.Generic;
@@ -15,7 +16,7 @@ using System.Threading.Tasks;
 
 namespace HomeAssistant.Services.Energy;
 
-internal class BatteryControlService
+internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
 {
     private readonly IScheduler _scheduler;
     private readonly IElectricityMeter _electricityMeter;
@@ -90,6 +91,7 @@ internal class BatteryControlService
 
     // Whether the inverter obeys (2026-12-02): it came back from a firmware update "Locked" and reverted every command.
     private readonly BatteryWriteGuard _writeGuard = new();
+    private readonly ChargeWatch _chargeWatch = new();
     private bool _inverterLocked;
     private string? _inverterLockText;
     private const string InverterUnpublished = "(unpublished)";
@@ -705,6 +707,7 @@ internal class BatteryControlService
             // Did the inverter keep the last command? Asked on every pass, even when nothing needs sending: a command is
             // judged only 30 s after it was sent, and nothing is sent again for the same state before then.
             DateTimeOffset passAt = _timeProvider.GetUtcNow();
+            _chargeWatch.Observe(passAt, desiredHomeBatteryState == BatteryState.ForceCharging, homeBatteryChargePct);
             WriteAssessment assessment = _writeGuard.Assess(desiredHomeBatteryState, currentHomeBatteryState, passAt);
             ReportWriteAssessment(assessment, desiredHomeBatteryState, currentHomeBatteryState);
             if (assessment.WakeAt.HasValue)
@@ -871,6 +874,20 @@ internal class BatteryControlService
                 _logger.LogError(ex, "Error checking whether the inverter obeyed");
             }
         });
+    }
+
+    /// <summary>The prices the controller is planning with, for the "electricity prices are missing" notification.</summary>
+    public PriceFacts GetPriceFacts() => new(
+        [.. _cachedPricingSlots.Select(s => new PriceSlot(s.TimeMinutes, s.ImportPrice, s.ExportPrice))],
+        [.. _cachedNextDayPricingSlots.Select(s => new PriceSlot(s.TimeMinutes, s.ImportPrice, s.ExportPrice))]);
+
+    /// <summary>What the inverter is doing with the battery's commands, for the "inverter ignoring the battery" notification.</summary>
+    public InverterFacts GetInverterFacts()
+    {
+        (DateTimeOffset? since, double? atStart, double? now) = _chargeWatch.Snapshot;
+        bool ignoring = _writeGuard.InOutage;
+        return new InverterFacts(ignoring, _inverterLocked, ignoring ? _writeGuard.OutageWanted?.ToString() : null,
+            ignoring ? _writeGuard.OutageRead?.ToString() : null, since, atStart, now);
     }
 
     /// <summary>The inverter's problem for the battery page, or null while it is unlocked and obeying.</summary>

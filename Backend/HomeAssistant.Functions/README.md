@@ -22,6 +22,9 @@ App settings required in production:
 - `ScheduleStorageConnectionString` — **every** storage service reads this one connection
   string, for both Blob and Table
 - `AzureSignalRConnectionString`
+- Optional, for push notifications: `VapidPublicKey`, `VapidPrivateKey`, `VapidSubject` (see Push notifications below;
+  without them the rest of the API works and the push endpoints answer "not set up"), and `PushSendKey` (without it
+  `push-send` answers 503 and the NetDaemon app sends nothing)
 
 There is a Bruno collection in `Bruno/` for manual request testing, including
 `set-schedules.bru`.
@@ -126,8 +129,69 @@ in the schedules blob are synthesized into the response with the default name
 | Method | Route | Function |
 |---|---|---|
 | GET/POST | `entities` | The Home Assistant entity list, pushed by the hardware app so the UI can offer pickers |
+| GET/POST | `device-settings` | Entity-ID mappings configured in the UI, plus `carCharger.expectedCharging` (since 2026-12-02): when the car is normally charged, a list of `{ id, days (the Days flags, Mon = 1 … Sun = 64), start "HH:mm", end "HH:mm" (local wall clock, next day when not later than the start), kw?, kwh? }` used only by the app's 7-day projection; stored as-is, and a field missing from `Models/DeviceSettingsDto.cs` (`ExpectedCarChargeDto`) is dropped on save. Plus `heating.boilerControlPath` — who runs the boiler (`0` the boiler thermostat, by hand, the default; `1` the app, through the boiler relay, which replaced the fingerbot on 2026-10-31 and kept its value). Also `heating.deviceRules` (since 2026-10-19): per-device heating rules keyed by entity ID, including each device's `preHeatMinutes`, `null` until first saved; stored as-is, evaluated only by the NetDaemon app. And `heating.zoneOccupancy` (since 2026-10-19): presence detector ids per zone canonical name, `null` until first saved. And `heating.areaPlacement` (since 2026-10-20): Home Assistant area name → `"room:{id}"` or `"group:{id}"`, where the UI shows that area's battery devices; presentation only, the app never reads it. And `notifications` (since 2026-12-02): house-wide push settings the NetDaemon app reads, `{ quietHoursEnabled, quietHoursStart, quietHoursEnd, importCostThresholdPence }` (`null` until first saved: quiet 23:00–07:00, 200p; the Functions timer reads the quiet hours too); which types each device receives is stored per device, see Push notifications below. Room states carry each zone's `occupancy` (its detectors and every one available) through the linked `RoomStateDto`. The rule types are the linked `App/Shared/Climate/DeviceRulesDto.cs`, but `Models/DeviceSettingsDto.cs` is a separate copy of the app's — a field missing from it is dropped on save, so deploy this app first |
 | GET/POST | `device-settings` | Entity-ID mappings configured in the UI, plus `battery.usageBoosts` (since 2026-12-02, not yet deployed): the owner's one-off usage boosts, a list of `{ id, kwh, start, end }` (ISO 8601 instants) that the app adds to the forecast use of the half hours they cover, in the Auto plan and the 7-day projection, and counts as house draw for VPP events; stored as-is except that **ended boosts are dropped** (no history, owner 2026-12-02): `UsageBoostRetention.DropEnded` runs on every save, and on every GET, which writes the blob back (only if its ETag is unchanged) when it removed any; the app ignores an ended one anyway, and a field missing from `Models/DeviceSettingsDto.cs` (`UsageBoostDto`) is dropped on save, so **deploy this app first, then the NetDaemon app, then the website**. Plus `carCharger.expectedCharging` (since 2026-12-02): when the car is normally charged, a list of `{ id, days (the Days flags, Mon = 1 … Sun = 64), start "HH:mm", end "HH:mm" (local wall clock, next day when not later than the start), kw?, kwh? }` used only by the app's 7-day projection; stored as-is, and a field missing from `Models/DeviceSettingsDto.cs` (`ExpectedCarChargeDto`) is dropped on save. Plus `heating.boilerControlPath` — who runs the boiler (`0` the boiler thermostat, by hand, the default; `1` the app, through the boiler relay, which replaced the fingerbot on 2026-10-31 and kept its value). Also `heating.deviceRules` (since 2026-10-19): per-device heating rules keyed by entity ID, including each device's `preHeatMinutes`, `null` until first saved; stored as-is, evaluated only by the NetDaemon app. And `heating.zoneOccupancy` (since 2026-10-19): presence detector ids per zone canonical name, `null` until first saved. And `heating.areaPlacement` (since 2026-10-20): Home Assistant area name → `"room:{id}"` or `"group:{id}"`, where the UI shows that area's battery devices; presentation only, the app never reads it. Room states carry each zone's `occupancy` (its detectors and every one available) through the linked `RoomStateDto`. The rule types are the linked `App/Shared/Climate/DeviceRulesDto.cs`, but `Models/DeviceSettingsDto.cs` is a separate copy of the app's — a field missing from it is dropped on save, so deploy this app first |
 | GET/POST | `device-batteries` | Daily battery level per **replaceable cell** — the coin cells and AAs in thermometers, TRVs, buttons and the boiler fingerbot. `GET` takes an optional `days` (default 30, max 365) and returns snapshots newest day first |
+
+### Push notifications (built 2026-12-02, not yet deployed)
+
+Web Push to the installed web app. The browser subscribes a device; the NetDaemon app decides when something is worth
+telling the owner and asks `push-send`, which delivers it to every device of the house that has not turned that type off.
+Like everything here the house ID keys subscribing a device and choosing what it receives, so **anyone with it can
+subscribe devices**; but it cannot *send*: `push-send` also needs the separate **send key** (below), so the house ID alone
+cannot make the owner's phones buzz. Types and their ids are the shared `Backend/App/Shared/Notifications/PushNotificationDtos.cs`
+(14 of them, plus `test`, which is reserved for the test button and is always delivered to the device that asked).
+`deviceId` is a GUID the web app makes up once per browser install.
+
+**The 14 types**, in the order the web app lists them. A type with no stored choice takes its **default**
+(`NotificationTypes.DefaultOn`): on, except `importCostHigh` and `solarWasted`, which a device must turn on. So a type added
+later reaches a device that never chose it only if it is on by default, and never buzzes one that did not ask for an
+opt-in type. (This replaces the first version, in which a type with no choice counted as on.)
+
+| Group | Ids (default on unless marked off) |
+|---|---|
+| Energy (Axle VPP) | `vppAnnounced`, `vppCancelled`, `vppStartingSoon`, `vppResult` |
+| Battery and inverter | `inverterIgnoringCommands`, `batteryFloorBeforeCheap`, `importCostHigh` (**off**), `solarWasted` (**off**), `pricesMissing` |
+| System | `appOffline` |
+| Heating | `thermometerSilent`, `valveFault`, `boilerRelayUnavailable` |
+| Devices | `deviceBatteryLow` |
+
+| Method | Route | Function |
+|---|---|---|
+| GET | `push-config` | `{ configured, publicKey }`: whether the VAPID keys are set (below), and the public key a browser subscribes with. Needs no `houseId` |
+| GET | `push-subscription?houseId&deviceId` | `{ subscribed, preferences: { types: { id: bool } } }`. Never returns the endpoint or keys |
+| POST | `push-subscription?houseId` | `{ deviceId, label, subscription: { endpoint, keys: { p256dh, auth } }, preferences }`: subscribe or replace a device. The endpoint must be `https`; at most 20 devices per house (409 beyond that) |
+| DELETE | `push-subscription?houseId&deviceId` | Forget a device (200 even if it was not subscribed) |
+| POST | `push-preferences?houseId` | `{ deviceId, preferences }`: replace a device's choices; 404 if it is not subscribed. A type with no entry takes its default (above) |
+| POST | `push-test?houseId` | `{ deviceId }`: a test notification to that one device, ignoring its choices. **At most one a minute per device**: a second inside that is 429 `{ error, retryAfterSeconds }` with a `Retry-After` header (the time of the last one is `LastTestAt` on the subscription row, written before the send, conditionally on the row being unchanged so two clicks at once cannot both pass, and carried over by a re-subscribe so subscribing again cannot dodge it). 404 not subscribed; 410 and the subscription deleted if the push service says it is gone; 503 not set up |
+| POST | `push-send?houseId` | From the NetDaemon app, **with the send key in header `X-Push-Send-Key`**: `{ type, title, body, url?, tag?, ttlSeconds?, urgency? }` → `{ sent, skipped, removed, failed }`. `skipped` = devices that turned the type off. A 404 or 410 from a push service deletes that subscription (`removed`). 503 `{ error: "push-send-key-not-configured" }` when the `PushSendKey` setting is unset or empty (it fails closed: never "open when unset"); 401 `{ error: "invalid push send key" }` when the header is missing or wrong (checked straight after `houseId`, before anything else, in constant time); 503 `{ error: "push-not-configured" }` when the VAPID keys are not set, so the app does not count it as sent; 502 if every device failed. `url` must be a path starting with `/`. 200 with `sent: 0` when no device wants it. Only this endpoint needs the key: subscribe, preferences, delete, test and config stay keyed by the house ID |
+
+**The send key** is the app setting `PushSendKey` (32 or more random bytes, base64; never committed, never logged, never in
+the website), read from the environment on each request. The NetDaemon app has the same value as `Push` → `SendKey` in its
+`appsettings.secrets.all.json` and sends it in `X-Push-Send-Key`. Setting it is in [DEPLOYMENT.md](../../DEPLOYMENT.md#web-push-vapid-keys).
+The timer below sends from inside this app and needs no key. Until it is set, `push-send` answers 503 and the NetDaemon app
+sends nothing.
+
+**The app-offline timer** (`AppOfflineFunctions`, type `appOffline`) is described under Timer triggers.
+
+**Deploy order:** this Functions app first (it has the endpoints, the shared DTOs, the key check and the timer), then set
+`PushSendKey` (and the VAPID settings) on it, then the same key in the NetDaemon host's `appsettings.secrets.all.json` as
+`Push` → `SendKey` and deploy the NetDaemon app, then the frontend. A NetDaemon app deployed before the key is set
+here gets 503 from `push-send` and keeps its notifications unsent until the key exists. The timer starts working on the
+first run after the deploy, and needs only the VAPID settings.
+
+**App settings** (none is ever committed). `PushSendKey`: the send key above. And all three of the following, or push
+reports "not set up": `VapidPublicKey` and `VapidPrivateKey`
+(URL-safe base64, as `npx web-push generate-vapid-keys` prints them) and `VapidSubject`, a `mailto:` or `https:` URL the
+push services (Apple, Google, Mozilla) may use to reach the sender: the owner's own, set in the Function app's
+configuration. How to make and set them is in [DEPLOYMENT.md](../../DEPLOYMENT.md#web-push-vapid-keys). Changing the
+public key invalidates every existing subscription (browsers refuse to push with a different key), so devices must enable
+again.
+
+Delivery uses `Lib.Net.Http.WebPush` (payload encrypted as `aes128gcm`, VAPID authentication). The payload is
+`{ title, body, tag, url, type }`; the service worker always shows something, since iOS revokes a subscription that
+receives a silent push. **Not verified against a real push service from this repo** (no VAPID keys and no device were
+available when it was written): the first real test is the "Send test notification" button after deploying.
 
 ### 3D house view (since 2026-10-22)
 
@@ -194,6 +258,38 @@ house with no saved choice (missing = Auto at 20%) runs Auto in every gap, Kevin
 |---|---|---|
 | `DailyHistorySimplify` | `0 30 1 * * *` | Thins stored history daily at 01:30 |
 | `CleanupOldHistory` | `0 0 3 * * *` | Prunes old room history at 03:00 |
+| `AppOfflineCheck` | `0 30 1,7,13,19 * * *` (UTC, every 6 hours) | Tells the owner when a house's NetDaemon app has stopped reporting (push type `appOffline`). See below |
+
+**`AppOfflineCheck`** (`AppOfflineFunctions.cs`; all the decisions are the pure `Services/AppOfflineDecider.cs`, pinned by
+`Backend/Tests/AppOfflineDeciderTests.cs`). The app cannot report its own death, so each run looks at the signs of life it
+leaves in storage, for every house that has at least one push subscription (`PushSubscriptionStorageService.GetHouseIdsAsync`,
+a projection query of the partition key). With the VAPID keys unset it does nothing (logged at debug); one house failing is
+logged with its ID and does not stop the others; nothing is ever thrown out of the timer.
+- **Heartbeat** = the later of the newest `batteryhistory` row (the app pushes at least every 10 minutes; one one-row query
+  for each of today's and yesterday's London dates and today's UTC date, since the partition is the app's local date, reading
+  `RecordedAt` only) and the `room-states` blob's last-modified time (a properties call, no download; the app uploads every
+  evaluation pass). Not `app-release/running`, which reports only every 6 hours.
+- **Offline** when the heartbeat is more than 30 minutes old (an over-the-air or Home Assistant restart comes back inside
+  that), **or** an update requested through the website is still not reported running an hour after the request. The request
+  time is the `house` row's storage timestamp in `AppReleaseState`. **Limit:** the app clears that row (acknowledges) as soon
+  as it has unpacked an update, just before it restarts, so an app that unpacks an update and then fails to come back is
+  caught by the 30-minute heartbeat rule, not by this one; this one catches an update the app never picked up or never
+  unpacked. A house that has **never** left a heartbeat never alarms.
+- **State** is one row per house in `appofflinestate` (`OutageStartedAt`, `LastNotifiedAt`, `NotifiedCount`, and
+  `PendingFollowUp`, which the brief did not list: see below). **One alarm** when an outage is first seen, **a reminder** 23.5
+  hours after the last notification (every fourth run; the half hour absorbs timer jitter), and **one follow-up** ("The house
+  app is reporting again") when it ends, only if at least one notification went out for the outage.
+- **Quiet hours** are the house's own (`device-settings` → `notifications`, defaults 23:00–07:00) on the London clock, so
+  they follow summer time. During them an alarm or reminder is *held*: the outage is recorded but `LastNotifiedAt` and the
+  count are not, so the first run outside quiet hours sends it (an outage seen at 01:30 is told at 07:30). A follow-up that
+  falls in quiet hours is held too: the outage is closed and `PendingFollowUp` is set, so the next run outside them sends it
+  (dropped if the app goes down again first, since the new alarm replaces it). An outage that ends before anything was sent is
+  closed silently.
+- **Delivery** goes to each device that wants `appOffline` (on by default), through `PushSender`, deleting subscriptions
+  the push service reports gone. If every device refuses, the outage is kept but not marked as notified, so the next run tries
+  again. Tag `appOffline` (the follow-up replaces the alarm on the device), url `/`, TTL 6 hours. The text gives the time of
+  the last heartbeat on the London clock (with "yesterday" or the date when it was not today), not "N hours ago", so it is
+  true whenever it is read.
 
 ## Storage
 
@@ -222,6 +318,15 @@ earlier rows on each `--apply`).
 `Start`, `End`, `Direction`, `OptedOut`, `Cancelled`, `FirstSeen`, `UpdatedAt`. Axle's API shows only the current or
 next event, so this table is the only history of them; the NetDaemon app reads it back at startup to price past hours.
 The DTO is the shared `Backend/App/Shared/Energy/VppEventDto.cs`.
+
+`pushsubscriptions` (since 2026-12-02) is partitioned by house ID with the device's GUID (lower-case, no braces) as row
+key: `Endpoint`, `P256dh`, `Auth` (the push service address and keys: treat as secrets, never returned by any GET),
+`Label`, `PreferencesJson` (`{ "types": { id: bool } }`), `CreatedAt`, `UpdatedAt`, `LastTestAt` (the test button's rate
+limit; absent on rows from before 2026-12-02 and until a test is sent).
+
+`appofflinestate` (since 2026-12-02) is partitioned by house ID with the single row key `state`: `OutageStartedAt`,
+`LastNotifiedAt`, `NotifiedCount`, `PendingFollowUp`. The app-offline timer's only memory; a house with nothing to remember
+has no row (it is deleted when an outage closes with nothing owed).
 
 `batterydecisions` (since 2026-12-01) is partitioned by house ID with the decision's UTC time as
 `yyyyMMddHHmmssfff` row key: one row per change of the battery's commanded state, with its `Cause` and `Reason`.

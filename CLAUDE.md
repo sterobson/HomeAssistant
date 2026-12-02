@@ -921,6 +921,79 @@ anything is red. **All the rules and thresholds are one pure file, `Frontend/src
 - **Shared with the push notifications branch (C#):** only the numbers. `HEALTH_THRESHOLDS` names the C# constant beside
   each one that has a twin; change both together.
 
+## Push notifications (built 2026-12-02, not yet deployed or tried on a real phone)
+
+The owner asked for notifications on the installed web app (PWA), each type switchable. The agreed list is
+[docs/NOTIFICATIONS-PLAN.md](docs/NOTIFICATIONS-PLAN.md) (14 types, who decides, defaults, quiet hours). Three parts:
+
+- **Frontend** ([README](Frontend/README.md)): a hand-written service worker `Frontend/public/sw.js` with only `push` and
+  `notificationclick` handlers. **It caches nothing**: no `fetch` handler, no `caches`, so a deploy can never be shadowed by an
+  old build. It always shows a notification (iOS revokes subscriptions that push silently). A "Notifications" accordion in the
+  settings menu: Enable on this device (the permission request is the first thing the tap does), Disable, Send test
+  notification, one switch per type, quiet hours, the import cost threshold. iOS only allows push for an app installed to the
+  Home Screen (16.4+); the UI says so.
+- **Functions** ([README](Backend/HomeAssistant.Functions/README.md)): subscriptions and each device's per-type choices live in
+  the `pushsubscriptions` table, delivered with `Lib.Net.Http.WebPush`. App settings (names only, values never in the repo or
+  the website): `VapidPublicKey`, `VapidPrivateKey`, `VapidSubject`, `PushSendKey` (setup in
+  [DEPLOYMENT.md](DEPLOYMENT.md#web-push-vapid-keys)). `push-send` needs the header `X-Push-Send-Key` (fails closed if the
+  setting is unset), filters by each device's choices and deletes a subscription the push service reports gone (404/410);
+  `push-test` is limited to once a minute per device; a timer every 6 hours (`AppOfflineFunctions`, pure
+  `AppOfflineDecider`) decides type 9, "the house app stopped reporting", because the NetDaemon app cannot report its own death.
+- **NetDaemon app** (`Backend/App/Services/Notifications/`): decides *when* for the other 12. `PushNotificationService` checks
+  every minute and whenever VPP events change, gathers the facts (below), and the pure `NotificationDecider` returns what to
+  send; it posts to `push-send` with `Push:SendKey` from `appsettings.secrets.*` (no key: it decides and sends nothing, and
+  says so once in the log). The app holds no VAPID keys.
+
+**The 14 types** (ids shared in `Backend/App/Shared/Notifications/PushNotificationDtos.cs` and `NOTIFICATION_TYPES` in the
+frontend; all on by default except `importCostHigh` and `solarWasted`): `vppAnnounced`, `vppCancelled`, `vppStartingSoon`,
+`vppResult`, `inverterIgnoringCommands`, `batteryFloorBeforeCheap`, `importCostHigh`, `solarWasted`, `pricesMissing`, `appOffline`,
+`thermometerSilent`, `valveFault`, `boilerRelayUnavailable`, `deviceBatteryLow`.
+
+Where each reads from:
+
+- VPP: `IVppEventSource` (`EventsBetween`, and `CancelledEventsBetween` for cancellations, only for events we announced);
+  the result sums `vppExportKwh`/`vppEarningsPence` from the hourly energy push through `VppHourLedger` (`vpp-hours.json`), and
+  waits until every hour the event touched is in.
+- Inverter: `BatteryControlService.GetInverterFacts()` (`BatteryWriteGuard` outage, lock state, and a `ChargeWatch`: told to
+  force-charge for 20 minutes and the charge has not risen a point). It is the one alert that **breaks through quiet hours**,
+  and only while a charge is wanted.
+- Heating: `HeatingControlService.PublishHeatingFacts` after each room-state upload (silent thermometers, flagged valve
+  faults, relay unavailable in relay mode); the relay must be unavailable 10 minutes. Device batteries: `DeviceBatteryPushService`
+  hands each day's readings to `DeviceBatteryLevelStore`; a cell is low when two daily readings in a row are ≤ 20%, and stays
+  listed until over 30%.
+- Prices (`pricesMissing`): `BatteryControlService.GetPriceFacts()`, its cached price slots for today and tomorrow (a fetch that finds
+  nothing leaves none; a rate missing on one side is priced **0**), judged by the pure `PriceHealth`: no slots, nothing covering now,
+  NaN/infinite/impossible (> 200p or < -100p), every price on a side ≤ 0 for the rest of the day, or an **exact** zero for 2 h or more.
+  **Negative prices are genuine** (Agile) and never flagged. Tomorrow is due from 17:00; it must last 15 minutes; an import-side problem
+  **breaks through quiet hours** (the overnight cheap-window charge cannot be planned); reminder 12 h; "Prices are back" when it clears.
+  Not covered: the HA import-rate *sensor* unavailable while Octopus REST is fine (it spoils history costs, gotcha 36, not planning).
+- Projection: `IAutoPlanService.LatestProjection` (ignored if over an hour old): `importCostHigh` (Σ import kWh × import pence for the
+  local 17:00–midnight slots, checked 12:00–23:00, against the house's threshold, default **200p**), `solarWasted` (≥ 2 kWh of
+  `clippedKwh` in today's remaining slots), `batteryFloorBeforeCheap` (a slot within 24 h at ≤ floor + 1.5% **importing at a non-cheap
+  rate**, a cheap slot after it, ≥ 0.5 kWh imported before then; the floor is `MinDischargePercent`, not an Auto zone's target).
+
+Traps worth knowing:
+
+- **Which settings live where.** Which *types* a device gets is per device (Functions table); a type never chosen takes its default
+  (`NotificationTypes.DefaultOn`). Quiet hours (default 23:00–07:00) and the import-cost threshold are per *house*, in the device-settings
+  blob under `notifications` (so the app and the Functions timer can read them); both `DeviceSettingsDto` copies carry them, and
+  `NotificationSettings` (in `Shared`, linked into Functions) holds the rules. Deploy Functions first or a save drops them.
+- **De-duplication.** Every notification has a key; once sent it is never sent again. Keys are recorded in `notifications-sent.json`
+  (key → when) only after `push-send` accepted it (any 2xx, even with no device to receive it); a failure is retried after 5 minutes.
+  Things that last are *episodes*: `type:ep:entity@start` for the alert, `:rN` for the Nth reminder after the alert (inverter every 6 h,
+  thermometer every 24 h), `:cleared` for the one "it is fine again" message (inverter, relay). The start comes from `EpisodeLedger`
+  (`notification-episodes.json`): a condition not reported for 15 minutes has ended, so the next one is a new alert, and a restart
+  in the middle of one keeps its identity. Several new alerts of one type in one check (thermometers, low batteries) become one
+  notification standing for all their keys. A lost cache folder: what is still true is sent once more.
+- **Quiet hours hold, never drop**: nothing is returned or recorded, so the same decision is made each minute and goes out when quiet
+  hours end if it still matters ("starting soon" for an event that has begun never does).
+- **A global cap**: at most 6 an hour, 2 of one type; the excess is held to a later minute rather than dropped (a deliberate change from
+  the plan's "dropped": still true later, or not sent).
+- **Verified here** (2026-12-02): the real `PushSender` against a stand-in push service that verifies the VAPID JWT (ES256) and decrypts
+  the `aes128gcm` payload as a browser would (RFC 8291), and its handling of 201, 404, 410, 403 and 500 (`tools/push-harness`, run with
+  `dotnet run --project tools/push-harness`; the unit tests cover the rest). **Not verified:** delivery through a real push service to a real phone. The
+  first proof is the Send test notification button after deploying.
+
 ## In-flight work
 
 - The **Heating 2** UI (`/heating2`, its components, `useHeatingConfig` and `heatingConfigApi`) was removed on

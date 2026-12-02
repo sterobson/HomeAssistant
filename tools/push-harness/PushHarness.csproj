@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <!-- The real sender and its types, compiled from the Functions project; nothing from Azure is contacted. -->
+  <ItemGroup>
+    <Compile Include="..\..\Backend\HomeAssistant.Functions\Services\PushSender.cs" Link="PushSender.cs" />
+    <Compile Include="..\..\Backend\HomeAssistant.Functions\Services\PushSubscriptionStorageService.cs" Link="PushSubscriptionStorageService.cs" />
+    <Compile Include="..\..\Backend\HomeAssistant.Functions\JsonConfiguration.cs" Link="JsonConfiguration.cs" />
+    <Compile Include="..\..\Backend\HomeAssistant.Functions\JsonConverters\FlexibleEnumConverter.cs" Link="FlexibleEnumConverter.cs" />
+    <Compile Include="..\..\Backend\App\Shared\Notifications\PushNotificationDtos.cs" Link="PushNotificationDtos.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Azure.Data.Tables" Version="12.9.1" />
+    <PackageReference Include="Lib.Net.Http.WebPush" Version="3.3.1" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Console" Version="10.0.0" />
+  </ItemGroup>
+
+</Project>

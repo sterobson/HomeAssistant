@@ -3,6 +3,7 @@ using HomeAssistant.Services.Energy;
 using HomeAssistant.Services.Energy.Auto;
 using HomeAssistant.Services.Energy.Health;
 using HomeAssistant.Services.Energy.Vpp;
+using HomeAssistant.Services.Notifications;
 using System.Reactive.Concurrency;
 using System.Threading;
 using System.Threading.Tasks;
@@ -23,6 +24,7 @@ internal class EnergyApp
         EntityPushService entityPushService,
         PowerMonitorService powerMonitorService,
         VppEventService vppEventService,
+        PushNotificationService pushNotificationService,
         BatteryScenarioService batteryScenarioService,
         BatteryHealthService batteryHealthService,
         IGracefulShutdownService shutdownService)
@@ -36,6 +38,10 @@ internal class EnergyApp
         vppEventService.Start();
 
         Task.Delay(1000, shutdownToken).ContinueWith(value => batteryControlService.Start(),
+            TaskContinuationOptions.NotOnCanceled);
+
+        // Web Push notifications: decides from the projection and the VPP events, so after both are running.
+        Task.Delay(TimeSpan.FromSeconds(30), shutdownToken).ContinueWith(_ => pushNotificationService.Start(),
             TaskContinuationOptions.NotOnCanceled);
 
         batteryHistoryPushService.Initialize();

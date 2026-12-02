@@ -18,6 +18,9 @@ public interface IVppEventSource
     /// <summary>Every event, not cancelled, overlapping [from, to).</summary>
     IReadOnlyList<VppEvent> EventsBetween(DateTimeOffset from, DateTimeOffset to);
 
+    /// <summary>Every event that was announced and then withdrawn (cancelled) and overlaps [from, to). For the cancellation notification.</summary>
+    IReadOnlyList<VppEvent> CancelledEventsBetween(DateTimeOffset from, DateTimeOffset to);
+
     /// <summary>Raised when an event is added, changed or cancelled.</summary>
     event Func<Task>? EventsChanged;
 
@@ -162,6 +165,20 @@ internal class VppEventService : IVppEventSource
 
     public IReadOnlyList<VppEvent> EventsBetween(DateTimeOffset from, DateTimeOffset to) =>
         [.. Snapshot().Where(e => e.End > from && e.Start < to).OrderBy(e => e.Start)];
+
+    public IReadOnlyList<VppEvent> CancelledEventsBetween(DateTimeOffset from, DateTimeOffset to)
+    {
+        List<VppEvent> result = [];
+        foreach (VppEventDto dto in _events)
+        {
+            if (dto.Cancelled && TryToEvent(dto, out VppEvent? vppEvent) && vppEvent!.End > from && vppEvent.Start < to)
+            {
+                result.Add(vppEvent);
+            }
+        }
+
+        return [.. result.OrderBy(e => e.Start)];
+    }
 
     private List<VppEvent> Snapshot()
     {
