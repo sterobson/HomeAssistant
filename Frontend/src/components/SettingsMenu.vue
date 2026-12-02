@@ -756,13 +756,14 @@ if (typeof window !== 'undefined') {
   display: flex;
   flex-direction: column;
   overflow-y: auto;
+  padding-bottom: var(--safe-bottom);
 }
 
 .menu-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 1.5rem;
+  padding: calc(1.5rem + var(--safe-top)) calc(1.5rem + var(--safe-right)) 1.5rem 1.5rem;
   border-bottom: 1px solid var(--border-color);
   background: var(--bg-header);
   color: var(--text-header);

@@ -14,6 +14,12 @@ const icons = [
 
 const sizes = [180, 192, 512]
 
+// Maskable icons: Android crops them to a circle, squircle or the like, so the artwork must sit inside the central
+// safe zone (a circle of radius 40% of the icon). The artwork is rendered at 60% of the icon so even the corners of
+// the roughly square home glyph stay inside it. The background fills the whole square, as the mask needs.
+const maskableSizes = [192, 512]
+const maskableArtworkFraction = 0.6
+
 async function generate() {
   const outDir = join(publicDir, 'icons')
   mkdirSync(outDir, { recursive: true })
@@ -44,6 +50,30 @@ async function generate() {
         .toFile(join(outDir, `${icon.name}-${size}.png`))
 
       console.log(`Generated ${icon.name}-${size}.png`)
+    }
+
+    for (const size of maskableSizes) {
+      const innerSize = Math.round(size * maskableArtworkFraction)
+      const offset = Math.round((size - innerSize) / 2)
+
+      const svgBuffer = await sharp(Buffer.from(svgContent))
+        .resize(innerSize, innerSize)
+        .png()
+        .toBuffer()
+
+      await sharp({
+        create: {
+          width: size,
+          height: size,
+          channels: 4,
+          background: icon.bg
+        }
+      })
+        .composite([{ input: svgBuffer, left: offset, top: offset }])
+        .png()
+        .toFile(join(outDir, `${icon.name}-maskable-${size}.png`))
+
+      console.log(`Generated ${icon.name}-maskable-${size}.png`)
     }
   }
 }

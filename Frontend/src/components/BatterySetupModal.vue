@@ -570,6 +570,7 @@ async function handleSave() {
   display: flex;
   align-items: center;
   justify-content: center;
+  padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
   z-index: 1000;
   animation: fadeIn 0.2s;
 }
