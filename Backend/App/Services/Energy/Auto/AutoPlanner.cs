@@ -101,6 +101,9 @@ public static class AutoPlanner
     public const double LoadMargin = 1.1;
     public const double SolarMargin = 1.0;
 
+    /// <summary>What the planner's reasons call a usage boost (the battery page's word is Frontend/src/utils/boostWord.js): renaming it is changing this one word.</summary>
+    public const string BoostWord = "boost";
+
     /// <summary>
     /// Battery wear per kWh taken from it (see <see cref="AutoBattery.WearPencePerKwh"/>). <b>Switched off for now</b>, at
     /// the owner's request (2026-12-02), until further investigation: with 0 the planner ignores wear and the rest of the
@@ -445,7 +448,7 @@ public static class AutoPlanner
                 int? boost = NextWhere(i => slots[i].BoostKwh > 0 && slots[i].ImportPence > slot.ImportPence + 1);
                 if (boost != null)
                 {
-                    return $"Charging at {slot.ImportPence:F1}p for your {BoostText(slots[boost.Value])} boost at {At(boost.Value)}, when power costs {slots[boost.Value].ImportPence:F1}p";
+                    return $"Charging at {slot.ImportPence:F1}p for your {BoostText(slots[boost.Value])} at {At(boost.Value)}, when power costs {slots[boost.Value].ImportPence:F1}p";
                 }
 
                 int? dearer = NextWhere(i => slots[i].ImportPence > slot.ImportPence + 1 && slots[i].LoadKwh > slots[i].SolarKwh);
@@ -476,7 +479,7 @@ public static class AutoPlanner
                 int? boost = NextWhere(i => slots[i].BoostKwh > 0 && slots[i].ImportPence > slot.ImportPence + 1);
                 if (boost != null)
                 {
-                    return $"Keeping charge for your {BoostText(slots[boost.Value])} boost at {At(boost.Value)}, when power costs {slots[boost.Value].ImportPence:F1}p";
+                    return $"Keeping charge for your {BoostText(slots[boost.Value])} at {At(boost.Value)}, when power costs {slots[boost.Value].ImportPence:F1}p";
                 }
 
                 int? dearer = NextWhere(i => slots[i].ImportPence > slot.ImportPence + 1);
@@ -488,13 +491,13 @@ public static class AutoPlanner
             default:
                 if (slot.Rule is SlotRule.Free)
                 {
-                    return slot.BoostKwh > 0 ? $"Self-use: the battery covers the house and your {BoostText(slot)} boost" : "Self-use: the battery covers the house";
+                    return slot.BoostKwh > 0 ? $"Self-use: the battery covers the house and your {BoostText(slot)}" : "Self-use: the battery covers the house";
                 }
 
                 return "Following the battery rule for this time";
         }
     }
 
-    /// <summary>"4 kWh" (or "2.5 kWh"): the size of the boost a slot belongs to.</summary>
-    private static string BoostText(AutoSlot slot) => $"{slot.BoostTotalKwh:0.#} kWh";
+    /// <summary>"4 kWh boost" (or "2.5 kWh boost"): the size of the boost a slot belongs to, named with <see cref="BoostWord"/>.</summary>
+    private static string BoostText(AutoSlot slot) => $"{slot.BoostTotalKwh:0.#} kWh {BoostWord}";
 }

@@ -378,6 +378,31 @@ day** (`canGoToNextDay`); on a future day the Energy view shows the forecast sol
 as the history's is) in hours with no real figure. Prices past the day Octopus has published are empty on the Battery
 chart, though the projection assumed the last known day's pattern. `GET vpp-events` is now always asked for 31 days back
 to 9 ahead (`vppEventsPageRange`; the API's default stops 2 days ahead), so a future day's bands show.
+**Usage boosts** (owner, 2026-12-02; built, not yet deployed or tried on a real house, checked in the browser against a stub API
+at 375x812 and desktop size): a one-off amount of extra use ("4 kWh between 16:00 and 18:00 today") that the planner and the
+prediction take into account. The **Add usage boost** button in the row under the chart opens
+[UsageBoostModal.vue](src/components/UsageBoostModal.vue): the boosts not yet over (each with its energy, when, whether it is under
+way and how much is left, **Edit** and **Cancel boost**), and a form for the energy in kWh and a start and end date and time,
+defaulting to today and the next whole hour, for an hour, and allowing today to the last day the prediction covers. Moving the
+start moves the end with it. Unlike the car's list, each add, edit or cancel is **saved at once** to `battery.usageBoosts` in the
+device settings (`saveUsageBoosts` in `useDeviceSettings`, which merges into the loaded blob), because the app re-plans at
+that moment; the same save drops boosts that ended more than an hour ago. The modal says whether an Auto zone exists: "Auto zones
+plan around boosts: the battery keeps or buys charge for them." or, with none, "Only Auto zones plan around boosts; the
+prediction still includes it." (`hasAutoZone` from the page's rules). All the rules are in
+[utils/usageBoosts.js](src/utils/usageBoosts.js) (tested): reading and sorting (`normaliseUsageBoosts`), validation (energy
+above 0 and at most 100 kWh, an end after the start and in the future, at most 24 hours, not past the prediction's last day),
+the wall-clock fields to instants on the house's clock (`wallTimeToInstant`, right across a clock change; the form is never in
+the browser's zone), the descriptions ("Today 16:00–18:00") and `boostBandsForDay`. The page marks each boost on the day chart
+as a faint pink band with its energy in a pill at the foot ([BatteryChart.vue](src/components/BatteryChart.vue), `boostBands` prop,
+the `usageBoosts` plugin: draw-only, on the Battery %, Energy and hourly Cost charts), lists the ones not over as clickable
+notices above the chart, and draws them on the 7-day overview (`outlookModel(..., boosts)` → `boostBands` and `boostKwh`) with a
+"Usage boost" legend entry. Each projection point carries `boostKwh` (inside `loadKwh`); `dailyProjectionTotals` splits it out of
+the house (car first, then boost, never more than the use) as its own pink **Usage boost** bar next to House, and the tooltips say
+"Usage boost … kWh" and "Includes your usage boost: … kWh". **The word is one word:** `BOOST_WORD` in
+[utils/boostWord.js](src/utils/boostWord.js) ("boost"); change it there (and `AutoPlanner.BoostWord` in the app for the planner's
+reasons) to rename it everywhere. `BatterySetupModal` used to replace the whole `battery` object on save and would have wiped
+the boosts (and `minDischargePercent`); it now spreads the existing one first.
+
 **Expected car charging** (owner, 2026-12-02; built, not yet deployed or tried on a real house, checked in the browser
 against a stub API): the "Expected car charging" button beside "Show next 7 days" opens
 [ExpectedCarChargingModal.vue](src/components/ExpectedCarChargingModal.vue), a list of recurring windows (days it
