@@ -110,6 +110,7 @@
       <button v-if="outlook" class="outlook-toggle" :aria-expanded="showOutlook" @click="showOutlook = !showOutlook">
         {{ showOutlook ? 'Hide next 7 days' : 'Show next 7 days' }}
       </button>
+      <button class="outlook-toggle" :aria-expanded="showHealth" @click="showHealth = !showHealth">{{ showHealth ? 'Hide battery health' : 'Battery health' }}</button>
       <button class="outlook-toggle" @click="showCarModal = true">Expected car charging</button>
       <button class="outlook-toggle" @click="showBoostModal = true">Add usage {{ BOOST_WORD }}</button>
       <button class="outlook-toggle" :class="{ 'whatif-on': whatIf.active }" :aria-expanded="whatIf.panelOpen" @click="whatIf.panelOpen = !whatIf.panelOpen">
@@ -128,6 +129,7 @@
       @close="whatIf.panelOpen = false"
     />
     <BatteryOutlook v-if="showOutlook && outlook && !isYearlyMode && !isMonthlyMode" :model="outlook" :mode="outlookMode" :days="outlookDays" :date-key="dateString" @select-day="showDay" />
+    <BatteryHealth v-if="showHealth && !isYearlyMode && !isMonthlyMode" @close="showHealth = false" />
 
     <div v-if="overlapError" class="overlap-toast">
       This zone overlaps an existing zone
@@ -189,6 +191,7 @@ import ZonesListModal from '../components/ZonesListModal.vue'
 import BatterySetupModal from '../components/BatterySetupModal.vue'
 import BatteryOutlook from '../components/BatteryOutlook.vue'
 import ForecastRecap from '../components/ForecastRecap.vue'
+import BatteryHealth from '../components/BatteryHealth.vue'
 import { useForecastRecap } from '../composables/useForecastRecap.js'
 import ExpectedCarChargingModal from '../components/ExpectedCarChargingModal.vue'
 import UsageBoostModal from '../components/UsageBoostModal.vue'
@@ -999,6 +1002,10 @@ const forecastRecap = useForecastRecap(dateString, chartMode, energyHistory, now
 // should show the way the history does, a day at a time, not all 7 days at once), and remembered.
 const showOutlook = ref(localStorage.getItem('battery-show-outlook') === '1')
 watch(showOutlook, (on) => localStorage.setItem('battery-show-outlook', on ? '1' : '0'))
+
+// The "Battery health" section (2026-12-02), remembered like the outlook
+const showHealth = ref(localStorage.getItem('battery-show-health') === '1')
+watch(showHealth, (on) => localStorage.setItem('battery-show-health', on ? '1' : '0'))
 // It follows the chart above: the battery % line, or one bar per day of the energy (hourly energy chart) or of the
 // net cost (hourly cost chart).
 const outlookMode = computed(() => (chartMode.value === 'energy' ? 'energy' : chartMode.value === 'cost-hourly' ? 'cost' : 'battery'))

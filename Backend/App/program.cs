@@ -9,6 +9,7 @@ using HomeAssistant.Services;
 using HomeAssistant.Services.Climate;
 using HomeAssistant.Services.Energy;
 using HomeAssistant.Services.Energy.Auto;
+using HomeAssistant.Services.Energy.Health;
 using HomeAssistant.Services.Energy.Vpp;
 using HomeAssistant.Services.HouseDevices;
 using HomeAssistant.Services.WasteManagement;
@@ -244,6 +245,15 @@ try
                     }
                 })
                 .Services
+                .AddHttpClient<IBatteryHealthApiClient, BatteryHealthApiClient>((serviceProvider, client) =>
+                {
+                    WebSynchronisationConfiguration config = serviceProvider.GetRequiredService<WebSynchronisationConfiguration>();
+                    if (!string.IsNullOrEmpty(config.ScheduleApiUrl))
+                    {
+                        client.BaseAddress = new Uri(config.ScheduleApiUrl);
+                    }
+                })
+                .Services
                 .AddHttpClient<IAppUpdateApiClient, AppUpdateApiClient>((serviceProvider, client) =>
                 {
                     WebSynchronisationConfiguration config = serviceProvider.GetRequiredService<WebSynchronisationConfiguration>();
@@ -279,6 +289,7 @@ try
                 .AddScoped<BatteryHistoryBackfillService>()
                 .AddScoped<EnergyHistoryPushService>()
                 .AddScoped<EnergyHistoryBackfillService>()
+                .AddScoped<BatteryHealthService>()
                 .AddScoped<ElectricityRatePushService>()
                 .AddSingleton<TimeProvider>(provider => TimeProvider.System);
 

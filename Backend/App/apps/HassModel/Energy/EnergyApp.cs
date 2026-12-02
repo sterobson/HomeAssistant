@@ -1,6 +1,7 @@
 using HomeAssistant.Services;
 using HomeAssistant.Services.Energy;
 using HomeAssistant.Services.Energy.Auto;
+using HomeAssistant.Services.Energy.Health;
 using HomeAssistant.Services.Energy.Vpp;
 using System.Reactive.Concurrency;
 using System.Threading;
@@ -23,6 +24,7 @@ internal class EnergyApp
         PowerMonitorService powerMonitorService,
         VppEventService vppEventService,
         BatteryScenarioService batteryScenarioService,
+        BatteryHealthService batteryHealthService,
         IGracefulShutdownService shutdownService)
     {
         CancellationToken shutdownToken = shutdownService.ShutdownToken;
@@ -41,6 +43,7 @@ internal class EnergyApp
         energyHistoryPushService.Initialize();
         energyHistoryBackfillService.Initialize();
         electricityRatePushService.Initialize();
+        batteryHealthService.Initialize();
         powerMonitorService.Initialize();
 
         Task.Delay(TimeSpan.FromSeconds(30), shutdownToken).ContinueWith(async _ =>
