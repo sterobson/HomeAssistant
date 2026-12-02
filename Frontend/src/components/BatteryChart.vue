@@ -86,18 +86,22 @@
       :month="props.month"
       :year="props.year"
     />
-    <Line v-else ref="chartRef" :data="chartData" :options="chartOptions" :plugins="[vppEventPlugin, batteryDecisionsPlugin, zoneRenderingPlugin, zoneInteractionPlugin]" />
-    <div
-      v-if="stripTooltip && !showTable"
-      class="decision-tooltip"
-      role="tooltip"
-      :style="{ left: `${stripTooltip.left}px`, top: `${stripTooltip.top}px` }"
-    >
+    <!-- The canvas gets its own box below the toggles (the chart sizes itself to its parent, so with the toggles in the
+         same parent it ran as far below it as the toggles are tall, and over whatever sits under this component) -->
+    <div v-else class="chart-canvas-area">
+      <Line ref="chartRef" :data="chartData" :options="chartOptions" :plugins="[vppEventPlugin, batteryDecisionsPlugin, zoneRenderingPlugin, zoneInteractionPlugin]" />
       <div
-        v-for="(line, index) in stripTooltip.lines"
-        :key="index"
-        :class="index === 0 ? 'decision-tooltip-title' : 'decision-tooltip-line'"
-      >{{ line }}</div>
+        v-if="stripTooltip"
+        class="decision-tooltip"
+        role="tooltip"
+        :style="{ left: `${stripTooltip.left}px`, top: `${stripTooltip.top}px` }"
+      >
+        <div
+          v-for="(line, index) in stripTooltip.lines"
+          :key="index"
+          :class="index === 0 ? 'decision-tooltip-title' : 'decision-tooltip-line'"
+        >{{ line }}</div>
+      </div>
     </div>
   </div>
 </template>
@@ -120,7 +124,7 @@ import {
 import { drawAutoZoneArea, drawAutoZoneFloor } from '../utils/batteryZonesCanvas.js'
 import { netCostPence, vppEarningsPence, vppEventLabel, VPP_ESTIMATE_NOTE } from '../utils/vppEvents.js'
 import { decisionTooltipLines, segmentAtMinute } from '../utils/batteryDecisions.js'
-import { plannedTooltipLines } from '../utils/autoPlan.js'
+import { plannedTooltipLines, predictionWhyLines } from '../utils/autoPlan.js'
 import {
   DECISION_STRIP_SPACE,
   PLAN_HOLD_DASH,
@@ -144,6 +148,7 @@ import {
   Filler
 } from 'chart.js'
 import { chartSizeDiagnostics } from '../utils/chartDiagnostics.js'
+import { chartPixelRatioGuard } from '../utils/chartPixelRatioGuard.js'
 
 ChartJS.register(
   LinearScale,
@@ -155,7 +160,8 @@ ChartJS.register(
   Tooltip,
   Legend,
   Filler,
-  chartSizeDiagnostics
+  chartSizeDiagnostics,
+  chartPixelRatioGuard
 )
 
 const props = defineProps({
@@ -249,6 +255,16 @@ const props = defineProps({
   // The projection's net cost per hour of this day still to come (forecastCostByHour: [{ hour, costPence }]), drawn on
   // the hourly cost chart in the hours with no real figure yet.
   forecastCost: {
+    type: Array,
+    default: () => []
+  },
+  // Forecast vs actual on a PAST day (utils/forecastVsActual.js recapBars): what was predicted for each hour of the day,
+  // drawn as the same dashed bars as the forecast but over the real bars instead of only in hours without data.
+  recapEnergy: {
+    type: Array,
+    default: () => []
+  },
+  recapCost: {
     type: Array,
     default: () => []
   }
@@ -591,7 +607,11 @@ const plannedBatterySwatch = computed(() => lineSwatch(PLANNED_BATTERY_COLOUR, P
 
 // The forecast hours drawn on the hourly energy chart: those of the prediction with no real data for the hour yet. The
 // current hour, until its real data arrives, shows the forecast for the rest of it.
+// On a past day with a kept prediction (the recap) every predicted hour is drawn, over the real bar of the hour.
+const hasRecap = computed(() => props.recapEnergy.length > 0 || props.recapCost.length > 0)
+
 const forecastHours = computed(() => {
+  if (props.recapEnergy.length > 0) return props.recapEnergy
   if (props.forecastEnergy.length === 0) return []
   const realHours = new Set(props.energyHistory.map(p => p.hour))
   return props.forecastEnergy.filter(f => !realHours.has(f.hour))
@@ -599,6 +619,7 @@ const forecastHours = computed(() => {
 
 // The same for the hourly cost chart, in pounds like its real bars.
 const forecastCostHours = computed(() => {
+  if (props.recapCost.length > 0) return props.recapCost.map(f => ({ hour: f.hour, pounds: f.costPence / 100 }))
   if (props.forecastCost.length === 0) return []
   const realHours = new Set(props.energyHistory.map(p => p.hour))
   return props.forecastCost.filter(f => !realHours.has(f.hour)).map(f => ({ hour: f.hour, pounds: f.costPence / 100 }))
@@ -1642,6 +1663,11 @@ const zoneInteractionPlugin = {
       // Don't open editor if clicking on an arrow (drag handles it)
       if (hitTestArrow(event.x, event.y, chart)) return
 
+      // A tap on the predicted line is asking "why?", which its tooltip answers: not for a zone editor to open over it
+      const onPredictedLine = chart.getElementsAtEventForMode(event.native || event, 'nearest', { intersect: true }, false)
+        .some(element => chart.data.datasets[element.datasetIndex] && chart.data.datasets[element.datasetIndex].label === 'Predicted battery %')
+      if (onPredictedLine) return
+
       // Check if clicked on an existing zone: a manual zone inside an Auto zone opens the manual one. To add a zone
       // inside an Auto zone, drag across it.
       const clickMinutes = xScale.getValueForPixel(event.x)
@@ -1886,7 +1912,7 @@ const chartData = computed(() => {
     // Stacked energy bar datasets — positive stack up, negative stack down.
     // Grid and Battery are split into positive/negative datasets.
     if (props.energyHistory.length > 0) {
-      const barBase = { type: 'bar', yAxisID: 'yEnergy', barPercentage: 1.0, categoryPercentage: 1.0, borderWidth: 1 }
+      const barBase = { type: 'bar', yAxisID: 'yEnergy', barPercentage: 1.0, categoryPercentage: 1.0, borderWidth: 1, grouped: !hasRecap.value }
       const toXY = (p, val) => ({ x: p.hour * 60 + 30, y: val })
       const pos = v => v > 0 ? v : 0
       const neg = v => v < 0 ? v : 0
@@ -1952,7 +1978,11 @@ const chartData = computed(() => {
     // bars keep their width), only in hours with no real data yet.
     if (forecastHours.value.length > 0) {
       // Dashed outlines, like the predicted battery % line
-      const forecastBase = { type: 'bar', yAxisID: 'yEnergy', barPercentage: 1.0, categoryPercentage: 1.0, borderWidth: 1.5, borderDash: [4, 3], stack: 'energy' }
+      // In the recap they get a stack of their own, drawn over the real bars at the same width (not grouped beside them).
+      const forecastBase = {
+        type: 'bar', yAxisID: 'yEnergy', barPercentage: 1.0, categoryPercentage: 1.0, borderWidth: 1.5, borderDash: [4, 3],
+        stack: hasRecap.value ? 'recap' : 'energy', grouped: !hasRecap.value
+      }
       datasets.push(
         {
           ...forecastBase,
@@ -2115,11 +2145,12 @@ const chartData = computed(() => {
         borderWidth: 1,
         barPercentage: 1.0,
         categoryPercentage: 1.0,
+        grouped: !hasRecap.value,
         yAxisID: 'yCostDaily',
         order: 2
       })
     }
-    // The prediction for the hours with no real figure yet: faint outlined bars, red for a cost and green for income
+    // The prediction for the hours with no real figure yet (in the recap: every predicted hour, over the real bar): faint outlined bars, red for a cost and green for income
     if (forecastCostHours.value.length > 0) {
       const predicted = forecastCostHours.value.map(f => ({ x: f.hour * 60 + 30, y: f.pounds }))
       datasets.push({
@@ -2132,6 +2163,7 @@ const chartData = computed(() => {
         borderDash: [4, 3],
         barPercentage: 1.0,
         categoryPercentage: 1.0,
+        grouped: !hasRecap.value,
         yAxisID: 'yCostDaily',
         order: 3
       })
@@ -2197,6 +2229,7 @@ const chartData = computed(() => {
         borderDash: PLANNED_BATTERY_DASH,
         pointRadius: 0,
         pointHoverRadius: 0,
+        pointHitRadius: 14,
         pointStyle: plannedBatterySwatch.value,
         fill: false,
         tension: 0,
@@ -2546,6 +2579,15 @@ const chartOptions = computed(() => {
           }
           let label = context.dataset.label || ''
           if (label) label += ': '
+          // "Why?": on the predicted line the tooltip also says what the battery does there and why (tap on a phone)
+          if (context.dataset.label === 'Predicted battery %') {
+            const why = predictionWhyLines(props.plannedSegments, context.parsed.x, {
+              prices: props.pricingData,
+              forecast: forecastHours.value,
+              formatTime: formatTimeDisplay
+            })
+            return [label + Math.round(context.parsed.y) + '%', ...why]
+          }
           if (context.dataset.yAxisID === 'yCharge') {
             label += Math.round(context.parsed.y) + '%'
           } else if (context.dataset.yAxisID === 'yEnergy') {
@@ -2577,13 +2619,21 @@ const chartOptions = computed(() => {
 </script>
 
 <style scoped>
+/* Fills .chart-wrapper (position: relative in BatteryView), however that has been sized: a percentage height did not
+   resolve in the first layout pass, the chart was created too tall and then overran what is below it */
 .battery-chart-container {
-  position: relative;
-  width: 100%;
-  height: 100%;
-  max-height: calc(100dvh - 160px);
-  min-height: 300px;
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
   padding: 8px;
+}
+
+/* Everything under the mode toggles: the chart fills what is left of the container, no more */
+.chart-canvas-area {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
 }
 
 .chart-mode-toggles {

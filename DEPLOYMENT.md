@@ -372,3 +372,33 @@ The `hardware` task uploads each published build to the `app-releases` blob cont
 app polls for a desired version, downloads it, swaps its directory, and restarts through
 `IGracefulShutdownService`, which cancels work and waits up to 10 seconds before exiting.
 The frontend's settings menu drives this.
+
+**Restarting after the swap (written 2026-12-02, not yet seen to work on a real update).** Until then an update
+only stopped the app (`StopApplication()`, exit code 0) and nothing started it again: every real deploy had
+stopped and started the add-on by hand, so a website update had never been seen to come back, and would most
+likely have left heating and battery control off until someone restarted the add-on. Now, after the grace
+period, `AddonRestarter` asks the Supervisor to restart the add-on, once:
+
+- It calls `POST http://supervisor/addons/self/restart` with the add-on's `SUPERVISOR_TOKEN`. `self` is the
+  calling add-on, so there is no slug to configure, and per the Supervisor's `api/middleware/security.py` any
+  add-on may use `/addons/self/*` (bar `security` and `update`). This add-on also has `hassio_api: true`,
+  `hassio_role: default` (read from the Supervisor 2026-12-02). Without that token (a copy run on a developer's
+  machine or by LocalEnv) nothing is called and the app just stops, so a local copy can never restart the house's add-on.
+- If the request fails, times out (30 s), or is accepted but the app is still running 60 s later, it logs why and
+  falls back to stopping the app, i.e. the old behaviour. The log line "Asking the Supervisor to restart this
+  add-on" is written before the request, and "Restart after update: <outcome>" after it, which only appears when
+  the restart did *not* take the process down.
+- A restart that succeeds usually never answers: the Supervisor stops the process while it is replying.
+- Loop guard: the version just applied is noted in `last-update-applied.json` in the cache folder (`/data/HomeAssistant`
+  survives the restart). Asking for the same version again within an hour is refused with an error in the log,
+  because a build whose `version.txt` is not the version requested would otherwise be applied and restarted for
+  ever. Check `version.txt` in the zip if you see "Not applying it again".
+
+**The add-on's watchdog was turned on on 2026-12-02 at the owner's request** (it had been off, and is read back
+as `watchdog: true` from the Supervisor's `/addons/c6a2317c_netdaemon6/info`). The restart above does not depend on it:
+whether the Supervisor's watchdog restarts an add-on whose process exits with code 0 is **not established** (the
+Supervisor's code suggests it may, read from a summary of its source, unconfirmed). The app reads `watchdog` and `boot`
+from the Supervisor at startup and every 6 hours and reports them with its version (`app-release/running`);
+the settings menu shows "Watchdog: On/Off", with a hint when it is off. Deploy order for this change: Functions
+(stores and returns them), then the frontend, then the NetDaemon app, which is the one that then reports them.
+To see the add-on's own setting: `node tools/ha/addon.cjs c6a2317c_netdaemon6 info`.

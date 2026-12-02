@@ -37,12 +37,32 @@ public class VppEventApiClient : IVppEventApiClient
         _logger = logger;
     }
 
+    /// <summary>
+    /// The longest window the Functions app answers (its <c>MaxWindow</c> is 400 days; a longer one gets 400 Bad Request,
+    /// which is why the stored events could not be read at startup on 2026-12-02: the app asked for 400 days back plus
+    /// 7 ahead). One day under, so the edge can never be hit.
+    /// </summary>
+    public static readonly TimeSpan MaxWindow = TimeSpan.FromDays(399);
+
+    /// <summary>The GET URL for the stored events. A window longer than <see cref="MaxWindow"/> is cut short at the old end.</summary>
+    public static string BuildEventsUrl(string houseId, DateTimeOffset from, DateTimeOffset to)
+    {
+        DateTimeOffset fromUtc = from.ToUniversalTime();
+        DateTimeOffset toUtc = to.ToUniversalTime();
+        if (toUtc - fromUtc > MaxWindow)
+        {
+            fromUtc = toUtc - MaxWindow;
+        }
+
+        return $"/api/vpp-events?houseId={Uri.EscapeDataString(houseId)}" +
+            $"&from={Uri.EscapeDataString(fromUtc.UtcDateTime.ToString("O"))}&to={Uri.EscapeDataString(toUtc.UtcDateTime.ToString("O"))}";
+    }
+
     public async Task<List<VppEventDto>?> GetEventsAsync(string houseId, DateTimeOffset from, DateTimeOffset to)
     {
         try
         {
-            string url = $"/api/vpp-events?houseId={Uri.EscapeDataString(houseId)}" +
-                $"&from={Uri.EscapeDataString(from.UtcDateTime.ToString("O"))}&to={Uri.EscapeDataString(to.UtcDateTime.ToString("O"))}";
+            string url = BuildEventsUrl(houseId, from, to);
             HttpResponseMessage response = await _httpClient.GetAsync(url);
             response.EnsureSuccessStatusCode();
             string json = await response.Content.ReadAsStringAsync();

@@ -36,11 +36,25 @@ export function chartLabel(chart) {
   return name || chart.config.type || 'chart'
 }
 
+/** The horizontal scale the canvas's 2D context is drawing with now, or null if it cannot say. */
+function contextScale(chart) {
+  try {
+    return round(chart.ctx.getTransform().a)
+  } catch {
+    return null
+  }
+}
+
 /**
- * One entry. `event` is 'created' or 'resize'; `sinceLoadMs` is performance.now(); `loadedAt` is the page load's
- * wall-clock time, which tells entries from different loads apart once they have been through localStorage.
+ * One entry. `event` is 'created', 'resize', 'repaired' (the pixel-ratio guard had to put the scale back),
+ * 'contextlost' or 'contextrestored'; `sinceLoadMs` is performance.now(); `loadedAt` is the page load's wall-clock
+ * time, which tells entries from different loads apart once they have been through localStorage.
+ *
+ * `ctxScale` is the scale of the context's transform and `chartRatio` the pixel ratio Chart.js believes it set: a
+ * chart drawn at a fraction of its size shows as the first being 1 while the second is not. `extra` adds fields
+ * (and wins over these): a repair gives the scale it found and the reason it looked.
  */
-export function makeEntry(event, chart, env, sinceLoadMs, loadedAt) {
+export function makeEntry(event, chart, env, sinceLoadMs, loadedAt, extra = {}) {
   const canvasBox = chart.canvas.getBoundingClientRect()
   const container = chart.canvas.parentNode
   return {
@@ -51,7 +65,10 @@ export function makeEntry(event, chart, env, sinceLoadMs, loadedAt) {
     canvas: { w: round(canvasBox.width), h: round(canvasBox.height) },
     chartSize: { w: round(chart.width), h: round(chart.height) },
     container: container ? { w: container.clientWidth, h: container.clientHeight } : null,
-    ...env
+    ctxScale: contextScale(chart),
+    chartRatio: round(chart.currentDevicePixelRatio),
+    ...env,
+    ...extra
   }
 }
 
@@ -78,10 +95,13 @@ function clock(ms) {
 function line(e) {
   const size = box => (box ? `${box.w}x${box.h}` : '?')
   const standalone = e.standalone === null || e.standalone === undefined ? '?' : e.standalone ? 'yes' : 'no'
+  const scale = e.ctxScale === null || e.ctxScale === undefined ? '?' : e.ctxScale
+  const reason = e.reason ? ` (noticed by ${e.reason})` : ''
   return [
-    `${clock(e.t)} ${e.event} ${e.chart}`,
+    `${clock(e.t)} ${e.event}${reason} ${e.chart}`,
     `canvas ${size(e.canvas)} (chart ${size(e.chartSize)})`,
     `container ${size(e.container)}`,
+    `draw scale ${scale} of ${e.chartRatio ?? '?'}`,
     `window ${e.innerWidth}x${e.innerHeight}`,
     `visualViewport h ${e.visualViewportHeight ?? '?'}`,
     `dpr ${e.devicePixelRatio}`,
@@ -121,13 +141,27 @@ export function getEntries() {
   return entries
 }
 
-function record(event, chart) {
+function record(event, chart, extra) {
   try {
-    entries = appendEntry(entries, makeEntry(event, chart, readEnvironment(), performance.now(), loadedAt))
+    entries = appendEntry(entries, makeEntry(event, chart, readEnvironment(), performance.now(), loadedAt, extra))
     localStorage.setItem(STORAGE_KEY, JSON.stringify(entries))
   } catch {
     // Diagnostics must never break a chart.
   }
+}
+
+/**
+ * The pixel-ratio guard had to put a chart's scale back. `reason` is what made it look ('beforeDraw', 'contextrestored',
+ * 'visible', 'pageshow'); `found` is the `{ a, d }` it found instead of the chart's ratio, which is the evidence that
+ * a chart was being drawn at a fraction of its size.
+ */
+export function recordRepair(chart, reason, found) {
+  record('repaired', chart, { reason, ctxScale: found ? round(found.a) : null, ctxScaleY: found ? round(found.d) : null })
+}
+
+/** The canvas lost its context, or got it back ('contextlost', 'contextrestored'). Rare, so worth a line each. */
+export function recordContextEvent(event, chart) {
+  record(event, chart)
 }
 
 /** Chart.js plugin: one entry when a chart is created, one each time it changes size. */

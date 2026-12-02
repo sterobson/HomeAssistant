@@ -29,6 +29,15 @@ public interface IHomeBattery
     BatteryState GetHomeBatteryState();
     void OnBatteryChargePercentChanged(Func<ValueChange<double?, NumericSensorEntity>, Task> action);
     void OnBatteryUseModeChanged(Func<Task> action);
+
+    /// <summary>
+    /// The inverter's lock state as it reports it ("Locked", "Unlocked", "Unlocked - Advanced"), or null/empty when unknown.
+    /// While it reads "Locked" the inverter accepts mode writes and reverts them about 13 s later (2026-12-01).
+    /// Anything other than "Locked", including null, means no known problem.
+    /// </summary>
+    string? LockState { get; }
+
+    void OnLockStateChanged(Func<Task> action);
     void SetHomeBatteryState(BatteryState desiredHomeBatteryState);
     void SetMaxChargeCurrentHeadroom(int headroom);
     Task<IReadOnlyList<NumericHistoryEntry>> GetTotalBatteryPowerChargeHistoryEntriesAsync(DateTime from, DateTime to);

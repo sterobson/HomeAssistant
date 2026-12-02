@@ -121,7 +121,7 @@ export const firstSaveMap = (allDevices, entityId, newRules) => {
   return map
 }
 
-const daysText = (days) => {
+export const daysText = (days) => {
   if (days === ALL_DAYS) return 'every day'
   if (days === WEEKDAYS) return 'Mon–Fri'
   if (days === WEEKEND) return 'Sat–Sun'

@@ -2,10 +2,13 @@
 // from now to the end of the seventh day after today. It runs the Auto planner over forecast solar (Open-Meteo, learnt
 // from the house's own panels), average use, the prices, Octopus's planned car charging, Axle VPP export events and the
 // battery rules, so it shows Auto's behaviour where there is an Auto zone and what the manual rules will do where there
-// is not. It does not forecast the car.
+// is not. It does not forecast the car on its own: the car is in it only where Octopus has planned a charge, one is
+// running, or the owner has set "Expected car charging" windows (utils/expectedCarCharging.js), and then `carKwh` says how
+// much of an hour's use is the car.
 //
 // Each point is one UTC hour: { at (ISO UTC, the hour's start), socPercent (charge at the END of the hour), solarKwh,
-// loadKwh, importKwh, exportKwh, clippedKwh, costPence (net of what a VPP event pays; negative is income), action
+// loadKwh (includes carKwh), carKwh (the owner's expected car charging; 0 or missing when none), importKwh, exportKwh,
+// clippedKwh, costPence (net of what a VPP event pays; negative is income), action
 // (selfUse|charge|hold|export|feedIn, for most of the hour), reason, vpp }. The first hour, already part gone, holds
 // only what is left of it.
 //
@@ -16,7 +19,7 @@
 // Like the other battery utils, everything is on the house's wall clock in Europe/London explicitly, never the
 // browser's zone.
 
-import { HOUSE_TIME_ZONE, parseInstant, wallClock } from './vppEvents.js'
+import { HOUSE_TIME_ZONE, parseInstant, vppBandsForDay, wallClock } from './vppEvents.js'
 import { localDayWindow } from './batteryDecisions.js'
 import { plannedActionLabel } from './autoPlan.js'
 
@@ -63,6 +66,7 @@ export function normaliseProjection(raw) {
         socPercent: finiteOrNull(p.socPercent),
         solarKwh: finiteOrNull(p.solarKwh) ?? 0,
         loadKwh: finiteOrNull(p.loadKwh) ?? 0,
+        carKwh: Math.max(0, finiteOrNull(p.carKwh) ?? 0),
         importKwh: finiteOrNull(p.importKwh) ?? 0,
         exportKwh: finiteOrNull(p.exportKwh) ?? 0,
         clippedKwh: finiteOrNull(p.clippedKwh) ?? 0,
@@ -148,7 +152,8 @@ function longDate(dateKey) {
  *   solar: Array<{ x: number, y: number, slot: object }>,
  *   days: Array<{ key: string, label: string, startMs: number, middayMs: number }>,
  *   bands: Array<{ startMs, endMs, direction, optedOut }>,
- *   maxSolarKwh: number
+ *   maxSolarKwh: number,
+ *   carKwh: number  (the owner's expected car charging in the whole projection; 0 when none is included)
  * }}
  *   `battery` starts at now (slot null) and has a point at each hour's end; `solar` has one per hour, at its middle
  *   (carrying its slot too, so the tooltip is the same whichever the pointer is nearest).
@@ -166,7 +171,9 @@ export function outlookModel(projection, vppEvents = [], currentPercent = null, 
   if (Number.isFinite(currentPercent)) battery.push({ x: startMs, y: Math.round(currentPercent * 10) / 10, slot: null })
   const solar = []
   let maxSolarKwh = 0
+  let carKwh = 0
   for (const slot of shown.slots) {
+    carKwh += slot.carKwh ?? 0
     if (slot.socPercent != null) battery.push({ x: slot.end.getTime(), y: slot.socPercent, slot })
     // The first hour is part gone: its middle is the middle of what is left.
     const from = Math.max(slot.start.getTime(), startMs)
@@ -189,7 +196,8 @@ export function outlookModel(projection, vppEvents = [], currentPercent = null, 
     solar,
     days: days.map(d => ({ key: d.key, label: dayLabel(d.key), startMs: d.startMs, middayMs: (Math.max(d.startMs, startMs) + d.endMs) / 2 })),
     bands,
-    maxSolarKwh
+    maxSolarKwh,
+    carKwh: Math.round(carKwh * 100) / 100
   }
 }
 
@@ -217,10 +225,132 @@ export function outlookTooltipLines(point, formatTime = t => t, timeZone = HOUSE
   ]
   if (slot.reason) lines.push(slot.reason)
   lines.push(`Solar ${slot.solarKwh.toFixed(1)} kWh · use ${slot.loadKwh.toFixed(1)} kWh`)
+  if (slot.carKwh > 0) lines.push(`Includes the car: ${slot.carKwh.toFixed(1)} kWh`)
   lines.push(`Import ${slot.importKwh.toFixed(1)} kWh · export ${slot.exportKwh.toFixed(1)} kWh`)
   if (slot.clippedKwh >= 0.05) lines.push(`Solar lost: ${slot.clippedKwh.toFixed(1)} kWh`)
   const pounds = Math.abs(slot.costPence) / 100
   lines.push(slot.costPence < 0 ? `Net income £${pounds.toFixed(2)}` : `Net cost £${pounds.toFixed(2)}`)
   if (slot.vpp) lines.push('In a VPP export event')
   return lines
+}
+
+/**
+ * The projection added up per local day, for the "Next 7 days" overview's energy and cost bars: today (what is left of
+ * it) and each of the 7 days after, in order, with only days that have a point still to come.
+ *
+ * The energies follow the day chart's meaning of each type (kWh, all positive here; the chart draws house, export and
+ * charge below the axis). The projection carries no battery flow of its own, so charge and discharge are the balance
+ * of the other four, hour by hour: solar + import − house − export − solar lost. A positive hour is charge, a negative
+ * one discharge, and a day adds the hours of each separately (a battery filled at noon and emptied in the evening shows
+ * both, not nothing). It is the energy at the house's side of the inverter, so it can differ a little from the battery's
+ * own count (the planner takes 5% each way for losses); the house figure includes the planner's 10% margin on use.
+ *
+ * `costPence` is net, so VPP earnings are already taken off it (negative is income); `vppCostPence` is the part of it
+ * earned in the hours inside a VPP event.
+ *
+ * `houseKwh` is the house without the car; `carKwh` is the owner's expected car charging, which the planner counts as
+ * part of use, so house + car is the use the projection reckoned with.
+ * @returns {Array<{ key: string, label: string, partial: boolean, hours: number, solarKwh, houseKwh, carKwh, importKwh,
+ *   exportKwh, chargeKwh, dischargeKwh, lostKwh, costPence, vppCostPence, vppExportKwh }>}
+ *   `partial` is true for today, which holds only the hours still to come; energies and cost rounded to 0.01
+ */
+export function dailyProjectionTotals(projection, now = new Date(), timeZone = HOUSE_TIME_ZONE) {
+  const shown = projectionToShow(projection, now, timeZone)
+  if (!shown) return []
+  const today = wallClock(now, timeZone).date
+  const byDay = new Map()
+  for (const slot of shown.slots) {
+    const key = wallClock(slot.start, timeZone).date
+    let day = byDay.get(key)
+    if (!day) {
+      day = {
+        key, label: key === today ? 'Today' : dayLabel(key), partial: key === today, hours: 0,
+        solarKwh: 0, houseKwh: 0, carKwh: 0, importKwh: 0, exportKwh: 0, chargeKwh: 0, dischargeKwh: 0, lostKwh: 0,
+        costPence: 0, vppCostPence: 0, vppExportKwh: 0
+      }
+      byDay.set(key, day)
+    }
+    const battery = slot.solarKwh + slot.importKwh - slot.loadKwh - slot.exportKwh - slot.clippedKwh
+    day.hours += 1
+    day.solarKwh += slot.solarKwh
+    // The car's energy is inside the use; the house is the rest, and the car has a bar of its own.
+    const car = Math.min(slot.carKwh ?? 0, slot.loadKwh)
+    day.houseKwh += slot.loadKwh - car
+    day.carKwh += car
+    day.importKwh += slot.importKwh
+    day.exportKwh += slot.exportKwh
+    day.lostKwh += slot.clippedKwh
+    if (battery > 0) day.chargeKwh += battery
+    else day.dischargeKwh -= battery
+    day.costPence += slot.costPence
+    if (slot.vpp) {
+      day.vppCostPence += slot.costPence
+      day.vppExportKwh += slot.exportKwh
+    }
+  }
+  const round = v => Math.round(v * 100) / 100
+  return [...byDay.values()]
+    .sort((a, b) => a.key.localeCompare(b.key))
+    .map(d => ({
+      ...d,
+      solarKwh: round(d.solarKwh), houseKwh: round(d.houseKwh), carKwh: round(d.carKwh), importKwh: round(d.importKwh), exportKwh: round(d.exportKwh),
+      chargeKwh: round(d.chargeKwh), dischargeKwh: round(d.dischargeKwh), lostKwh: round(d.lostKwh),
+      costPence: round(d.costPence), vppCostPence: round(d.vppCostPence), vppExportKwh: round(d.vppExportKwh)
+    }))
+}
+
+/**
+ * The lines of a daily bar's tooltip, for energy bars (`mode` 'energy') or cost bars ('cost'): the day and what the bar
+ * is of, and the figures. Today says it is what is left.
+ */
+export function dailyTotalsTooltipLines(day, mode) {
+  if (!day) return []
+  const [year, month, d] = day.key.split('-').map(Number)
+  const weekday = WEEKDAYS[new Date(Date.UTC(year, month - 1, d)).getUTCDay()]
+  const lines = [`${weekday} ${d} ${MONTHS[month - 1]}${day.partial ? ' (the rest of today)' : ''}`]
+  if (mode === 'cost') {
+    const pounds = v => `£${(Math.abs(v) / 100).toFixed(2)}`
+    lines.push(day.costPence < 0 ? `Predicted net income: ${pounds(day.costPence)}` : `Predicted net cost: ${pounds(day.costPence)}`)
+    if (day.vppCostPence !== 0) {
+      lines.push(`In VPP events: ${day.vppCostPence < 0 ? 'net income' : 'net cost'} ${pounds(day.vppCostPence)}`)
+    }
+    return lines
+  }
+  lines.push(`Solar ${day.solarKwh.toFixed(1)} kWh · house ${day.houseKwh.toFixed(1)} kWh`)
+  if (day.carKwh > 0) lines.push(`Car ${day.carKwh.toFixed(1)} kWh (expected charging)`)
+  lines.push(`Import ${day.importKwh.toFixed(1)} kWh · export ${day.exportKwh.toFixed(1)} kWh`)
+  lines.push(`Charge ${day.chargeKwh.toFixed(1)} kWh · discharge ${day.dischargeKwh.toFixed(1)} kWh`)
+  if (day.lostKwh >= 0.05) lines.push(`Solar lost: ${day.lostKwh.toFixed(1)} kWh`)
+  return lines
+}
+
+/**
+ * The week at a glance for the landing page: one cell per day (today, being what is left of it, and the 7 days after)
+ * with a sky icon, the predicted solar, the predicted net cost and whether a VPP event falls on it.
+ *
+ * The icon is how sunny the day is compared with the week's best, since what counts as sunny depends on the season:
+ * 'sun' from two thirds of the best day, 'partly' from a third, else 'cloud'; with under 0.5 kWh of solar all week
+ * every day is 'cloud'. Today, being part gone, is judged on what is left of it, so it may read dimmer than it was.
+ *
+ * @param {Array} days - from dailyProjectionTotals
+ * @param {Array} vppEvents - normalised VPP events (utils/vppEvents.js)
+ * @returns {Array<{ key, label, partial, icon: 'sun'|'partly'|'cloud', solarKwh, costPence, vpp: boolean }>}
+ */
+export function weekStrip(days, vppEvents = [], timeZone = HOUSE_TIME_ZONE) {
+  if (!Array.isArray(days) || days.length === 0) return []
+  const best = Math.max(...days.map(d => d.solarKwh))
+  const icon = kwh => {
+    if (best < 0.5) return 'cloud'
+    const ratio = kwh / best
+    return ratio >= 2 / 3 ? 'sun' : ratio >= 1 / 3 ? 'partly' : 'cloud'
+  }
+  return days.map(d => ({
+    key: d.key,
+    label: d.label,
+    partial: d.partial,
+    icon: icon(d.solarKwh),
+    solarKwh: d.solarKwh,
+    costPence: d.costPence,
+    vpp: vppBandsForDay(vppEvents, d.key, timeZone).some(b => !b.optedOut)
+  }))
 }

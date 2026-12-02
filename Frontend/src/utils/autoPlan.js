@@ -11,7 +11,7 @@
 // dropped, and the strip is cut at `now`, so the history (which runs up to now) always wins.
 
 import { HOUSE_TIME_ZONE, parseInstant, wallClock } from './vppEvents.js'
-import { localDayWindow, timeOnDay } from './batteryDecisions.js'
+import { localDayWindow, segmentAtMinute, timeOnDay } from './batteryDecisions.js'
 
 export const PLAN_ACTIONS = ['selfUse', 'charge', 'hold', 'export', 'feedIn']
 
@@ -252,4 +252,84 @@ export function planReachesDay(plan, dateKey, now = new Date(), timeZone = HOUSE
   const dayStart = window.start.getTime()
   const dayEnd = window.end.getTime()
   return upcoming(plan, now).some(s => s.end.getTime() > dayStart && s.start.getTime() < dayEnd)
+}
+
+// What the planner does when it gave no reason of its own
+const FALLBACK_WHY = {
+  selfUse: 'The battery covers the house, and solar fills it back up',
+  charge: 'Buying power now to have it later',
+  hold: 'Keeping the charge for later: the battery is neither charging nor discharging',
+  export: 'Selling stored energy at the export rate',
+  feedIn: 'Sending solar to the grid first, and only the rest to the battery'
+}
+
+/**
+ * The prices (p/kWh) in force at a minute of the day: the last price point at or before it, or null with no prices.
+ * @param {Array<{ timeMinutes: number, importPrice: number, exportPrice: number }>} prices - oldest first
+ */
+export function priceAtMinute(prices, minute) {
+  if (!Array.isArray(prices) || prices.length === 0 || !Number.isFinite(minute)) return null
+  let found = null
+  for (const p of prices) {
+    if (p.timeMinutes <= minute) found = p
+    else break
+  }
+  return found || null
+}
+
+/** Breaks text into lines of at most `width` characters at spaces (a tooltip does not wrap on its own). */
+export function wrapLines(text, width = 34) {
+  const lines = []
+  let line = ''
+  for (const word of String(text).split(/\s+/).filter(Boolean)) {
+    if (line && line.length + 1 + word.length > width) {
+      lines.push(line)
+      line = word
+    } else {
+      line = line ? `${line} ${word}` : word
+    }
+  }
+  if (line) lines.push(line)
+  return lines
+}
+
+/**
+ * "Why?" for a point on the predicted battery % line, as lines for the tooltip: what the battery does there, the
+ * planner's reason (or a plain sentence for the action when it gave none), what the energy costs then compared with the
+ * most expensive hour still to come that day (for charging) or the export rate (for exporting), and the hour's solar
+ * and house use. Empty when no planned stretch is under the minute.
+ *
+ * @param {Array} segments - from plannedSegmentsForDay
+ * @param {number} minute - minute of the day under the pointer
+ * @param {{ prices?: Array, forecast?: Array<{ hour, solarKwh, loadKwh }>, formatTime?: Function }} [context]
+ */
+export function predictionWhyLines(segments, minute, context = {}) {
+  const { prices = [], forecast = [], formatTime = t => t } = context
+  const segment = segmentAtMinute(segments, minute)
+  if (!segment) return []
+  const clock = m => {
+    const wrapped = ((Math.round(m) % 1440) + 1440) % 1440
+    return formatTime(`${String(Math.floor(wrapped / 60)).padStart(2, '0')}:${String(wrapped % 60).padStart(2, '0')}`)
+  }
+  const lines = [`${plannedActionLabel(segment.action)}, ${clock(segment.startMinutes)}–${clock(segment.endMinutes)}`]
+  lines.push(...wrapLines(`Why: ${segment.reason || FALLBACK_WHY[segment.action] || 'No reason given'}`))
+
+  const price = priceAtMinute(prices, minute)
+  if (price && Number.isFinite(price.importPrice)) {
+    if (segment.action === 'charge') {
+      const later = prices.filter(p => p.timeMinutes > minute && p.timeMinutes < 1440)
+      const peak = later.reduce((best, p) => (Number.isFinite(p.importPrice) && p.importPrice > best ? p.importPrice : best), 0)
+      lines.push(peak > price.importPrice * 1.2
+        ? `Buying at ${price.importPrice.toFixed(1)}p/kWh; later it hits ${peak.toFixed(1)}p`
+        : `Buying at ${price.importPrice.toFixed(1)}p/kWh`)
+    } else if (segment.action === 'export' && Number.isFinite(price.exportPrice)) {
+      lines.push(`Selling at ${price.exportPrice.toFixed(1)}p/kWh`)
+    } else if (segment.action === 'selfUse' || segment.action === 'hold') {
+      lines.push(`Importing would cost ${price.importPrice.toFixed(1)}p/kWh`)
+    }
+  }
+
+  const hour = forecast.find(f => f.hour === Math.floor(minute / 60))
+  if (hour) lines.push(`This hour: solar ${hour.solarKwh.toFixed(1)} kWh, house ${hour.loadKwh.toFixed(1)} kWh`)
+  return lines
 }

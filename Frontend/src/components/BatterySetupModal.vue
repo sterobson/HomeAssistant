@@ -527,7 +527,10 @@ async function handleSave() {
   saveError.value = null
 
   try {
+    // The whole blob is replaced on save, so start from what is held: this form edits only some of it (not the heating
+    // settings, nor the car's expected charging windows).
     const payload = {
+      ...(settings.value || {}),
       battery: {
         batteryChargePercentSensorId: form.batteryChargePercentSensorId || null,
         chargerUseModeSelectorId: form.chargerUseModeSelectorId || null,
@@ -542,9 +545,11 @@ async function handleSave() {
         maxChargeCurrentAmps: form.maxChargeCurrentAmps || null
       },
       carCharger: {
+        ...(settings.value?.carCharger || {}),
         chargerCurrentSensorId: form.chargerCurrentSensorId || null
       },
       realtimePower: {
+        ...(settings.value?.realtimePower || {}),
         gridImportPowerSensorId: form.gridImportPowerSensorId || null,
         gridExportPowerSensorId: form.gridExportPowerSensorId || null,
         solarPowerSensorId: form.solarPowerSensorId || null,

@@ -6348,6 +6348,326 @@
       "response": {
         "optional": false
       }
+    },
+    "get_point_in_time_intelligent_dispatch_history": {
+      "fields": {
+        "point_in_time": {
+          "name": "Point in time",
+          "description": "The datetime of the point in time to retrieve the application intelligent dispatch history for",
+          "selector": {
+            "datetime": {}
+          }
+        }
+      },
+      "description": "Retrieve the intelligent dispatch history which was active for a given point in time based on up to the last 48 hours of intelligent dispatches that have been captured locally. For more information please see https://bottlecapdave.github.io/HomeAssistant-OctopusEnergy/services/#octopus_energyget_intelligent_dispatch_history.",
+      "name": "Get point in time intelligent dispatch history",
+      "target": {
+        "entity": [
+          {
+            "integration": "octopus_energy",
+            "domain": [
+              "binary_sensor"
+            ]
+          }
+        ]
+      },
+      "response": {
+        "optional": false
+      }
+    },
+    "set_charging_duration_capped": {
+      "fields": {
+        "is_enabled": {
+          "name": "Is enabled",
+          "description": "Determines if the charging duration cap is enabled or disabled",
+          "required": true,
+          "selector": {
+            "boolean": {}
+          }
+        }
+      },
+      "description": "Enables or disables the charging duration cap for an intelligent device",
+      "name": "Set charging duration capped",
+      "target": {
+        "entity": [
+          {
+            "integration": "octopus_energy",
+            "domain": [
+              "switch"
+            ]
+          }
+        ]
+      }
+    },
+    "join_octoplus_saving_session_event": {
+      "fields": {
+        "event_code": {
+          "name": "Event code",
+          "description": "The code of the event that is to be joined.",
+          "selector": {
+            "text": {
+              "multiline": false,
+              "multiple": false
+            }
+          }
+        }
+      },
+      "description": "Joins a given Octoplus saving session event.",
+      "name": "Join Octoplus saving session event",
+      "target": {
+        "entity": [
+          {
+            "integration": "octopus_energy",
+            "domain": [
+              "event"
+            ]
+          }
+        ]
+      },
+      "response": {
+        "optional": true
+      }
+    },
+    "join_octoplus_power_down_session_event": {
+      "fields": {
+        "event_code": {
+          "name": "Event code",
+          "description": "The code of the event that is to be joined.",
+          "selector": {
+            "text": {
+              "multiline": false,
+              "multiple": false
+            }
+          }
+        }
+      },
+      "description": "Joins a given Octoplus power down session event.",
+      "name": "Join Octoplus power down session event",
+      "target": {
+        "entity": [
+          {
+            "integration": "octopus_energy",
+            "domain": [
+              "event"
+            ]
+          }
+        ]
+      },
+      "response": {
+        "optional": true
+      }
+    },
+    "join_octoplus_weekend_happy_hour_event": {
+      "fields": {
+        "event_code": {
+          "name": "Event code",
+          "description": "The code of the event that is to be joined.",
+          "selector": {
+            "text": {
+              "multiline": false,
+              "multiple": false
+            }
+          }
+        }
+      },
+      "description": "Joins a given Octoplus weekend happy hour event.",
+      "name": "Join Octoplus weekend happy hour event",
+      "target": {
+        "entity": [
+          {
+            "integration": "octopus_energy",
+            "domain": [
+              "event"
+            ]
+          }
+        ]
+      },
+      "response": {
+        "optional": true
+      }
+    },
+    "refresh_previous_consumption_data": {
+      "fields": {
+        "start_date": {
+          "name": "Date",
+          "description": "The date the data should be loaded from.",
+          "required": true,
+          "selector": {
+            "date": {}
+          }
+        }
+      },
+      "description": "Refreshes the previous consumption data for a given entity from a given date.",
+      "name": "Refresh previous consumption data",
+      "target": {
+        "entity": [
+          {
+            "integration": "octopus_energy",
+            "domain": [
+              "sensor"
+            ]
+          }
+        ]
+      }
+    },
+    "spin_wheel_of_fortune": {
+      "fields": {},
+      "description": "Spins the wheel of fortune for a given energy type",
+      "name": "Spin wheel of fortune",
+      "target": {
+        "entity": [
+          {
+            "integration": "octopus_energy",
+            "domain": [
+              "sensor"
+            ]
+          }
+        ]
+      }
+    },
+    "redeem_octoplus_points_into_account_credit": {
+      "fields": {
+        "points_to_redeem": {
+          "name": "Points to redeem",
+          "description": "The number of points to redeem",
+          "selector": {
+            "number": {
+              "min": 8.0,
+              "step": 1.0,
+              "mode": "box"
+            }
+          }
+        }
+      },
+      "description": "Redeems a given number of octoplus points into account credit",
+      "name": "Redeem octoplus points into account credit",
+      "target": {
+        "entity": [
+          {
+            "integration": "octopus_energy",
+            "domain": [
+              "sensor"
+            ]
+          }
+        ]
+      }
+    },
+    "update_cost_tracker": {
+      "fields": {
+        "is_tracking_enabled": {
+          "name": "Is tracking enabled",
+          "description": "Determines if the cost tracker should be enabled or disabled.",
+          "selector": {
+            "boolean": {}
+          }
+        }
+      },
+      "description": "Updates cost tracker information.",
+      "name": "Update cost tracker",
+      "target": {
+        "entity": [
+          {
+            "integration": "octopus_energy",
+            "domain": [
+              "sensor"
+            ]
+          }
+        ]
+      }
+    },
+    "reset_cost_tracker": {
+      "fields": {},
+      "description": "Resets a given cost tracker back to zero.",
+      "name": "Reset cost tracker",
+      "target": {
+        "entity": [
+          {
+            "integration": "octopus_energy",
+            "domain": [
+              "sensor"
+            ]
+          }
+        ]
+      }
+    },
+    "adjust_accumulative_cost_tracker": {
+      "fields": {
+        "date": {
+          "name": "Date",
+          "description": "The date to adjust within the accumulative cost tracker",
+          "selector": {
+            "date": {}
+          }
+        },
+        "cost": {
+          "name": "Cost",
+          "description": "The new cost for the selected date",
+          "selector": {
+            "number": {
+              "step": "any",
+              "mode": "box",
+              "unit_of_measurement": "GBP"
+            }
+          }
+        },
+        "consumption": {
+          "name": "Consumption",
+          "description": "The new consumption for the selected date",
+          "selector": {
+            "number": {
+              "step": "any",
+              "mode": "box",
+              "unit_of_measurement": "kWh"
+            }
+          }
+        }
+      },
+      "description": "Adjusts a record within an accumulative cost tracker (e.g. sensor.octopus_energy_cost_tracker_{{COST_TRACKER_NAME}}_week or sensor.octopus_energy_cost_tracker_{{COST_TRACKER_NAME}}_month)",
+      "name": "Adjusts accumulative cost tracker",
+      "target": {
+        "entity": [
+          {
+            "integration": "octopus_energy",
+            "domain": [
+              "sensor"
+            ]
+          }
+        ]
+      }
+    },
+    "adjust_cost_tracker": {
+      "fields": {
+        "datetime": {
+          "name": "DateTime",
+          "description": "The datetime of the period to adjust within the cost tracker",
+          "selector": {
+            "datetime": {}
+          }
+        },
+        "consumption": {
+          "name": "Consumption",
+          "description": "The new consumption for the selected date",
+          "selector": {
+            "number": {
+              "step": "any",
+              "mode": "box",
+              "unit_of_measurement": "kWh"
+            }
+          }
+        }
+      },
+      "description": "Adjusts a record within todays cost tracker (e.g. sensor.octopus_energy_cost_tracker_{{COST_TRACKER_NAME}})",
+      "name": "Adjusts cost tracker",
+      "target": {
+        "entity": [
+          {
+            "integration": "octopus_energy",
+            "domain": [
+              "sensor"
+            ]
+          }
+        ]
+      }
     }
   },
   "cast": {
@@ -6378,615 +6698,6 @@
         "view_path": {
           "required": true,
           "example": "downstairs",
-          "selector": {
-            "text": {
-              "multiline": false,
-              "multiple": false
-            }
-          }
-        }
-      }
-    }
-  },
-  "linksys_velop": {
-    "delete_device": {
-      "fields": {
-        "mesh": {
-          "name": "Mesh",
-          "description": "The Mesh that the action should be executed on",
-          "required": true,
-          "selector": {
-            "config_entry": {
-              "integration": "linksys_velop"
-            }
-          }
-        },
-        "device": {
-          "name": "Device",
-          "description": "The name or identifier of the device to rename",
-          "required": true,
-          "selector": {
-            "text": {
-              "multiline": false,
-              "multiple": false
-            }
-          }
-        }
-      }
-    },
-    "device_internet_access": {
-      "fields": {
-        "mesh": {
-          "name": "Mesh",
-          "description": "The Mesh that the action should be executed on",
-          "required": true,
-          "selector": {
-            "config_entry": {
-              "integration": "linksys_velop"
-            }
-          }
-        },
-        "device": {
-          "name": "Device",
-          "description": "The name or identifier of the device to pause/resume",
-          "required": true,
-          "selector": {
-            "text": {
-              "multiline": false,
-              "multiple": false
-            }
-          }
-        },
-        "pause": {
-          "name": "Pause Access",
-          "description": "Enable to pause Internet access for the device",
-          "required": true,
-          "selector": {
-            "boolean": {}
-          }
-        }
-      }
-    },
-    "device_internet_rules": {
-      "fields": {
-        "mesh": {
-          "name": "Mesh",
-          "description": "The Mesh that the action should be executed on",
-          "required": true,
-          "selector": {
-            "config_entry": {
-              "integration": "linksys_velop"
-            }
-          }
-        },
-        "device": {
-          "name": "Device",
-          "description": "The name or identifier of the device to apply the schedule to",
-          "required": true,
-          "selector": {
-            "text": {
-              "multiline": false,
-              "multiple": false
-            }
-          }
-        },
-        "sunday": {
-          "name": "Sunday",
-          "description": "Select times the device should be blocked",
-          "required": false,
-          "selector": {
-            "select": {
-              "mode": "dropdown",
-              "multiple": true,
-              "options": [
-                "all_day",
-                "00:00-00:30",
-                "00:30-01:00",
-                "01:00-01:30",
-                "01:30-02:00",
-                "02:00-02:30",
-                "02:30-03:00",
-                "03:00-03:30",
-                "03:30-04:00",
-                "04:00-04:30",
-                "04:30-05:00",
-                "05:00-05:30",
-                "05:30-06:00",
-                "06:00-06:30",
-                "06:30-07:00",
-                "07:00-07:30",
-                "07:30-08:00",
-                "08:00-08:30",
-                "08:30-09:00",
-                "09:00-09:30",
-                "09:30-10:00",
-                "10:00-10:30",
-                "10:30-11:00",
-                "11:00-11:30",
-                "11:30-12:00",
-                "12:00-12:30",
-                "12:30-13:00",
-                "13:00-13:30",
-                "13:30-14:00",
-                "14:00-14:30",
-                "14:30-15:00",
-                "15:00-15:30",
-                "15:30-16:00",
-                "16:00-16:30",
-                "16:30-17:00",
-                "17:00-17:30",
-                "17:30-18:00",
-                "18:00-18:30",
-                "18:30-19:00",
-                "19:00-19:30",
-                "19:30-20:00",
-                "20:00-20:30",
-                "20:30-21:00",
-                "21:00-21:30",
-                "21:30-22:00",
-                "22:00-22:30",
-                "22:30-23:00",
-                "23:00-23:30",
-                "23:30-00:00"
-              ],
-              "translation_key": "pc_times",
-              "custom_value": false,
-              "sort": false
-            }
-          }
-        },
-        "monday": {
-          "name": "Monday",
-          "description": "Select times the device should be blocked",
-          "required": false,
-          "selector": {
-            "select": {
-              "mode": "dropdown",
-              "multiple": true,
-              "options": [
-                "all_day",
-                "00:00-00:30",
-                "00:30-01:00",
-                "01:00-01:30",
-                "01:30-02:00",
-                "02:00-02:30",
-                "02:30-03:00",
-                "03:00-03:30",
-                "03:30-04:00",
-                "04:00-04:30",
-                "04:30-05:00",
-                "05:00-05:30",
-                "05:30-06:00",
-                "06:00-06:30",
-                "06:30-07:00",
-                "07:00-07:30",
-                "07:30-08:00",
-                "08:00-08:30",
-                "08:30-09:00",
-                "09:00-09:30",
-                "09:30-10:00",
-                "10:00-10:30",
-                "10:30-11:00",
-                "11:00-11:30",
-                "11:30-12:00",
-                "12:00-12:30",
-                "12:30-13:00",
-                "13:00-13:30",
-                "13:30-14:00",
-                "14:00-14:30",
-                "14:30-15:00",
-                "15:00-15:30",
-                "15:30-16:00",
-                "16:00-16:30",
-                "16:30-17:00",
-                "17:00-17:30",
-                "17:30-18:00",
-                "18:00-18:30",
-                "18:30-19:00",
-                "19:00-19:30",
-                "19:30-20:00",
-                "20:00-20:30",
-                "20:30-21:00",
-                "21:00-21:30",
-                "21:30-22:00",
-                "22:00-22:30",
-                "22:30-23:00",
-                "23:00-23:30",
-                "23:30-00:00"
-              ],
-              "translation_key": "pc_times",
-              "custom_value": false,
-              "sort": false
-            }
-          }
-        },
-        "tuesday": {
-          "name": "Tuesday",
-          "description": "Select times the device should be blocked",
-          "required": false,
-          "selector": {
-            "select": {
-              "mode": "dropdown",
-              "multiple": true,
-              "options": [
-                "all_day",
-                "00:00-00:30",
-                "00:30-01:00",
-                "01:00-01:30",
-                "01:30-02:00",
-                "02:00-02:30",
-                "02:30-03:00",
-                "03:00-03:30",
-                "03:30-04:00",
-                "04:00-04:30",
-                "04:30-05:00",
-                "05:00-05:30",
-                "05:30-06:00",
-                "06:00-06:30",
-                "06:30-07:00",
-                "07:00-07:30",
-                "07:30-08:00",
-                "08:00-08:30",
-                "08:30-09:00",
-                "09:00-09:30",
-                "09:30-10:00",
-                "10:00-10:30",
-                "10:30-11:00",
-                "11:00-11:30",
-                "11:30-12:00",
-                "12:00-12:30",
-                "12:30-13:00",
-                "13:00-13:30",
-                "13:30-14:00",
-                "14:00-14:30",
-                "14:30-15:00",
-                "15:00-15:30",
-                "15:30-16:00",
-                "16:00-16:30",
-                "16:30-17:00",
-                "17:00-17:30",
-                "17:30-18:00",
-                "18:00-18:30",
-                "18:30-19:00",
-                "19:00-19:30",
-                "19:30-20:00",
-                "20:00-20:30",
-                "20:30-21:00",
-                "21:00-21:30",
-                "21:30-22:00",
-                "22:00-22:30",
-                "22:30-23:00",
-                "23:00-23:30",
-                "23:30-00:00"
-              ],
-              "translation_key": "pc_times",
-              "custom_value": false,
-              "sort": false
-            }
-          }
-        },
-        "wednesday": {
-          "name": "Wednesday",
-          "description": "Select times the device should be blocked",
-          "required": false,
-          "selector": {
-            "select": {
-              "mode": "dropdown",
-              "multiple": true,
-              "options": [
-                "all_day",
-                "00:00-00:30",
-                "00:30-01:00",
-                "01:00-01:30",
-                "01:30-02:00",
-                "02:00-02:30",
-                "02:30-03:00",
-                "03:00-03:30",
-                "03:30-04:00",
-                "04:00-04:30",
-                "04:30-05:00",
-                "05:00-05:30",
-                "05:30-06:00",
-                "06:00-06:30",
-                "06:30-07:00",
-                "07:00-07:30",
-                "07:30-08:00",
-                "08:00-08:30",
-                "08:30-09:00",
-                "09:00-09:30",
-                "09:30-10:00",
-                "10:00-10:30",
-                "10:30-11:00",
-                "11:00-11:30",
-                "11:30-12:00",
-                "12:00-12:30",
-                "12:30-13:00",
-                "13:00-13:30",
-                "13:30-14:00",
-                "14:00-14:30",
-                "14:30-15:00",
-                "15:00-15:30",
-                "15:30-16:00",
-                "16:00-16:30",
-                "16:30-17:00",
-                "17:00-17:30",
-                "17:30-18:00",
-                "18:00-18:30",
-                "18:30-19:00",
-                "19:00-19:30",
-                "19:30-20:00",
-                "20:00-20:30",
-                "20:30-21:00",
-                "21:00-21:30",
-                "21:30-22:00",
-                "22:00-22:30",
-                "22:30-23:00",
-                "23:00-23:30",
-                "23:30-00:00"
-              ],
-              "translation_key": "pc_times",
-              "custom_value": false,
-              "sort": false
-            }
-          }
-        },
-        "thursday": {
-          "name": "Thursday",
-          "description": "Select times the device should be blocked",
-          "required": false,
-          "selector": {
-            "select": {
-              "mode": "dropdown",
-              "multiple": true,
-              "options": [
-                "all_day",
-                "00:00-00:30",
-                "00:30-01:00",
-                "01:00-01:30",
-                "01:30-02:00",
-                "02:00-02:30",
-                "02:30-03:00",
-                "03:00-03:30",
-                "03:30-04:00",
-                "04:00-04:30",
-                "04:30-05:00",
-                "05:00-05:30",
-                "05:30-06:00",
-                "06:00-06:30",
-                "06:30-07:00",
-                "07:00-07:30",
-                "07:30-08:00",
-                "08:00-08:30",
-                "08:30-09:00",
-                "09:00-09:30",
-                "09:30-10:00",
-                "10:00-10:30",
-                "10:30-11:00",
-                "11:00-11:30",
-                "11:30-12:00",
-                "12:00-12:30",
-                "12:30-13:00",
-                "13:00-13:30",
-                "13:30-14:00",
-                "14:00-14:30",
-                "14:30-15:00",
-                "15:00-15:30",
-                "15:30-16:00",
-                "16:00-16:30",
-                "16:30-17:00",
-                "17:00-17:30",
-                "17:30-18:00",
-                "18:00-18:30",
-                "18:30-19:00",
-                "19:00-19:30",
-                "19:30-20:00",
-                "20:00-20:30",
-                "20:30-21:00",
-                "21:00-21:30",
-                "21:30-22:00",
-                "22:00-22:30",
-                "22:30-23:00",
-                "23:00-23:30",
-                "23:30-00:00"
-              ],
-              "translation_key": "pc_times",
-              "custom_value": false,
-              "sort": false
-            }
-          }
-        },
-        "friday": {
-          "name": "Friday",
-          "description": "Select times the device should be blocked",
-          "required": false,
-          "selector": {
-            "select": {
-              "mode": "dropdown",
-              "multiple": true,
-              "options": [
-                "all_day",
-                "00:00-00:30",
-                "00:30-01:00",
-                "01:00-01:30",
-                "01:30-02:00",
-                "02:00-02:30",
-                "02:30-03:00",
-                "03:00-03:30",
-                "03:30-04:00",
-                "04:00-04:30",
-                "04:30-05:00",
-                "05:00-05:30",
-                "05:30-06:00",
-                "06:00-06:30",
-                "06:30-07:00",
-                "07:00-07:30",
-                "07:30-08:00",
-                "08:00-08:30",
-                "08:30-09:00",
-                "09:00-09:30",
-                "09:30-10:00",
-                "10:00-10:30",
-                "10:30-11:00",
-                "11:00-11:30",
-                "11:30-12:00",
-                "12:00-12:30",
-                "12:30-13:00",
-                "13:00-13:30",
-                "13:30-14:00",
-                "14:00-14:30",
-                "14:30-15:00",
-                "15:00-15:30",
-                "15:30-16:00",
-                "16:00-16:30",
-                "16:30-17:00",
-                "17:00-17:30",
-                "17:30-18:00",
-                "18:00-18:30",
-                "18:30-19:00",
-                "19:00-19:30",
-                "19:30-20:00",
-                "20:00-20:30",
-                "20:30-21:00",
-                "21:00-21:30",
-                "21:30-22:00",
-                "22:00-22:30",
-                "22:30-23:00",
-                "23:00-23:30",
-                "23:30-00:00"
-              ],
-              "translation_key": "pc_times",
-              "custom_value": false,
-              "sort": false
-            }
-          }
-        },
-        "saturday": {
-          "name": "Saturday",
-          "description": "Select times the device should be blocked",
-          "required": false,
-          "selector": {
-            "select": {
-              "mode": "dropdown",
-              "multiple": true,
-              "options": [
-                "all_day",
-                "00:00-00:30",
-                "00:30-01:00",
-                "01:00-01:30",
-                "01:30-02:00",
-                "02:00-02:30",
-                "02:30-03:00",
-                "03:00-03:30",
-                "03:30-04:00",
-                "04:00-04:30",
-                "04:30-05:00",
-                "05:00-05:30",
-                "05:30-06:00",
-                "06:00-06:30",
-                "06:30-07:00",
-                "07:00-07:30",
-                "07:30-08:00",
-                "08:00-08:30",
-                "08:30-09:00",
-                "09:00-09:30",
-                "09:30-10:00",
-                "10:00-10:30",
-                "10:30-11:00",
-                "11:00-11:30",
-                "11:30-12:00",
-                "12:00-12:30",
-                "12:30-13:00",
-                "13:00-13:30",
-                "13:30-14:00",
-                "14:00-14:30",
-                "14:30-15:00",
-                "15:00-15:30",
-                "15:30-16:00",
-                "16:00-16:30",
-                "16:30-17:00",
-                "17:00-17:30",
-                "17:30-18:00",
-                "18:00-18:30",
-                "18:30-19:00",
-                "19:00-19:30",
-                "19:30-20:00",
-                "20:00-20:30",
-                "20:30-21:00",
-                "21:00-21:30",
-                "21:30-22:00",
-                "22:00-22:30",
-                "22:30-23:00",
-                "23:00-23:30",
-                "23:30-00:00"
-              ],
-              "translation_key": "pc_times",
-              "custom_value": false,
-              "sort": false
-            }
-          }
-        }
-      }
-    },
-    "reboot_node": {
-      "fields": {
-        "mesh": {
-          "name": "Mesh",
-          "description": "The Mesh that the action should be executed on",
-          "required": true,
-          "selector": {
-            "config_entry": {
-              "integration": "linksys_velop"
-            }
-          }
-        },
-        "node_name": {
-          "name": "Name",
-          "description": "The name of the node to reboot",
-          "required": true,
-          "selector": {
-            "text": {
-              "multiline": false,
-              "multiple": false
-            }
-          }
-        },
-        "is_primary": {
-          "name": "Is Primary",
-          "description": "Rebooting the primary node will force a reboot on all secondary nodes. If you are sure you want to do this, enable this setting and turn it on.",
-          "required": false,
-          "selector": {
-            "boolean": {}
-          }
-        }
-      }
-    },
-    "rename_device": {
-      "fields": {
-        "mesh": {
-          "name": "Mesh",
-          "description": "The Mesh that the action should be executed on",
-          "required": true,
-          "selector": {
-            "config_entry": {
-              "integration": "linksys_velop"
-            }
-          }
-        },
-        "device": {
-          "name": "Device",
-          "description": "The name or identifier of the device to rename",
-          "required": true,
-          "selector": {
-            "text": {
-              "multiline": false,
-              "multiple": false
-            }
-          }
-        },
-        "new_name": {
-          "name": "New Name",
-          "description": "The new name for the device",
-          "required": true,
           "selector": {
             "text": {
               "multiline": false,
@@ -8039,6 +7750,723 @@
     },
     "reload": {
       "fields": {}
+    }
+  },
+  "linksys_velop": {
+    "delete_device": {
+      "fields": {
+        "mesh": {
+          "name": "Mesh",
+          "description": "The Mesh that the action should be executed on",
+          "required": true,
+          "selector": {
+            "config_entry": {
+              "integration": "linksys_velop"
+            }
+          }
+        },
+        "device": {
+          "name": "Device",
+          "description": "The name or identifier of the device to rename",
+          "required": true,
+          "selector": {
+            "text": {
+              "multiline": false,
+              "multiple": false
+            }
+          }
+        }
+      }
+    },
+    "device_internet_access": {
+      "fields": {
+        "mesh": {
+          "name": "Mesh",
+          "description": "The Mesh that the action should be executed on",
+          "required": true,
+          "selector": {
+            "config_entry": {
+              "integration": "linksys_velop"
+            }
+          }
+        },
+        "device": {
+          "name": "Device",
+          "description": "The name or identifier of the device to pause/resume",
+          "required": true,
+          "selector": {
+            "text": {
+              "multiline": false,
+              "multiple": false
+            }
+          }
+        },
+        "pause": {
+          "name": "Pause Access",
+          "description": "Enable to pause Internet access for the device",
+          "required": true,
+          "selector": {
+            "boolean": {}
+          }
+        }
+      }
+    },
+    "device_internet_rules": {
+      "fields": {
+        "mesh": {
+          "name": "Mesh",
+          "description": "The Mesh that the action should be executed on",
+          "required": true,
+          "selector": {
+            "config_entry": {
+              "integration": "linksys_velop"
+            }
+          }
+        },
+        "device": {
+          "name": "Device",
+          "description": "The name or identifier of the device to apply the schedule to",
+          "required": true,
+          "selector": {
+            "text": {
+              "multiline": false,
+              "multiple": false
+            }
+          }
+        },
+        "sunday": {
+          "name": "Sunday",
+          "description": "Select times the device should be blocked",
+          "required": false,
+          "selector": {
+            "select": {
+              "mode": "dropdown",
+              "multiple": true,
+              "options": [
+                "all_day",
+                "00:00-00:30",
+                "00:30-01:00",
+                "01:00-01:30",
+                "01:30-02:00",
+                "02:00-02:30",
+                "02:30-03:00",
+                "03:00-03:30",
+                "03:30-04:00",
+                "04:00-04:30",
+                "04:30-05:00",
+                "05:00-05:30",
+                "05:30-06:00",
+                "06:00-06:30",
+                "06:30-07:00",
+                "07:00-07:30",
+                "07:30-08:00",
+                "08:00-08:30",
+                "08:30-09:00",
+                "09:00-09:30",
+                "09:30-10:00",
+                "10:00-10:30",
+                "10:30-11:00",
+                "11:00-11:30",
+                "11:30-12:00",
+                "12:00-12:30",
+                "12:30-13:00",
+                "13:00-13:30",
+                "13:30-14:00",
+                "14:00-14:30",
+                "14:30-15:00",
+                "15:00-15:30",
+                "15:30-16:00",
+                "16:00-16:30",
+                "16:30-17:00",
+                "17:00-17:30",
+                "17:30-18:00",
+                "18:00-18:30",
+                "18:30-19:00",
+                "19:00-19:30",
+                "19:30-20:00",
+                "20:00-20:30",
+                "20:30-21:00",
+                "21:00-21:30",
+                "21:30-22:00",
+                "22:00-22:30",
+                "22:30-23:00",
+                "23:00-23:30",
+                "23:30-00:00"
+              ],
+              "translation_key": "pc_times",
+              "custom_value": false,
+              "sort": false
+            }
+          }
+        },
+        "monday": {
+          "name": "Monday",
+          "description": "Select times the device should be blocked",
+          "required": false,
+          "selector": {
+            "select": {
+              "mode": "dropdown",
+              "multiple": true,
+              "options": [
+                "all_day",
+                "00:00-00:30",
+                "00:30-01:00",
+                "01:00-01:30",
+                "01:30-02:00",
+                "02:00-02:30",
+                "02:30-03:00",
+                "03:00-03:30",
+                "03:30-04:00",
+                "04:00-04:30",
+                "04:30-05:00",
+                "05:00-05:30",
+                "05:30-06:00",
+                "06:00-06:30",
+                "06:30-07:00",
+                "07:00-07:30",
+                "07:30-08:00",
+                "08:00-08:30",
+                "08:30-09:00",
+                "09:00-09:30",
+                "09:30-10:00",
+                "10:00-10:30",
+                "10:30-11:00",
+                "11:00-11:30",
+                "11:30-12:00",
+                "12:00-12:30",
+                "12:30-13:00",
+                "13:00-13:30",
+                "13:30-14:00",
+                "14:00-14:30",
+                "14:30-15:00",
+                "15:00-15:30",
+                "15:30-16:00",
+                "16:00-16:30",
+                "16:30-17:00",
+                "17:00-17:30",
+                "17:30-18:00",
+                "18:00-18:30",
+                "18:30-19:00",
+                "19:00-19:30",
+                "19:30-20:00",
+                "20:00-20:30",
+                "20:30-21:00",
+                "21:00-21:30",
+                "21:30-22:00",
+                "22:00-22:30",
+                "22:30-23:00",
+                "23:00-23:30",
+                "23:30-00:00"
+              ],
+              "translation_key": "pc_times",
+              "custom_value": false,
+              "sort": false
+            }
+          }
+        },
+        "tuesday": {
+          "name": "Tuesday",
+          "description": "Select times the device should be blocked",
+          "required": false,
+          "selector": {
+            "select": {
+              "mode": "dropdown",
+              "multiple": true,
+              "options": [
+                "all_day",
+                "00:00-00:30",
+                "00:30-01:00",
+                "01:00-01:30",
+                "01:30-02:00",
+                "02:00-02:30",
+                "02:30-03:00",
+                "03:00-03:30",
+                "03:30-04:00",
+                "04:00-04:30",
+                "04:30-05:00",
+                "05:00-05:30",
+                "05:30-06:00",
+                "06:00-06:30",
+                "06:30-07:00",
+                "07:00-07:30",
+                "07:30-08:00",
+                "08:00-08:30",
+                "08:30-09:00",
+                "09:00-09:30",
+                "09:30-10:00",
+                "10:00-10:30",
+                "10:30-11:00",
+                "11:00-11:30",
+                "11:30-12:00",
+                "12:00-12:30",
+                "12:30-13:00",
+                "13:00-13:30",
+                "13:30-14:00",
+                "14:00-14:30",
+                "14:30-15:00",
+                "15:00-15:30",
+                "15:30-16:00",
+                "16:00-16:30",
+                "16:30-17:00",
+                "17:00-17:30",
+                "17:30-18:00",
+                "18:00-18:30",
+                "18:30-19:00",
+                "19:00-19:30",
+                "19:30-20:00",
+                "20:00-20:30",
+                "20:30-21:00",
+                "21:00-21:30",
+                "21:30-22:00",
+                "22:00-22:30",
+                "22:30-23:00",
+                "23:00-23:30",
+                "23:30-00:00"
+              ],
+              "translation_key": "pc_times",
+              "custom_value": false,
+              "sort": false
+            }
+          }
+        },
+        "wednesday": {
+          "name": "Wednesday",
+          "description": "Select times the device should be blocked",
+          "required": false,
+          "selector": {
+            "select": {
+              "mode": "dropdown",
+              "multiple": true,
+              "options": [
+                "all_day",
+                "00:00-00:30",
+                "00:30-01:00",
+                "01:00-01:30",
+                "01:30-02:00",
+                "02:00-02:30",
+                "02:30-03:00",
+                "03:00-03:30",
+                "03:30-04:00",
+                "04:00-04:30",
+                "04:30-05:00",
+                "05:00-05:30",
+                "05:30-06:00",
+                "06:00-06:30",
+                "06:30-07:00",
+                "07:00-07:30",
+                "07:30-08:00",
+                "08:00-08:30",
+                "08:30-09:00",
+                "09:00-09:30",
+                "09:30-10:00",
+                "10:00-10:30",
+                "10:30-11:00",
+                "11:00-11:30",
+                "11:30-12:00",
+                "12:00-12:30",
+                "12:30-13:00",
+                "13:00-13:30",
+                "13:30-14:00",
+                "14:00-14:30",
+                "14:30-15:00",
+                "15:00-15:30",
+                "15:30-16:00",
+                "16:00-16:30",
+                "16:30-17:00",
+                "17:00-17:30",
+                "17:30-18:00",
+                "18:00-18:30",
+                "18:30-19:00",
+                "19:00-19:30",
+                "19:30-20:00",
+                "20:00-20:30",
+                "20:30-21:00",
+                "21:00-21:30",
+                "21:30-22:00",
+                "22:00-22:30",
+                "22:30-23:00",
+                "23:00-23:30",
+                "23:30-00:00"
+              ],
+              "translation_key": "pc_times",
+              "custom_value": false,
+              "sort": false
+            }
+          }
+        },
+        "thursday": {
+          "name": "Thursday",
+          "description": "Select times the device should be blocked",
+          "required": false,
+          "selector": {
+            "select": {
+              "mode": "dropdown",
+              "multiple": true,
+              "options": [
+                "all_day",
+                "00:00-00:30",
+                "00:30-01:00",
+                "01:00-01:30",
+                "01:30-02:00",
+                "02:00-02:30",
+                "02:30-03:00",
+                "03:00-03:30",
+                "03:30-04:00",
+                "04:00-04:30",
+                "04:30-05:00",
+                "05:00-05:30",
+                "05:30-06:00",
+                "06:00-06:30",
+                "06:30-07:00",
+                "07:00-07:30",
+                "07:30-08:00",
+                "08:00-08:30",
+                "08:30-09:00",
+                "09:00-09:30",
+                "09:30-10:00",
+                "10:00-10:30",
+                "10:30-11:00",
+                "11:00-11:30",
+                "11:30-12:00",
+                "12:00-12:30",
+                "12:30-13:00",
+                "13:00-13:30",
+                "13:30-14:00",
+                "14:00-14:30",
+                "14:30-15:00",
+                "15:00-15:30",
+                "15:30-16:00",
+                "16:00-16:30",
+                "16:30-17:00",
+                "17:00-17:30",
+                "17:30-18:00",
+                "18:00-18:30",
+                "18:30-19:00",
+                "19:00-19:30",
+                "19:30-20:00",
+                "20:00-20:30",
+                "20:30-21:00",
+                "21:00-21:30",
+                "21:30-22:00",
+                "22:00-22:30",
+                "22:30-23:00",
+                "23:00-23:30",
+                "23:30-00:00"
+              ],
+              "translation_key": "pc_times",
+              "custom_value": false,
+              "sort": false
+            }
+          }
+        },
+        "friday": {
+          "name": "Friday",
+          "description": "Select times the device should be blocked",
+          "required": false,
+          "selector": {
+            "select": {
+              "mode": "dropdown",
+              "multiple": true,
+              "options": [
+                "all_day",
+                "00:00-00:30",
+                "00:30-01:00",
+                "01:00-01:30",
+                "01:30-02:00",
+                "02:00-02:30",
+                "02:30-03:00",
+                "03:00-03:30",
+                "03:30-04:00",
+                "04:00-04:30",
+                "04:30-05:00",
+                "05:00-05:30",
+                "05:30-06:00",
+                "06:00-06:30",
+                "06:30-07:00",
+                "07:00-07:30",
+                "07:30-08:00",
+                "08:00-08:30",
+                "08:30-09:00",
+                "09:00-09:30",
+                "09:30-10:00",
+                "10:00-10:30",
+                "10:30-11:00",
+                "11:00-11:30",
+                "11:30-12:00",
+                "12:00-12:30",
+                "12:30-13:00",
+                "13:00-13:30",
+                "13:30-14:00",
+                "14:00-14:30",
+                "14:30-15:00",
+                "15:00-15:30",
+                "15:30-16:00",
+                "16:00-16:30",
+                "16:30-17:00",
+                "17:00-17:30",
+                "17:30-18:00",
+                "18:00-18:30",
+                "18:30-19:00",
+                "19:00-19:30",
+                "19:30-20:00",
+                "20:00-20:30",
+                "20:30-21:00",
+                "21:00-21:30",
+                "21:30-22:00",
+                "22:00-22:30",
+                "22:30-23:00",
+                "23:00-23:30",
+                "23:30-00:00"
+              ],
+              "translation_key": "pc_times",
+              "custom_value": false,
+              "sort": false
+            }
+          }
+        },
+        "saturday": {
+          "name": "Saturday",
+          "description": "Select times the device should be blocked",
+          "required": false,
+          "selector": {
+            "select": {
+              "mode": "dropdown",
+              "multiple": true,
+              "options": [
+                "all_day",
+                "00:00-00:30",
+                "00:30-01:00",
+                "01:00-01:30",
+                "01:30-02:00",
+                "02:00-02:30",
+                "02:30-03:00",
+                "03:00-03:30",
+                "03:30-04:00",
+                "04:00-04:30",
+                "04:30-05:00",
+                "05:00-05:30",
+                "05:30-06:00",
+                "06:00-06:30",
+                "06:30-07:00",
+                "07:00-07:30",
+                "07:30-08:00",
+                "08:00-08:30",
+                "08:30-09:00",
+                "09:00-09:30",
+                "09:30-10:00",
+                "10:00-10:30",
+                "10:30-11:00",
+                "11:00-11:30",
+                "11:30-12:00",
+                "12:00-12:30",
+                "12:30-13:00",
+                "13:00-13:30",
+                "13:30-14:00",
+                "14:00-14:30",
+                "14:30-15:00",
+                "15:00-15:30",
+                "15:30-16:00",
+                "16:00-16:30",
+                "16:30-17:00",
+                "17:00-17:30",
+                "17:30-18:00",
+                "18:00-18:30",
+                "18:30-19:00",
+                "19:00-19:30",
+                "19:30-20:00",
+                "20:00-20:30",
+                "20:30-21:00",
+                "21:00-21:30",
+                "21:30-22:00",
+                "22:00-22:30",
+                "22:30-23:00",
+                "23:00-23:30",
+                "23:30-00:00"
+              ],
+              "translation_key": "pc_times",
+              "custom_value": false,
+              "sort": false
+            }
+          }
+        }
+      }
+    },
+    "reboot_node": {
+      "fields": {
+        "mesh": {
+          "name": "Mesh",
+          "description": "The Mesh that the action should be executed on",
+          "required": true,
+          "selector": {
+            "config_entry": {
+              "integration": "linksys_velop"
+            }
+          }
+        },
+        "node_name": {
+          "name": "Name",
+          "description": "The name of the node to reboot",
+          "required": true,
+          "selector": {
+            "text": {
+              "multiline": false,
+              "multiple": false
+            }
+          }
+        },
+        "is_primary": {
+          "name": "Is Primary",
+          "description": "Rebooting the primary node will force a reboot on all secondary nodes. If you are sure you want to do this, enable this setting and turn it on.",
+          "required": false,
+          "selector": {
+            "boolean": {}
+          }
+        }
+      }
+    },
+    "rename_device": {
+      "fields": {
+        "mesh": {
+          "name": "Mesh",
+          "description": "The Mesh that the action should be executed on",
+          "required": true,
+          "selector": {
+            "config_entry": {
+              "integration": "linksys_velop"
+            }
+          }
+        },
+        "device": {
+          "name": "Device",
+          "description": "The name or identifier of the device to rename",
+          "required": true,
+          "selector": {
+            "text": {
+              "multiline": false,
+              "multiple": false
+            }
+          }
+        },
+        "new_name": {
+          "name": "New Name",
+          "description": "The new name for the device",
+          "required": true,
+          "selector": {
+            "text": {
+              "multiline": false,
+              "multiple": false
+            }
+          }
+        }
+      }
+    }
+  },
+  "calendar": {
+    "create_event": {
+      "fields": {
+        "summary": {
+          "required": true,
+          "example": "Department Party",
+          "selector": {
+            "text": {
+              "multiline": false,
+              "multiple": false
+            }
+          }
+        },
+        "description": {
+          "example": "Meeting to provide technical review for \u0027Phoenix\u0027 design.",
+          "selector": {
+            "text": {
+              "multiline": false,
+              "multiple": false
+            }
+          }
+        },
+        "start_date_time": {
+          "example": "2022-03-22 20:00:00",
+          "selector": {
+            "datetime": {}
+          }
+        },
+        "end_date_time": {
+          "example": "2022-03-22 22:00:00",
+          "selector": {
+            "datetime": {}
+          }
+        },
+        "start_date": {
+          "example": "2022-03-22",
+          "selector": {
+            "date": {}
+          }
+        },
+        "end_date": {
+          "example": "2022-03-23",
+          "selector": {
+            "date": {}
+          }
+        },
+        "in": {
+          "example": "{\u0022days\u0022: 2} or {\u0022weeks\u0022: 2}"
+        },
+        "location": {
+          "example": "Conference Room - F123, Bldg. 002",
+          "selector": {
+            "text": {
+              "multiline": false,
+              "multiple": false
+            }
+          }
+        }
+      },
+      "target": {
+        "entity": [
+          {
+            "domain": [
+              "calendar"
+            ],
+            "supported_features": [
+              1
+            ]
+          }
+        ]
+      }
+    },
+    "get_events": {
+      "fields": {
+        "start_date_time": {
+          "example": "2022-03-22 20:00:00",
+          "selector": {
+            "datetime": {}
+          }
+        },
+        "end_date_time": {
+          "example": "2022-03-22 22:00:00",
+          "selector": {
+            "datetime": {}
+          }
+        },
+        "duration": {
+          "selector": {
+            "duration": {
+              "enable_second": true
+            }
+          }
+        }
+      },
+      "target": {
+        "entity": [
+          {
+            "domain": [
+              "calendar"
+            ]
+          }
+        ]
+      },
+      "response": {
+        "optional": false
+      }
     }
   }
 }
