@@ -7,7 +7,16 @@ namespace HomeAssistant.Services;
 public interface IGracefulShutdownService
 {
     CancellationToken ShutdownToken { get; }
-    Task RequestShutdownAsync(string reason);
+
+    /// <summary>
+    /// Cancels <see cref="ShutdownToken"/>, waits out the grace period and stops the application.
+    /// </summary>
+    /// <param name="reason">For the log.</param>
+    /// <param name="beforeStopping">
+    /// Runs once the grace period is over and just before the application is stopped (the restart after an update asks
+    /// the Supervisor here). Whatever it does or throws, the application is then stopped.
+    /// </param>
+    Task RequestShutdownAsync(string reason, Func<Task>? beforeStopping = null);
 }
 
 internal class GracefulShutdownService : IGracefulShutdownService
@@ -27,7 +36,7 @@ internal class GracefulShutdownService : IGracefulShutdownService
         _logger = logger;
     }
 
-    public async Task RequestShutdownAsync(string reason)
+    public async Task RequestShutdownAsync(string reason, Func<Task>? beforeStopping = null)
     {
         if (_shutdownCts.IsCancellationRequested)
         {
@@ -41,6 +50,18 @@ internal class GracefulShutdownService : IGracefulShutdownService
         _shutdownCts.Cancel();
 
         await Task.Delay(ShutdownGracePeriod);
+
+        if (beforeStopping != null)
+        {
+            try
+            {
+                await beforeStopping();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "The step before stopping failed; stopping anyway");
+            }
+        }
 
         _logger.LogInformation("Grace period elapsed, stopping application");
         _appLifetime.StopApplication();

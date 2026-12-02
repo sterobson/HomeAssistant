@@ -161,6 +161,13 @@ every ten minutes. This one is about which cells need replacing. Two things it g
 | GET/POST | `app-release/running` | Anonymous |
 | POST | `app-release/acknowledge` | Anonymous |
 
+`app-release/running` also carries the NetDaemon add-on's `watchdog` (`true`/`false`) and `boot` (`auto`/`manual`),
+as the app read them from the Home Assistant Supervisor: optional query parameters on the POST, returned (with
+`version` and `reportedAt`) by the GET and sent in the `version-report` event. A report without them stores
+nothing for them (the row is replaced), so an older app shows no watchdog on the website rather than a wrong
+one. Backward compatible both ways, but **deploy the Functions app before the NetDaemon app**, or the new app's
+report is stored without them.
+
 ### Health and real-time
 
 | Method | Route | Function |

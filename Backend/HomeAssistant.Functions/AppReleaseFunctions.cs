@@ -164,8 +164,8 @@ public class AppReleaseFunctions
 
         try
         {
-            (string? version, DateTimeOffset? reportedAt) = await _storageService.GetRunningVersionAsync(houseIdStr.ToString());
-            return new OkObjectResult(new { version, reportedAt });
+            AppReleaseStorageService.RunningAppState state = await _storageService.GetRunningVersionAsync(houseIdStr.ToString());
+            return new OkObjectResult(new { version = state.Version, reportedAt = state.ReportedAt, watchdog = state.Watchdog, boot = state.Boot });
         }
         catch (Exception ex)
         {
@@ -193,14 +193,24 @@ public class AppReleaseFunctions
         string houseId = houseIdStr.ToString();
         string version = versionStr.ToString();
 
+        // Optional, sent by newer apps: the add-on's watchdog and boot settings from the Supervisor. Anything missing
+        // or unreadable is stored as "not reported", never guessed.
+        bool? watchdog = req.Query.TryGetValue("watchdog", out StringValues watchdogStr) && bool.TryParse(watchdogStr.ToString(), out bool watchdogValue)
+            ? watchdogValue
+            : null;
+        string? boot = req.Query.TryGetValue("boot", out StringValues bootStr) && IsKnownBootMode(bootStr.ToString())
+            ? bootStr.ToString().ToLowerInvariant()
+            : null;
+
         try
         {
-            await _storageService.SetRunningVersionAsync(houseId, version);
-            _logger.LogInformation("House {HouseId} reported running version {Version}", houseId, version);
+            await _storageService.SetRunningVersionAsync(houseId, version, watchdog, boot);
+            _logger.LogInformation("House {HouseId} reported running version {Version} (watchdog {Watchdog}, boot {Boot})",
+                houseId, version, watchdog?.ToString() ?? "not reported", boot ?? "not reported");
 
             try
             {
-                await _signalRService.SendMessageToGroupAsync($"house-{houseId}", "version-report", new { version });
+                await _signalRService.SendMessageToGroupAsync($"house-{houseId}", "version-report", new { version, watchdog, boot });
             }
             catch (Exception ex)
             {
@@ -215,6 +225,9 @@ public class AppReleaseFunctions
             return new StatusCodeResult(StatusCodes.Status500InternalServerError);
         }
     }
+
+    private static bool IsKnownBootMode(string boot) =>
+        boot.Equals("auto", StringComparison.OrdinalIgnoreCase) || boot.Equals("manual", StringComparison.OrdinalIgnoreCase);
 
     [Function("AcknowledgeAppUpdate")]
     public async Task<IActionResult> AcknowledgeAppUpdate(

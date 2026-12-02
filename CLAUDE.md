@@ -715,6 +715,14 @@ cookie. Two consequences:
   a waiting one rather than queueing a second, because the heating decides a device again on every thermometer report until
   HA shows it moved. Notifications and the inverter's commands are not paced. A pass of ten changes therefore takes about
   30 s to send, and the retries are paced too. `CommandPacerTests`.
+- **A website update restarts the app's own add-on (written 2026-12-02, not yet seen on a real update).** After the
+  folder swap `AppUpdateService` hands `AddonRestarter` the job: one `POST http://supervisor/addons/self/restart` with the
+  container's `SUPERVISOR_TOKEN` (never retried, never another add-on's slug, never made without that token, so a dev or
+  LocalEnv copy cannot restart the house's add-on), then `StopApplication()` whatever the outcome, since a clean exit is
+  not something the watchdog is trusted to restart (DEPLOYMENT.md → OTA update). `last-update-applied.json` refuses the
+  same version twice in an hour so a bad `version.txt` cannot loop. The app also reports the add-on's `watchdog` and
+  `boot` with its version, shown in the settings menu. Anything else that must restart the add-on goes through the same
+  class, not `hassio.addon_restart` via `IHaContext` (which would be retried).
 - **No `var` in C#** — explicit types everywhere.
 - **Sentence case** for all UI text: labels, buttons, modal titles, accordions.
   "Add new room", not "Add New Room".

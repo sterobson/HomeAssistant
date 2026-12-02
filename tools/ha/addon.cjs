@@ -1,6 +1,7 @@
 // Read or restart a Home Assistant add-on through the Supervisor.
 //
 //   node tools/ha/addon.cjs <slug>                       state and version
+//   node tools/ha/addon.cjs <slug> info                  also boot, watchdog and the Supervisor API access it was given (never its options)
 //   node tools/ha/addon.cjs <slug> log [regex] [--lines 80] [--from 100]   the log, optionally only matching lines
 //   node tools/ha/addon.cjs <slug> restart               restart it, then wait until it reports started again
 //   node tools/ha/addon.cjs <slug> stop | start          stop or start it, and wait for that (stop the NetDaemon app before
@@ -33,7 +34,16 @@ run(async () => {
   const info = () => ha.call({ type: 'supervisor/api', endpoint: `/addons/${slug}/info`, method: 'get' });
   const show = (i) => console.log(`${slug}: ${i.state}, version ${i.version}`);
 
-  show(await info());
+  const first = await info();
+  show(first);
+  if (action === 'info') {
+    // Only these fields: the Supervisor's answer also carries the add-on's options, which can hold secrets.
+    for (const field of ['slug', 'hostname', 'state', 'version', 'boot', 'watchdog', 'auto_update', 'hassio_api', 'hassio_role', 'homeassistant_api', 'host_network']) {
+      console.log(`  ${field}: ${JSON.stringify(first[field])}`);
+    }
+    ha.close();
+    return;
+  }
   // Each waits until the Supervisor reports the state it leads to.
   const actions = { restart: 'started', start: 'started', stop: 'stopped' };
   if (actions[action]) {

@@ -66,7 +66,10 @@ public class AppReleaseStorageService
         }
     }
 
-    public async Task<(string? Version, DateTimeOffset? ReportedAt)> GetRunningVersionAsync(string houseId)
+    /// <summary>What the NetDaemon app last reported about itself. Watchdog and Boot are null when it did not say (an older app).</summary>
+    public record RunningAppState(string? Version, DateTimeOffset? ReportedAt, bool? Watchdog, string? Boot);
+
+    public async Task<RunningAppState> GetRunningVersionAsync(string houseId)
     {
         await _tableClient.CreateIfNotExistsAsync();
 
@@ -74,17 +77,23 @@ public class AppReleaseStorageService
         {
             Response<TableEntity> response = await _tableClient.GetEntityAsync<TableEntity>("running", houseId);
             TableEntity entity = response.Value;
-            string? version = entity.GetString("Value");
-            DateTimeOffset? reportedAt = entity.GetDateTimeOffset("ReportedAt");
-            return (version, reportedAt);
+            return new RunningAppState(
+                entity.GetString("Value"),
+                entity.GetDateTimeOffset("ReportedAt"),
+                entity.GetBoolean("Watchdog"),
+                entity.GetString("Boot"));
         }
         catch (RequestFailedException ex) when (ex.Status == 404)
         {
-            return (null, null);
+            return new RunningAppState(null, null, null, null);
         }
     }
 
-    public async Task SetRunningVersionAsync(string houseId, string version)
+    /// <summary>
+    /// Stores the report. The row is replaced, so a report that leaves the add-on's watchdog or boot out (an app from
+    /// before they were reported) clears what an earlier report said.
+    /// </summary>
+    public async Task SetRunningVersionAsync(string houseId, string version, bool? watchdog = null, string? boot = null)
     {
         await _tableClient.CreateIfNotExistsAsync();
 
@@ -93,6 +102,16 @@ public class AppReleaseStorageService
             { "Value", version },
             { "ReportedAt", DateTimeOffset.UtcNow }
         };
+
+        if (watchdog.HasValue)
+        {
+            entity["Watchdog"] = watchdog.Value;
+        }
+
+        if (!string.IsNullOrEmpty(boot))
+        {
+            entity["Boot"] = boot;
+        }
 
         await _tableClient.UpsertEntityAsync(entity, TableUpdateMode.Replace);
     }

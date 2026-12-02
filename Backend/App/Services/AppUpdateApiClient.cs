@@ -9,7 +9,8 @@ public interface IAppUpdateApiClient
 {
     Task<string?> GetDesiredVersionAsync(string houseId);
     Task<string?> GetDownloadUrlAsync(string version);
-    Task ReportRunningVersionAsync(string houseId, string version);
+    /// <param name="addon">What the Supervisor says about the add-on (watchdog, boot); null reports neither.</param>
+    Task ReportRunningVersionAsync(string houseId, string version, AddonInfo? addon = null);
     Task AcknowledgeUpdateAsync(string houseId);
 }
 
@@ -78,12 +79,23 @@ public class AppUpdateApiClient : IAppUpdateApiClient
         }
     }
 
-    public async Task ReportRunningVersionAsync(string houseId, string version)
+    public async Task ReportRunningVersionAsync(string houseId, string version, AddonInfo? addon = null)
     {
         try
         {
-            HttpResponseMessage response = await _httpClient.PostAsync(
-                $"/api/app-release/running?houseId={houseId}&version={version}", null);
+            // The watchdog and boot parameters are optional on the Functions side: an older app sends neither.
+            string query = $"houseId={houseId}&version={version}";
+            if (addon?.Watchdog is bool watchdog)
+            {
+                query += $"&watchdog={(watchdog ? "true" : "false")}";
+            }
+
+            if (!string.IsNullOrEmpty(addon?.Boot))
+            {
+                query += $"&boot={Uri.EscapeDataString(addon.Boot)}";
+            }
+
+            HttpResponseMessage response = await _httpClient.PostAsync($"/api/app-release/running?{query}", null);
             response.EnsureSuccessStatusCode();
         }
         catch (Exception ex)
