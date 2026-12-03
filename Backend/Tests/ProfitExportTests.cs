@@ -156,6 +156,26 @@ public sealed class ProfitExportTests
     }
 
     [TestMethod]
+    public void AnEventSlot_StaysMarkedAsAnEvent_WhateverThePlanDoesInIt()
+    {
+        // The plan prices an event as a high export price but the page still shows it as an event: the hour's vpp flag and the reason
+        // come from the slot, not from the action. A battery at its floor has nothing to export, so the plan does not.
+        List<AutoSlot> slots = [Slot(0, 30, 12, vpp: true), Slot(1, 30, 12, vpp: true)];
+        AutoPlan plan = AutoPlanner.Plan(slots, Battery, 4.08);
+
+        plan.Slots[0].Action.ShouldNotBe(AutoAction.Export);
+        plan.Slots[0].Reason.ShouldStartWith("VPP export event");
+
+        AutoProjection projection = new(slots, plan, Start);
+        ProjectionPoints.Hourly(projection, 20.4)[0].Vpp.ShouldBeTrue();
+
+        // With charge to give, it exports and says so as before.
+        AutoPlan full = AutoPlanner.Plan(slots, Battery, 15);
+        full.Slots[0].Action.ShouldBe(AutoAction.Export);
+        full.Slots[0].Reason.ShouldStartWith("VPP export event: exporting at");
+    }
+
+    [TestMethod]
     public void ARuleThatFixesAnEventSlot_StillExportsInIt()
     {
         // A manual battery rule over the event: the controller discharges whatever it says, so the plan shows that.

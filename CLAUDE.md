@@ -609,6 +609,11 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
     the controller discharges whatever the rule says. **The controller is unchanged**: `ApplyVppPlan`'s Discharge during an event is still applied
     (it is the safety net if the plan is missing or stale, and it never overrides a battery boost), and an Auto-plan Charge or Export at a good price
     already reaches the inverter as any Auto decision does.
+  - **An event still shows as an event everywhere** (owner, 2026-12-03: "VPP events still should show special on the charts"). Only the
+    planning treats it as a price: the slot keeps `IsVppExport` for identity, so the chart bands and next-event notice (from the events), the projection's
+    `vpp` hour flag (`ProjectionPoints.Hourly`, from the slot), the cost table's VPP column and `vppExportKwh`/`vppEarningsPence` (from history), the planned-VPP
+    markers, and the decision records (the controller's overlay, cause `vpp`) are all unchanged, and a plan reason in an event slot always names the event,
+    even when the plan chose not to export (a battery at its floor). Nothing in the frontend changed. Pinned by `AnEventSlot_StaysMarkedAsAnEvent_WhateverThePlanDoesInIt`.
   - **Floor on a step.** The DP's charge steps are 0.1 kWh and the owner's floor (4.08) is not one, so a battery at the floor sat on the step above it
     (4.1) and self-use "drained" 0.02 kWh every slot, which the plan read as waste; it held instead and so bought for a later export at the first chance
     rather than the last. The DP now plans from a floor rounded up to a step (`stepped` in `Plan`); the walk forward uses the real floor.

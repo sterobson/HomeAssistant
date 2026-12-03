@@ -596,6 +596,13 @@ public static class AutoPlanner
             return fixedByOwner.Label;
         }
 
+        // The event stays named wherever it is, even if the plan chose something else in it (nothing above the floor to export): the
+        // plan prices an event as a very high export price, but it is still an event on the page.
+        if (slot.IsVppExport && actions[t] != AutoAction.Export)
+        {
+            return "VPP export event, but the battery holds nothing above its floor to export";
+        }
+
         switch (actions[t])
         {
             case AutoAction.Export when slot.IsVppExport:
