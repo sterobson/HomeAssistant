@@ -115,6 +115,7 @@ import { drawAutoZoneArea, drawAutoZoneFloor } from '../utils/batteryZonesCanvas
 import { netCostPence, vppEarningsPence, vppEventLabel, VPP_ESTIMATE_NOTE } from '../utils/vppEvents.js'
 import { decisionTooltipLines, segmentAtMinute } from '../utils/batteryDecisions.js'
 import { plannedTooltipLines, predictionWhyLines } from '../utils/autoPlan.js'
+import { BOOST_WORD } from '../utils/boostWord.js'
 import {
   DECISION_STRIP_SPACE,
   PLAN_HOLD_DASH,
@@ -190,6 +191,12 @@ const props = defineProps({
     default: () => []
   },
   dailyEnergy: {
+    type: Array,
+    default: () => []
+  },
+  // The projection's days in the month shown, for the Daily charts (utils/projection.js forecastDaysOfMonth): the rest of
+  // today and the days after it, each with the day's solar, use (house, car, boosts), import, export, charge, discharge and cost.
+  forecastDaily: {
     type: Array,
     default: () => []
   },
@@ -814,6 +821,9 @@ const forecastHours = computed(() => {
   const realHours = new Set(props.energyHistory.map(p => p.hour))
   return props.forecastEnergy.filter(f => !realHours.has(f.hour))
 })
+
+// The predicted net cost of each day of the month shown that is still to come, in pounds (forecastDaily: the rest of today and up to today + 7).
+const forecastDailyCost = computed(() => props.forecastDaily.map(d => ({ day: d.day, pounds: d.costPence / 100 })))
 
 // The same for the hourly cost chart, in pounds like its real bars.
 const forecastCostHours = computed(() => {
@@ -2107,6 +2117,36 @@ function costPoint(x, p) {
 
 const ASSUMED_PRICE_DASH = [3, 3]
 
+// The prediction's bars for any energy chart, in the real bars' colours and positions (solar, import and discharge up; use,
+// export and charge down), faint and dashed. `points` are [{ x, solarKwh, houseKwh, carKwh, boostKwh, importKwh, exportKwh,
+// chargeKwh, dischargeKwh }]: the grid and battery flows only where the prediction carries them (the past-day recap's
+// bars are solar and use alone), and the car and the usage boosts only when there is some, each apart from the house.
+function forecastEnergyDatasets(points, base) {
+  const bar = (label, key, sign, rgb, order) => ({
+    ...base,
+    label,
+    data: points.map(f => ({ x: f.x, y: sign * (f[key] || 0) })),
+    backgroundColor: `rgba(${rgb}, 0.15)`,
+    borderColor: `rgba(${rgb}, 0.85)`,
+    order
+  })
+  const datasets = [
+    bar('Forecast solar', 'solarKwh', 1, '241, 196, 15', 8),
+    bar('Forecast use', 'houseKwh', -1, '155, 89, 182', 9)
+  ]
+  if (points.some(f => f.importKwh != null)) {
+    datasets.push(
+      bar('Forecast import', 'importKwh', 1, '231, 76, 60', 10),
+      bar('Forecast export', 'exportKwh', -1, '39, 174, 96', 11),
+      bar('Forecast discharge', 'dischargeKwh', 1, '230, 126, 34', 12),
+      bar('Forecast charge', 'chargeKwh', -1, '52, 152, 219', 13)
+    )
+  }
+  if (points.some(f => f.carKwh > 0)) datasets.push(bar('Forecast car', 'carKwh', -1, '26, 188, 156', 14))
+  if (points.some(f => f.boostKwh > 0)) datasets.push(bar(`Forecast usage ${BOOST_WORD}`, 'boostKwh', -1, '232, 67, 147', 15))
+  return datasets
+}
+
 const chartData = computed(() => {
   const todayOnly = props.pricingData.filter(d => d.timeMinutes <= 1440)
   const importData = todayOnly.map(d => ({ x: d.timeMinutes, y: d.importPrice }))
@@ -2189,42 +2229,10 @@ const chartData = computed(() => {
         type: 'bar', yAxisID: 'yEnergy', barPercentage: 1.0, categoryPercentage: 1.0, borderWidth: 1.5, borderDash: [4, 3],
         stack: hasRecap.value ? 'recap' : 'energy', grouped: !hasRecap.value
       }
-      datasets.push(
-        {
-          ...forecastBase,
-          label: 'Forecast solar',
-          data: forecastHours.value.map(f => ({ x: f.hour * 60 + 30, y: f.solarKwh })),
-          backgroundColor: 'rgba(241, 196, 15, 0.15)',
-          borderColor: 'rgba(241, 196, 15, 0.85)',
-          order: 8
-        },
-        {
-          ...forecastBase,
-          label: 'Forecast use',
-          data: forecastHours.value.map(f => ({ x: f.hour * 60 + 30, y: -f.loadKwh })),
-          backgroundColor: 'rgba(155, 89, 182, 0.15)',
-          borderColor: 'rgba(155, 89, 182, 0.85)',
-          order: 9
-        }
-      )
-      // The planned grid and battery flows, in the real bars' colours and positions (import and discharge up, export and
-      // charge down). Only where the prediction carries them: the past-day recap's bars are solar and use alone.
-      if (forecastHours.value.some(f => f.importKwh != null)) {
-        const flow = (label, key, sign, rgb, order) => ({
-          ...forecastBase,
-          label,
-          data: forecastHours.value.map(f => ({ x: f.hour * 60 + 30, y: sign * (f[key] || 0) })),
-          backgroundColor: `rgba(${rgb}, 0.15)`,
-          borderColor: `rgba(${rgb}, 0.85)`,
-          order
-        })
-        datasets.push(
-          flow('Forecast import', 'importKwh', 1, '231, 76, 60', 10),
-          flow('Forecast export', 'exportKwh', -1, '39, 174, 96', 11),
-          flow('Forecast discharge', 'dischargeKwh', 1, '230, 126, 34', 12),
-          flow('Forecast charge', 'chargeKwh', -1, '52, 152, 219', 13)
-        )
-      }
+      datasets.push(...forecastEnergyDatasets(
+        forecastHours.value.map(f => ({ ...f, x: f.hour * 60 + 30, houseKwh: Math.max(0, f.loadKwh - (f.carKwh || 0) - (f.boostKwh || 0)) })),
+        forecastBase
+      ))
     }
   } else if (props.chartMode === 'daily') {
     // Daily energy bar datasets — same structure as hourly but x = day number
@@ -2290,6 +2298,14 @@ const chartData = computed(() => {
           order: 7
         }
       )
+    }
+    // The prediction for the rest of today and the days after, in the same stack: today's bar is what has happened so far
+    // with what is still to come on top of it
+    if (props.forecastDaily.length > 0) {
+      datasets.push(...forecastEnergyDatasets(
+        props.forecastDaily.map(d => ({ ...d, x: d.day })),
+        { type: 'bar', yAxisID: 'yEnergy', barPercentage: 1.0, categoryPercentage: 1.0, borderWidth: 1.5, borderDash: [4, 3], stack: 'energy' }
+      ))
     }
   } else if (props.chartMode === 'monthly') {
     // Monthly energy bar datasets — same structure as daily but x = month number (1-12)
@@ -2405,8 +2421,27 @@ const chartData = computed(() => {
         borderWidth: 1,
         barPercentage: 1.0,
         categoryPercentage: 1.0,
+        stack: 'cost',
         yAxisID: 'yCostDaily',
         order: 2
+      })
+    }
+    // The predicted net cost of the rest of today and the days after, stacked on today's real figure so far
+    if (forecastDailyCost.value.length > 0) {
+      const predicted = forecastDailyCost.value.map(f => ({ x: f.day, y: f.pounds }))
+      datasets.push({
+        type: 'bar',
+        label: 'Predicted net cost',
+        data: predicted,
+        backgroundColor: predicted.map(d => d.y >= 0 ? 'rgba(231, 76, 60, 0.15)' : 'rgba(39, 174, 96, 0.15)'),
+        borderColor: predicted.map(d => d.y >= 0 ? 'rgba(231, 76, 60, 0.85)' : 'rgba(39, 174, 96, 0.85)'),
+        borderWidth: 1.5,
+        borderDash: [4, 3],
+        barPercentage: 1.0,
+        categoryPercentage: 1.0,
+        stack: 'cost',
+        yAxisID: 'yCostDaily',
+        order: 3
       })
     }
   } else if (props.chartMode === 'cost-monthly') {
@@ -2522,7 +2557,9 @@ const yEnergyBounds = computed(() => {
     : props.energyHistory
   // The forecast bars (hourly only) sit in hours without real data, so they set the bounds on their own
   const forecast = props.chartMode === 'energy' ? forecastHours.value : []
-  if ((!data || data.length === 0) && forecast.length === 0) return { min: -1, max: 1 }
+  // The predicted days of the Daily chart stack on today's real bar, so they are added to it
+  const forecastDays = props.chartMode === 'daily' ? props.forecastDaily : []
+  if ((!data || data.length === 0) && forecast.length === 0 && forecastDays.length === 0) return { min: -1, max: 1 }
   // Calculate stacked totals per period (positive up, negative down)
   let maxPos = 0
   let minNeg = 0
@@ -2531,11 +2568,19 @@ const yEnergyBounds = computed(() => {
     maxPos = Math.max(maxPos, f.solarKwh + (f.importKwh || 0) + (f.dischargeKwh || 0))
     minNeg = Math.min(minNeg, -(f.loadKwh + (f.exportKwh || 0) + (f.chargeKwh || 0)))
   }
+  const forecastOfDay = new Map(forecastDays.map(d => [d.day, d]))
+  for (const f of forecastDays) {
+    if (data.some(p => p.day === f.day)) continue
+    maxPos = Math.max(maxPos, f.solarKwh + f.importKwh + f.dischargeKwh)
+    minNeg = Math.min(minNeg, -(f.houseKwh + f.carKwh + f.boostKwh + f.exportKwh + f.chargeKwh))
+  }
   for (const p of data) {
     const pos = v => v > 0 ? v : 0
     const neg = v => v < 0 ? v : 0
     // Match the dataset values from chartData
     const values = [p.solarKwh, -p.houseKwh, pos(p.gridKwh), neg(p.gridKwh), pos(-p.batteryKwh), neg(-p.batteryKwh)]
+    const f = forecastOfDay.get(p.day)
+    if (f) values.push(f.solarKwh, f.importKwh, f.dischargeKwh, -f.houseKwh, -f.carKwh, -f.boostKwh, -f.exportKwh, -f.chargeKwh)
     const posSum = values.reduce((s, v) => s + pos(v), 0)
     const negSum = values.reduce((s, v) => s + neg(v), 0)
     maxPos = Math.max(maxPos, posSum)
@@ -2552,7 +2597,14 @@ const yCostDailyBounds = computed(() => {
     : props.chartMode === 'cost-daily' ? props.dailyEnergy
     : props.chartMode === 'cost-hourly' ? props.energyHistory
     : []
-  const predicted = props.chartMode === 'cost-hourly' ? forecastCostHours.value : []
+  const predicted = props.chartMode === 'cost-hourly' ? forecastCostHours.value
+    : props.chartMode === 'cost-daily' ? forecastDailyCost.value.map(f => {
+      // Stacked on today's real figure: bars of the same sign add up, those of opposite signs grow apart
+      const real = props.dailyEnergy.find(p => p.day === f.day)
+      const realPounds = real ? netCostPence(real) / 100 : 0
+      return { pounds: Math.sign(realPounds) === Math.sign(f.pounds) ? realPounds + f.pounds : f.pounds }
+    })
+    : []
   if ((!data || data.length === 0) && predicted.length === 0) return { min: -1, max: 1 }
   let maxVal = 0
   let minVal = 0
@@ -2755,7 +2807,7 @@ const chartOptions = computed(() => {
   },
   plugins: {
     legend: {
-      display: !isCostMode || (isCostHourly && forecastCostHours.value.length > 0),
+      display: !isCostMode || (isCostHourly && forecastCostHours.value.length > 0) || (isCostDaily && forecastDailyCost.value.length > 0),
       position: 'bottom',
       labels: {
         color: themeColors.value.textPrimary,

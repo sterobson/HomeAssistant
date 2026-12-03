@@ -13,6 +13,7 @@ import {
   plannedTooltipLines,
   slotBatteryKwh
 } from './autoPlan.js'
+import { normaliseProjection } from './projection.js'
 
 // A raw slot as the API sends it
 const slot = (at, action, socPercent, extra = {}) => ({
@@ -219,18 +220,18 @@ describe('forecastEnergyByHour', () => {
       slot('2026-12-02T09:00:00Z', 'selfUse', 50, { solarKwh: 1, loadKwh: 0.3 })
     )
     expect(forecastEnergyByHour(p, '2026-12-01', now)).toEqual([
-      { hour: 14, solarKwh: 0.4, loadKwh: 0.4, importKwh: 0, exportKwh: 0, chargeKwh: 0, dischargeKwh: 0 },
-      { hour: 15, solarKwh: 0.5, loadKwh: 0.1, importKwh: 0, exportKwh: 0, chargeKwh: 0.4, dischargeKwh: 0 }
+      { hour: 14, solarKwh: 0.4, loadKwh: 0.4, carKwh: 0, boostKwh: 0, importKwh: 0, exportKwh: 0, chargeKwh: 0, dischargeKwh: 0 },
+      { hour: 15, solarKwh: 0.5, loadKwh: 0.1, carKwh: 0, boostKwh: 0, importKwh: 0, exportKwh: 0, chargeKwh: 0.4, dischargeKwh: 0 }
     ])
     expect(forecastEnergyByHour(p, '2026-12-02', now)).toEqual([
-      { hour: 9, solarKwh: 1, loadKwh: 0.3, importKwh: 0, exportKwh: 0, chargeKwh: 0.7, dischargeKwh: 0 }
+      { hour: 9, solarKwh: 1, loadKwh: 0.3, carKwh: 0, boostKwh: 0, importKwh: 0, exportKwh: 0, chargeKwh: 0.7, dischargeKwh: 0 }
     ])
   })
 
   it('puts a summer slot in its local hour', () => {
     const p = plan(slot('2026-07-02T13:30:00Z', 'selfUse', 50, { solarKwh: 1.2, loadKwh: 0.4 }))
     expect(forecastEnergyByHour(p, '2026-07-02', new Date('2026-07-02T12:00:00Z'))).toEqual([
-      { hour: 14, solarKwh: 1.2, loadKwh: 0.4, importKwh: 0, exportKwh: 0, chargeKwh: 0.8, dischargeKwh: 0 }
+      { hour: 14, solarKwh: 1.2, loadKwh: 0.4, carKwh: 0, boostKwh: 0, importKwh: 0, exportKwh: 0, chargeKwh: 0.8, dischargeKwh: 0 }
     ])
   })
 
@@ -259,6 +260,15 @@ describe('forecastEnergyByHour', () => {
   it('counts solar that is lost as neither charge nor discharge', () => {
     const p = plan(slot('2026-12-02T12:00:00Z', 'selfUse', 100, { solarKwh: 3, loadKwh: 0.5, exportKwh: 1, clippedKwh: 1.5 }))
     expect(forecastEnergyByHour(p, '2026-12-02', now)[0]).toMatchObject({ chargeKwh: 0, dischargeKwh: 0, exportKwh: 1 })
+  })
+
+  it('says how much of the use is the car and the usage boosts, which the projection counts inside the use', () => {
+    // A projection's hourly points (an Auto plan's slots carry neither); two points in one wall hour, as a clock change makes
+    const p = normaliseProjection({ projection: [
+      { at: '2026-12-02T20:00:00Z', loadKwh: 3.9, carKwh: 3.5 },
+      { at: '2026-12-02T20:00:00Z', loadKwh: 2.4, carKwh: 1.5, boostKwh: 0.5 }
+    ] })
+    expect(forecastEnergyByHour(p, '2026-12-02', now)[0]).toMatchObject({ hour: 20, loadKwh: 6.3, carKwh: 5, boostKwh: 0.5 })
   })
 
   it('counts only what is left of the hour in progress', () => {

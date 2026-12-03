@@ -554,7 +554,17 @@ recap keeps to solar and use (`recapBars` strips the rest): its real bars are ne
 bug: before this the chart drew only solar and use for **every** house, though every point of every house's projection carried the
 import and export (checked in production 2026-12-03: both houses' stored plans and API answers have the same 18 fields, with
 non-zero import and export), and the page needs no newer app than the one sending the projection. The tooltip shows one bar at a
-time (as it does for the real bars). **Prices on days past the ones the app stores** (it stores today and
+time (as it does for the real bars). **The Daily charts carry the prediction too** (owner, 2026-12-03: "the daily graphs should also
+show these predictions ... everything should be included in the forecast"; built, not deployed, seen against the same stub at 375x812
+and desktop size, with a made-up car charge and usage boost added to one day). `forecastDaysOfMonth` (utils/projection.js, from
+`dailyProjectionTotals`) gives the days of the month shown that still have a point to come: the rest of today and up to today + 7,
+numbered by day of the month, so a week across a month end splits between the two months. **Daily · Energy** draws them as the
+same faint dashed bars in the same stack as the real days (solar, import, discharge up; use, export, charge down), plus a car bar and a
+usage-boost bar when there is any (the real days have no car or boost split: their "House" includes both). Today's real bar is what
+has happened so far, with the rest of the day stacked on it. **Daily · Cost** draws a dashed "Predicted net cost" bar per day the
+same way (stacked with today's real figure; bars of opposite sign grow apart, and `yCostDailyBounds` allows for that). The hourly chart
+shows the car and the boost apart from use the same way (`forecastEnergyDatasets`, one builder for both). Not done: the Monthly charts
+(this month's bar is not topped up), and the "Show as table" views, which stay real figures only. **Prices on days past the ones the app stores** (it stores today and
 tomorrow only; `GET battery-pricing` answers an empty list for any other date) **repeat the latest stored day's daily
 pattern, as the planner does, and are marked as assumed** (owner, 2026-12-02: "the graphs don't show" the regular tariff
 changes on future days; the planner always priced them, the page drew nothing). [utils/assumedPricing.js](src/utils/assumedPricing.js)

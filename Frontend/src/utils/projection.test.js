@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   dateKeyPlus,
   forecastCostByHour,
+  forecastDaysOfMonth,
   lastProjectionDay,
   normaliseProjection,
   outlookModel,
@@ -232,7 +233,7 @@ describe('the projection through the day-chart functions', () => {
     expect(segments[0]).toMatchObject({ startMinutes: 0, endMinutes: 60, planned: true })
     expect(forecastEnergyByHour(shown, '2026-12-04', NOW)).toHaveLength(24)
     expect(forecastEnergyByHour(shown, '2026-12-04', NOW)[10]).toEqual({
-      hour: 10, solarKwh: 0.25, loadKwh: 0.5, importKwh: 0, exportKwh: 0, chargeKwh: 0, dischargeKwh: 0.25
+      hour: 10, solarKwh: 0.25, loadKwh: 0.5, carKwh: 0, boostKwh: 0, importKwh: 0, exportKwh: 0, chargeKwh: 0, dischargeKwh: 0.25
     })
   })
 
@@ -537,5 +538,33 @@ describe('the hourly forecast and the daily totals', () => {
     expect(total('chargeKwh')).toBe(day.chargeKwh)
     expect(total('dischargeKwh')).toBe(day.dischargeKwh)
     expect(day.importKwh).toBe(12.5)
+  })
+})
+
+describe('forecastDaysOfMonth', () => {
+  // The Daily chart of December: the rest of today and the days after it, each with every flow, in the month shown only
+  const p = projectionOf(run(START, 24 * 8, i => ({
+    solarKwh: 0.2, loadKwh: 0.5, carKwh: i % 24 === 8 ? 0.3 : 0, importKwh: 0.4, exportKwh: i % 24 === 20 ? 1 : 0, costPence: 2
+  })))
+
+  it('has a row per day still to come, numbered by the day of the month, today first and partial', () => {
+    const days = forecastDaysOfMonth(p, 2026, 11, NOW)
+    expect(days.map(d => d.day)).toEqual([2, 3, 4, 5, 6, 7, 8, 9])
+    expect(days[0]).toMatchObject({ key: '2026-12-02', partial: true })
+    expect(days[1]).toMatchObject({ day: 3, partial: false, hours: 24, solarKwh: 4.8, importKwh: 9.6, exportKwh: 1, carKwh: 0.3, costPence: 48 })
+    expect(days[1].houseKwh + days[1].carKwh).toBeCloseTo(12, 5)
+  })
+
+  it('leaves out the days of other months', () => {
+    expect(forecastDaysOfMonth(p, 2026, 10, NOW)).toEqual([])
+    expect(forecastDaysOfMonth(p, 2027, 11, NOW)).toEqual([])
+    expect(forecastDaysOfMonth(null, 2026, 11, NOW)).toEqual([])
+  })
+
+  it('splits a week that crosses the month end between the two months', () => {
+    const late = new Date('2026-12-29T12:10:00Z')
+    const q = projectionOf(run(Date.parse('2026-12-29T12:00:00Z'), 24 * 5), '2026-12-29T12:10:00Z')
+    expect(forecastDaysOfMonth(q, 2026, 11, late).map(d => d.day)).toEqual([29, 30, 31])
+    expect(forecastDaysOfMonth(q, 2027, 0, late).map(d => d.day)).toEqual([1, 2, 3])
   })
 })

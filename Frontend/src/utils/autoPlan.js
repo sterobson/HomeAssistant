@@ -258,11 +258,12 @@ export function slotBatteryKwh(slot) {
 
 /**
  * The plan's forecast energy summed per wall-clock hour of one local day, for the hourly energy chart:
- * [{ hour: 0-23, solarKwh, loadKwh, importKwh, exportKwh, chargeKwh, dischargeKwh }], hours in order, only hours with a
+ * [{ hour: 0-23, solarKwh, loadKwh, carKwh, boostKwh, importKwh, exportKwh, chargeKwh, dischargeKwh }], hours in order, only hours with a
  * slot still to come. Import and export are the planned grid energy (each slot's own, added up: an hour that imports for
  * half of it and exports for the rest has both). Charge and discharge are the hour's battery balance (`slotBatteryKwh`
  * added up over the hour, so an hour that charges and then discharges shows the difference, as the real hourly history
- * does); the other is 0. A slot never crosses an hour (they are on the half hour; the first runs from now to the next
+ * does); the other is 0. `loadKwh` is the whole use; `carKwh` (the owner's expected car charging) and `boostKwh` (their
+ * usage boosts) are the parts of it the projection says are those. A slot never crosses an hour (they are on the half hour; the first runs from now to the next
  * one), so each counts in the hour it starts. On the night the clocks go back both 01:00 hours are summed into one, as
  * the energy history does. A figure the plan does not carry reads as 0.
  */
@@ -271,9 +272,11 @@ export function forecastEnergyByHour(plan, dateKey, now = new Date(), timeZone =
   for (const slot of upcoming(plan, now)) {
     const wall = wallClock(slot.start, timeZone)
     if (wall.date !== dateKey) continue
-    const bucket = byHour.get(wall.hour) || { hour: wall.hour, solarKwh: 0, loadKwh: 0, importKwh: 0, exportKwh: 0, batteryKwh: 0 }
+    const bucket = byHour.get(wall.hour) || { hour: wall.hour, solarKwh: 0, loadKwh: 0, carKwh: 0, boostKwh: 0, importKwh: 0, exportKwh: 0, batteryKwh: 0 }
     bucket.solarKwh += slot.solarKwh || 0
     bucket.loadKwh += slot.loadKwh || 0
+    bucket.carKwh += slot.carKwh || 0
+    bucket.boostKwh += slot.boostKwh || 0
     bucket.importKwh += slot.importKwh || 0
     bucket.exportKwh += slot.exportKwh || 0
     bucket.batteryKwh += slotBatteryKwh(slot)
@@ -286,6 +289,8 @@ export function forecastEnergyByHour(plan, dateKey, now = new Date(), timeZone =
       hour: b.hour,
       solarKwh: round(b.solarKwh),
       loadKwh: round(b.loadKwh),
+      carKwh: round(b.carKwh),
+      boostKwh: round(b.boostKwh),
       importKwh: round(b.importKwh),
       exportKwh: round(b.exportKwh),
       chargeKwh: round(Math.max(0, b.batteryKwh)),

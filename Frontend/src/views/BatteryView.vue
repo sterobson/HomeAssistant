@@ -66,6 +66,7 @@
         :energy-history="energyHistory"
         :daily-energy="dailyEnergy"
         :monthly-energy="monthlyEnergy"
+        :forecast-daily="forecastDaily"
         :days-in-month="daysInMonth"
         :chart-mode="chartMode"
         :pending-rule-ids="savingRuleIds"
@@ -235,6 +236,7 @@ import {
   normaliseProjection,
   outlookModel,
   dailyProjectionTotals,
+  forecastDaysOfMonth,
   projectionToShow
 } from '../utils/projection.js'
 import { inverterWarning } from '../utils/inverterStatus.js'
@@ -1033,6 +1035,11 @@ const plannedBatteryLine = computed(() =>
 )
 const forecastEnergy = computed(() => forecastEnergyByHour(predicted.value, dateString.value, now.value))
 const forecastCost = computed(() => forecastCostByHour(shownProjection.value, dateString.value, now.value))
+// The Daily charts' prediction (owner, 2026-12-03: "everything should be included in the forecast"): the rest of today and the
+// days after it that fall in the month shown, with every flow the projection carries.
+const forecastDaily = computed(() =>
+  forecastDaysOfMonth(shownProjection.value, selectedMonth.value.getFullYear(), selectedMonth.value.getMonth(), now.value)
+)
 
 // Forecast vs actual on a past day: the prediction kept for it, drawn over the real hourly bars with a summary beneath
 const forecastRecap = useForecastRecap(dateString, chartMode, energyHistory, now)

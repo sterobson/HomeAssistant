@@ -336,6 +336,20 @@ export function dailyProjectionTotals(projection, now = new Date(), timeZone = H
 }
 
 /**
+ * The projection's day totals for the days of one calendar month, for the "Daily" charts of that month: the same figures as
+ * `dailyProjectionTotals` with the day of the month added, only for days that fall in the month and have a point still to
+ * come (today, being what is left of it, and up to today + 7). `year` and `monthIndex` (0-11) are the month being shown.
+ * @returns {Array<{ day: number, key: string, partial: boolean, solarKwh, houseKwh, carKwh, boostKwh, importKwh, exportKwh,
+ *   chargeKwh, dischargeKwh, lostKwh, costPence }>} in day order
+ */
+export function forecastDaysOfMonth(projection, year, monthIndex, now = new Date(), timeZone = HOUSE_TIME_ZONE) {
+  const prefix = `${year}-${String(monthIndex + 1).padStart(2, '0')}-`
+  return dailyProjectionTotals(projection, now, timeZone)
+    .filter(d => d.key.startsWith(prefix))
+    .map(d => ({ ...d, day: Number(d.key.slice(prefix.length)) }))
+}
+
+/**
  * The lines of a daily bar's tooltip, for energy bars (`mode` 'energy') or cost bars ('cost'): the day and what the bar
  * is of, and the figures. Today says it is what is left.
  */
