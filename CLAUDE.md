@@ -585,6 +585,43 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
     `AtAFlatPrice_AVppEventsChargeIsBoughtInTheLastSlotsThatCanDoIt` now pins it, charging only in the last five slots before an event), the cheap-window charge, the 20% floor, and
     anything about the inverter's settings (owner: no writes to HA). **Unproven:** the taper rate, how right the forecast draw is on a real day,
     and that the controller's reactive start (it watches the live charge against the line each pass) lands at the right minute on a real inverter.
+- **Buying power to sell it at a good price, and a VPP event as one very high export price** (owner, 2026-12-03: "where there's decent profit
+  to be made we can import so we can export as much as possible in the good export. For example, if it costs 30p to import but we can sell for
+  50p, then that's definitely worth topping up"; and "VPP preparation isn't anything special, it's just a period of extremely high export bonus
+  (it's in addition to what Octopus provide!!!), so the preparations should be the same". Built and tested with fakes, **not deployed, never run
+  on a real inverter**.) One mechanism in the Auto planner, not two:
+  - **The rule** (`AutoPlanner.ArbitrageAllowed`): a slot is a good export when its export price (plus the 100p VPP bonus inside an event)
+    less the cheapest import at or before it divided by the round trip (0.95 × 0.95) is at least **`MinArbitrageProfitPence` = 8p**
+    (`AutoBattery.MinArbitrageProfitPence`, a constant, not a setting). 8p sits between the owner's two examples: above the 3.6p of the 7.6p
+    night against 12p export they called pointless on 2026-12-01 ("a few pence") and about what wear is likely to cost (3.5–9p, switched off for now),
+    well under the 16.8p of 30p in, 50p out. In a good export slot battery energy exported is credited in full, so the DP tops up for it; elsewhere the
+    2026-12-01 no-arbitrage rule is unchanged (energy exported while importing is cheaper than exporting is credited at no more than its rebuy cost).
+    The 2026-12-01 rule therefore stands for small margins and the new one allows decent ones. A VPP slot is always allowed.
+  - **Late, and only what the window can take.** The DP buys in the cheapest slots before the good export and, between slots of one price, the latest
+    (a tie goes to waiting: an action wins only if strictly cheaper). The size is the export limit read live (`AutoBattery.ExportLimitKw`, from the
+    inverter's own number, so Kevin's differs from the owner's) × the window plus the house, since leftover charge is only worth what using it saves.
+    Charge comes in whole half-hour slots at full rate, so the window gets most of what it can take, not every watt. `ProfitExportTests` pins:
+    30p in, 50p out charges; 38p out (4.8p after losses) does not; the owner's night against 12p still does not; the charge lands in the last slots
+    before the window; it is no more than the window takes; Kevin's higher export limit buys more; a VPP event and a plain 112p export price plan alike.
+  - **A VPP slot in a free (Auto) stretch is no longer forced to Export**: `Allowed` gives it every action and the price (tariff export + 100p bonus,
+    net of import, in the real cost) decides; at 112p the DP exports at the limit through the event, and `WithVppMargin`'s margin is
+    still laid over it. Where a battery rule fixes the slot (a manual zone, `SelfUseOnly`, a charge or export target) the plan still shows Export, as
+    the controller discharges whatever the rule says. **The controller is unchanged**: `ApplyVppPlan`'s Discharge during an event is still applied
+    (it is the safety net if the plan is missing or stale, and it never overrides a battery boost), and an Auto-plan Charge or Export at a good price
+    already reaches the inverter as any Auto decision does.
+  - **Floor on a step.** The DP's charge steps are 0.1 kWh and the owner's floor (4.08) is not one, so a battery at the floor sat on the step above it
+    (4.1) and self-use "drained" 0.02 kWh every slot, which the plan read as waste; it held instead and so bought for a later export at the first chance
+    rather than the last. The DP now plans from a floor rounded up to a step (`stepped` in `Plan`); the walk forward uses the real floor.
+    This moves other plans by a few hundredths of a kWh.
+  - **Which real tariffs trigger it.** From their price structure, not production data: the owner's Intelligent Go (7.6p night, 35.6p day, 12p
+    export) never does (the night trade is 3.6p, and by day import is dearer than export); Kevin's Flux (import never below export, even in the
+    16:00–19:00 export peak) never does, because the 2026-12-01 rule only applied where import was below export, and buying at the night rate to
+    export at the Flux peak was already allowed (`AGoodExportThatImportingIsNotCheaperThan_NeedsNoRule` shows the plan is identical with the rule
+    on or off). It matters on a tariff whose export can beat its import: Agile with Agile Outgoing, or an export-bonus event.
+  - **Not unified: houses that run manual zones** (`defaultBehaviour: selfUse`, or zones covering the event) still use `VppEventPlanner`, with the
+    margin, time margin, taper and forecast draw added on 2026-12-03 (see the bullet above), a reserve/hold/charge overlay on the zone rules rather than a
+    price. Unifying them would mean making the Auto planner decide inside zones whose rules it must obey, and replacing the reserve and hold lines on the
+    chart and the decision records; proposed to the owner rather than done.
 - **The chart's reserve and hold lines only describe what the overlay does (2026-12-02, built, not deployed).** A house with a
   15 kWh battery in an Auto zone saw the reserve flat at 100% all day and took it for the planner's aim. It was the cap:
   `VppHouseLoadKw` (a fixed 1.0 kW for every house) × the hours until the event, added to the event's energy, passes a 15 kWh

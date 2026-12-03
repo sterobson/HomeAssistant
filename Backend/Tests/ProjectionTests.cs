@@ -258,7 +258,8 @@ public sealed class ProjectionTests
         Console.WriteLine($"Charge held above the floor at the event's start: {atEventStart:F2} kWh; the event takes {needKwh:F2} kWh");
         // Plus the margin (2026-12-03: the larger of 0.5 kWh and 5% of the event's energy), which the plan prepares for.
         atEventStart.ShouldBeGreaterThan(needKwh + 0.3);
-        atEventStart.ShouldBeLessThan(needKwh + 1.0);
+        // Charge comes in whole half-hour slots at full rate and in 0.1 kWh steps, so it can overshoot by most of a slot's worth.
+        atEventStart.ShouldBeLessThan(needKwh + 1.5);
         plan.Slots[12].Action.ShouldBe(AutoAction.Export);
     }
 

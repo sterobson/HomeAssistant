@@ -81,10 +81,14 @@ public record AutoSlot(DateTimeOffset Start, double Hours, double ImportPence, d
 /// At 5p it is more than the 3.4p a kWh of buying at 7.6p to export at 12p, so the plan makes that trade only when
 /// something else pays for it.
 /// </param>
+/// <param name="MinArbitrageProfitPence">
+/// The least profit a kWh must make, after the losses both ways, for the plan to buy it to sell at a better price later while
+/// importing is cheaper than exporting (<see cref="AutoPlanner.MinArbitrageProfitPence"/>).
+/// </param>
 public record AutoBattery(double CapacityKwh, double FloorKwh, double ChargeKw, double DischargeKw, double ExportLimitKw,
     double ChargeEfficiency = 0.95, double DischargeEfficiency = 0.95,
     double SolarMargin = AutoPlanner.SolarMargin, double LoadMargin = AutoPlanner.LoadMargin, bool NoArbitrageAllDay = false,
-    double WearPencePerKwh = AutoPlanner.WearPencePerKwh);
+    double WearPencePerKwh = AutoPlanner.WearPencePerKwh, double MinArbitrageProfitPence = AutoPlanner.MinArbitrageProfitPence);
 
 public record PlannedSlot(DateTimeOffset Start, double Hours, AutoAction Action, double SocStartKwh, double SocEndKwh, double SolarKwh,
     double LoadKwh, double ImportKwh, double ExportKwh, double ClippedKwh, double CostPence, string Reason);
@@ -109,6 +113,19 @@ public static class AutoPlanner
 
     /// <summary>What Axle pays per net kWh exported in an export event.</summary>
     public const double VppPencePerKwh = 100;
+
+    /// <summary>
+    /// The least profit, in pence for each kWh exported, that makes buying power now to sell it later worth doing (owner,
+    /// 2026-12-03: "where there's decent profit to be made we can import so we can export as much as possible in the good export.
+    /// For example, if it costs 30p to import but we can sell for 50p, then that's definitely worth topping up"). Measured after
+    /// both losses: the export price less the cheapest import before it divided by the round trip (0.95 x 0.95), so 30p in and
+    /// 50p out makes 16.8p. **8p, chosen between the owner's two examples**: it is more than the 3.6p of the 7.6p night against
+    /// 12p export that they called pointless on 2026-12-01 ("don't import then export during cheap periods just for a few pence"),
+    /// and about what battery wear is likely to cost (3.5-9p a kWh by the 2026-12-02 estimate, which is switched off for now), so
+    /// a trade this size is not eaten by wear; and well under the 16.8p they called definitely worth it. An export price
+    /// that includes a VPP event's bonus clears it by a mile.
+    /// </summary>
+    public const double MinArbitrageProfitPence = 8;
 
     /// <summary>A small cost for changing action, so near-ties do not flip the inverter back and forth.</summary>
     public const double SwitchPence = 0.3;
@@ -158,6 +175,14 @@ public static class AutoPlanner
         // peak, made the plan hoard charge to the end and even buy at the peak to do so.
         double terminalPence = TerminalPencePerKwh(slots, battery);
         double rebuyPence = RebuyPencePerKwh(slots, battery);
+        bool[] arbitrageOk = ArbitrageAllowed(slots, battery);
+
+        // The charge is planned in 0.1 kWh steps and the floor (20% of 20.4 kWh = 4.08) is not one. A battery sitting at the floor is the step
+        // above it (4.1), so self-use there drained the 0.02 kWh between them, each slot, and ended below the floor's step where the plan
+        // reads a lower value: it looked as if self-use at the floor wasted charge, so the plan held instead and, wanting energy for a
+        // later export, bought it at the first chance rather than the last (2026-12-03, ProfitExportTests). Planned from a floor on a step,
+        // there is nothing between, and self-use at the floor is the same as holding there. The walk forward below uses the real floor.
+        AutoBattery stepped = battery with { FloorKwh = floorLevel * StepKwh };
 
         // value[t][level][previous action] = cheapest cost from slot t to the end.
         double[,,] value = new double[n + 1, levels, Actions.Length];
@@ -186,7 +211,7 @@ public static class AutoPlanner
                 // An action's outcome doesn't depend on the action before it, so each is simulated once.
                 foreach (AutoAction action in allowed)
                 {
-                    Outcome o = Simulate(slot, battery, soc, action, rebuyPence);
+                    Outcome o = Simulate(slot, stepped, soc, action, rebuyPence, arbitrageOk[t]);
 
                     // The charge a slot ends on is rarely a whole step. The cost ahead is read between the two steps either side of
                     // it (it is close to a straight line there), not at the nearer one: rounding gave away or took up to half a
@@ -232,7 +257,7 @@ public static class AutoPlanner
         {
             int level = Math.Clamp((int)Math.Round(socNow / StepKwh), 0, levels - 1);
             AutoAction action = Actions[choice[t, level, previous]];
-            Outcome o = Simulate(slots[t], battery, socNow, action, rebuyPence);
+            Outcome o = Simulate(slots[t], battery, socNow, action, rebuyPence, arbitrageOk[t]);
             outcomes.Add(o);
             chosen.Add(action);
             total += o.CostPence;
@@ -245,7 +270,7 @@ public static class AutoPlanner
             Outcome o = outcomes[t];
             AutoSlot slot = slots[t];
             planned.Add(new PlannedSlot(slot.Start, slot.Hours, chosen[t], o.SocStart, o.SocEnd, slot.SolarKwh * battery.SolarMargin,
-                slot.LoadKwh * battery.LoadMargin, o.Import, o.Export, o.Clipped, o.CostPence, Explain(slots, outcomes, chosen, t, battery, displayZone ?? TimeZoneInfo.Utc)));
+                slot.LoadKwh * battery.LoadMargin, o.Import, o.Export, o.Clipped, o.CostPence, Explain(slots, outcomes, chosen, t, battery, displayZone ?? TimeZoneInfo.Utc, arbitrageOk)));
         }
 
         return new AutoPlan(planned, total);
@@ -307,6 +332,30 @@ public static class AutoPlanner
     }
 
     /// <summary>
+    /// For each slot, whether buying power to export it there makes a decent profit (<see cref="AutoBattery.MinArbitrageProfitPence"/>):
+    /// the slot's export price, plus a VPP event's bonus (an event is simply a very high export price, owner 2026-12-03), less the
+    /// cheapest import at or before it divided by the round trip. Where it does, battery energy exported is credited at its full
+    /// price even while importing is cheaper than exporting, so the plan tops the battery up for it, in the cheapest slots before
+    /// it and, between slots of one price, the latest (a tie goes to waiting). Where it does not, the 2026-12-01 rule stands:
+    /// no import-then-export for a few pence. A VPP slot is always allowed, so a price of import that is higher than any bonus
+    /// can never cap the export of charge the battery already holds.
+    /// </summary>
+    public static bool[] ArbitrageAllowed(IReadOnlyList<AutoSlot> slots, AutoBattery battery)
+    {
+        bool[] allowed = new bool[slots.Count];
+        double roundTrip = battery.ChargeEfficiency * battery.DischargeEfficiency;
+        double cheapestImport = double.MaxValue;
+        for (int i = 0; i < slots.Count; i++)
+        {
+            cheapestImport = Math.Min(cheapestImport, slots[i].ImportPence);
+            double exportPence = slots[i].ExportPence + (slots[i].IsVppExport ? VppPencePerKwh : 0);
+            allowed[i] = slots[i].IsVppExport || exportPence - (cheapestImport / roundTrip) >= battery.MinArbitrageProfitPence;
+        }
+
+        return allowed;
+    }
+
+    /// <summary>
     /// The most a kWh exported from the battery is credited with when planning (not a VPP event): a little less than
     /// keeping it, so buying power to export it again is always a small loss, never a tie, and charge is not dumped
     /// at the end of the plan to be bought back.
@@ -355,8 +404,11 @@ public static class AutoPlanner
         }
         else
         {
-            // A VPP export event discharges whatever the rule (as the controller does).
-            actions = slot.IsVppExport ? [AutoAction.Export] : ActionsFor(slot.Rule, soc);
+            // A VPP export event is a very high export price (the tariff's plus Axle's bonus), so in a free stretch the plan chooses by
+            // that price like any other: topping up for it, and then exporting, because nothing else earns as much (owner, 2026-12-03:
+            // "VPP preparation isn't anything special"). Where a battery rule fixes the slot the controller discharges whatever it says,
+            // so the plan shows that.
+            actions = slot.IsVppExport && slot.Rule is not SlotRule.Free ? [AutoAction.Export] : ActionsFor(slot.Rule, soc);
         }
 
         if (slot.CarCharging)
@@ -383,7 +435,8 @@ public static class AutoPlanner
         double DecisionPence);
 
     /// <summary>One slot's energy flows for an action, as the inverter would behave.</summary>
-    private static Outcome Simulate(AutoSlot slot, AutoBattery b, double soc, AutoAction action, double rebuyPence, bool withMargins = true)
+    private static Outcome Simulate(AutoSlot slot, AutoBattery b, double soc, AutoAction action, double rebuyPence, bool arbitrageAllowed = false,
+        bool withMargins = true)
     {
         double solar = slot.SolarKwh * (withMargins ? b.SolarMargin : 1);
         double load = (slot.LoadKwh * (withMargins ? b.LoadMargin : 1)) + (withMargins ? slot.ReserveKwh : 0);
@@ -484,18 +537,18 @@ public static class AutoPlanner
             cost -= Math.Max(0, export - import) * VppPencePerKwh;
             decision = cost;
         }
-        else
+
+        // The owner's rule (2026-12-01): don't import then export just for a few pence. Battery energy sent to the
+        // grid is credited at no more than it would cost to buy back (the cheapest import ahead, after losses both
+        // ways), so charging cheaply to export later is worthless whenever it happens, while making room for solar
+        // that would otherwise be lost still pays. Without it the plan charged to 100% overnight
+        // to export at 12p in the morning, and on 12 July 2026 sat full of grid power as the sun came.
+        // Not where the trade makes a decent profit (2026-12-03, ArbitrageAllowed): there the energy is credited in full, which is
+        // what makes the plan top up for a VPP event or a good export price.
+        if (!arbitrageAllowed && (b.NoArbitrageAllDay || slot.ImportPence < slot.ExportPence))
         {
-            // The owner's rule (2026-12-01): don't import then export just for a few pence. Battery energy sent to the
-            // grid is credited at no more than it would cost to buy back (the cheapest import ahead, after losses both
-            // ways), so charging cheaply to export later is worthless whenever it happens, while making room for solar
-            // that would otherwise be lost, or a VPP event, still pays. Without it the plan charged to 100% overnight
-            // to export at 12p in the morning, and on 12 July 2026 sat full of grid power as the sun came.
-            if (b.NoArbitrageAllDay || slot.ImportPence < slot.ExportPence)
-            {
-                double batteryExport = Math.Max(0, export - Math.Max(0, net));
-                decision += batteryExport * Math.Max(0, slot.ExportPence - rebuyPence);
-            }
+            double batteryExport = Math.Max(0, export - Math.Max(0, net));
+            decision += batteryExport * Math.Max(0, slot.ExportPence - rebuyPence);
         }
 
         // Wear: every kWh taken from the battery costs some of its life.
@@ -513,7 +566,7 @@ public static class AutoPlanner
 
     /// <summary>Why a slot does what it does, in words for the battery page: what the energy it moves is for.</summary>
     private static string Explain(IReadOnlyList<AutoSlot> slots, IReadOnlyList<Outcome> outcomes, IReadOnlyList<AutoAction> actions, int t,
-        AutoBattery b, TimeZoneInfo zone)
+        AutoBattery b, TimeZoneInfo zone, bool[] arbitrageOk)
     {
         AutoSlot slot = slots[t];
         string At(int i) => TimeZoneInfo.ConvertTime(slots[i].Start, zone).ToString("HH:mm");
@@ -548,6 +601,9 @@ public static class AutoPlanner
             case AutoAction.Export when slot.IsVppExport:
                 return $"VPP export event: exporting at {VppPencePerKwh:F0}p + {slot.ExportPence:F1}p a kWh";
 
+            case AutoAction.Export when arbitrageOk[t] && slot.ImportPence < slot.ExportPence:
+                return $"Exporting at {slot.ExportPence:F1}p: worth buying the power for, it makes a profit of at least {b.MinArbitrageProfitPence:F0}p a kWh after losses";
+
             case AutoAction.Export:
             {
                 double clipLater = outcomes.Skip(t + 1).Sum(o => o.Clipped);
@@ -580,6 +636,15 @@ public static class AutoPlanner
                 if (boost != null)
                 {
                     return $"Charging at {slot.ImportPence:F1}p for your {BoostText(slots[boost.Value])} at {At(boost.Value)}, when power costs {slots[boost.Value].ImportPence:F1}p";
+                }
+
+                // Buying to sell: the next export this charge is bought for, where the plan exports battery energy at a price the
+                // 2026-12-01 rule would have capped (importing is cheaper than exporting there) and that makes a decent profit.
+                int? goodExport = NextWhere(i => arbitrageOk[i] && slots[i].ImportPence < slots[i].ExportPence
+                    && actions[i] == AutoAction.Export && outcomes[i].Export > 0.01);
+                if (goodExport != null)
+                {
+                    return $"Charging at {slot.ImportPence:F1}p to export at {slots[goodExport.Value].ExportPence:F1}p from {At(goodExport.Value)}";
                 }
 
                 int? dearer = NextWhere(i => slots[i].ImportPence > slot.ImportPence + 1 && slots[i].LoadKwh > slots[i].SolarKwh);
