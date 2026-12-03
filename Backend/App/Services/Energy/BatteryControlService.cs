@@ -131,6 +131,9 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     /// </summary>
     private List<PricingSlot>? _publishedTodaySlots;
     private List<PricingSlot> _cachedNextDayPricingSlots = [];
+
+    /// <summary>The minute tomorrow's published rates stop at, as last logged (so the line is written once, not at every refresh).</summary>
+    private int? _loggedUnpublishedFromMinute;
     private List<PricingSlot> _cachedPreviousDayPricingSlots = [];
     private DateTime _lastRatesRefresh = DateTime.MinValue;
     private const int _ratesRefreshIntervalMinutes = 30;
@@ -425,12 +428,36 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                 _cachedPreviousDayPricingSlots = [];
             }
 
+            // Octopus publishes some tariffs only a day or so ahead (Flux: to 02:00 tomorrow), so today can stop short too, just after midnight.
+            _cachedPricingSlots = CompleteToday(_cachedPricingSlots, now);
+
             // Fetch tomorrow's rates for cross-midnight zone detection
             try
             {
                 List<EnergyRate> nextDayImport = await _ratesReader.GetElectricityImportRatesAsync(dayEnd.ToUniversalTime(), nextDayEnd.ToUniversalTime());
                 List<EnergyRate> nextDayExport = await _ratesReader.GetElectricityExportRatesAsync(dayEnd.ToUniversalTime(), nextDayEnd.ToUniversalTime());
-                _cachedNextDayPricingSlots = PricingSlot.FromEnergyRatesExact(nextDayImport, nextDayExport, now.Date.AddDays(1));
+                List<PricingSlot> nextDay = PricingSlot.FromEnergyRatesExact(nextDayImport, nextDayExport, now.Date.AddDays(1));
+
+                // Where Octopus has published only the start of tomorrow, the rest of it follows today's daily pattern rather than the last rate
+                // held flat: held flat, the planner saw no cheap window and no peak on any day ahead (Kevin on Flux, 3 December 2026).
+                (int? importFrom, int? exportFrom) = PricingSlot.UncoveredFrom(nextDayImport, nextDayExport, now.Date.AddDays(1));
+                if (importFrom != null || exportFrom != null)
+                {
+                    int firstUnpublished = Math.Min(importFrom ?? int.MaxValue, exportFrom ?? int.MaxValue);
+                    if (firstUnpublished != _loggedUnpublishedFromMinute)
+                    {
+                        _loggedUnpublishedFromMinute = firstUnpublished;
+                        _logger.LogInformation(
+                            "Octopus has published tomorrow's rates only to {Time:00}:{Minute:00}; the rest repeats today's daily pattern until the rest is out",
+                            firstUnpublished / 60, firstUnpublished % 60);
+                    }
+                }
+                else
+                {
+                    _loggedUnpublishedFromMinute = null;
+                }
+
+                _cachedNextDayPricingSlots = PricingSlot.CompleteFromPreviousDay(nextDay, _cachedPricingSlots, (importFrom, exportFrom));
             }
             catch (Exception ex)
             {
@@ -448,6 +475,10 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             _logger.LogError(ex, "Failed to refresh rate data");
         }
     }
+
+    /// <summary>Today's slots with any part of the day Octopus has not published yet taken from yesterday's pattern (<see cref="PricingSlot.CompleteFromPreviousDay"/>).</summary>
+    private List<PricingSlot> CompleteToday(List<PricingSlot> slots, DateTime now) =>
+        PricingSlot.CompleteFromPreviousDay(slots, _cachedPreviousDayPricingSlots, PricingSlot.UncoveredFrom(_cachedImportRates, _cachedExportRates, now));
 
     private void ReapplyActiveOverride(DateTime now)
     {
@@ -1800,7 +1831,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             DateTime now = _timeProvider.GetLocalNow().DateTime;
             int currentMinutes = now.Hour * 60 + now.Minute;
 
-            List<PricingSlot> slots = PricingSlot.FromEnergyRatesExact(_cachedImportRates, _cachedExportRates, now);
+            List<PricingSlot> slots = CompleteToday(PricingSlot.FromEnergyRatesExact(_cachedImportRates, _cachedExportRates, now), now);
 
             // Home Assistant's half hours know where a smart-charge dispatch stops; the published rates do not.
             List<EnergyRate>? dispatchAwareRates = await _ratesReader.GetDispatchAwareImportRatesAsync(

@@ -116,6 +116,18 @@ internal class ElectricityRatePushService
 
         List<PricingSlot> apiSlots = PricingSlot.FromEnergyRatesExact(importRates, exportRates, date);
 
+        // Where Octopus has published only the start of the day (Flux: tomorrow only to 02:00), the rest follows the previous day's pattern, as
+        // the battery planner prices it, so the page shows what the plan assumes instead of the last rate held flat (Kevin, 3 December 2026).
+        (int? importFrom, int? exportFrom) = PricingSlot.UncoveredFrom(importRates, exportRates, date);
+        if (importFrom != null || exportFrom != null)
+        {
+            DateTime previousStartUtc = TimeZoneInfo.ConvertTimeToUtc(dayStart.AddDays(-1), localZone);
+            List<EnergyRate> previousImport = await _ratesReader.GetElectricityImportRatesAsync(previousStartUtc, dayStartUtc);
+            List<EnergyRate> previousExport = await _ratesReader.GetElectricityExportRatesAsync(previousStartUtc, dayStartUtc);
+            List<PricingSlot> previousSlots = PricingSlot.FromEnergyRatesExact(previousImport, previousExport, date.AddDays(-1));
+            apiSlots = PricingSlot.CompleteFromPreviousDay(apiSlots, previousSlots, (importFrom, exportFrom));
+        }
+
         // For today, merge sensor history (past/current) with API forecasts (future)
         DateTime now = _timeProvider.GetLocalNow().DateTime;
         List<PricingSlot> slots;

@@ -586,6 +586,23 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   value and it reports no change at each half hour. Tests: `DetermineOverrideEndMinutes_ADispatch*`,
   `ReactToRateChangeAsync_ADispatchOverride_*`. Still not done: `BuildSlots` prices a whole half hour cheap if a dispatch
   touches any of it (`import = Math.Min(import, cheapest)`), which is harmless for the half-hour-aligned dispatches seen so far but would overprice a part-covered slot.
+- **A day Octopus has published only part of is completed from the day before** (2026-12-03, Kevin's plan: HOME-ASSISTANT.md
+  gotcha 48; built, tested, not deployed). Flux rates are out only to 02:00 the next morning, so "tomorrow" was one record, the
+  day rate to 02:00, and `PricingSlot.FromEnergyRatesExact` turned it into one slot held to midnight: no 15.5p window and no 35.8p peak
+  tomorrow or on any day the projection repeats, and the Auto plan (the one the controller follows) charged at 25.6p in the evening,
+  "the cheapest time ahead", instead of waiting for the 02:00 window. `PricingSlot.UncoveredFrom` finds where each side (import,
+  export) of a day's rates stops (an open-ended rate, `DateTime.MaxValue`, covers the day), and `CompleteFromPreviousDay` fills only
+  the rest from the same local time on the previous day, import and export separately; what Octopus published stands, and a whole
+  day is returned as it was. It is applied in `RefreshRatesAsync` (tomorrow from today's published slots, and today from
+  yesterday's, which matters just after midnight), in `ReactToRateChangeAsync`'s rebuild of today, and in
+  `ElectricityRatePushService.PushPricingForDateAsync`, so the page's stored day matches what the planner assumes (**the stored day
+  is then the completed one, not marked as assumed**: Octopus's own and the pattern look the same on the page until the rest is
+  out). The app logs once "Octopus has published tomorrow's rates only to HH:MM". It is a guess for a tariff whose later rates
+  genuinely differ (Agile, if its rates were ever partial): there it repeats yesterday's, which is no worse than the flat rate it
+  replaces. Tests: `PartiallyPublishedRatesTests` (Kevin's real prices through the controller and the planner). **What it cost:**
+  on the evening of 3 December the live Auto plan had a 2.6 kWh charge at 25.6p at 19:00 UTC and no charge in the 02:00 window; the
+  night of 2-3 December was unaffected (his battery charged at 15.5p from 02:31 because by then the day's rates were out). It
+  affects only a tariff whose rates are published less than a day ahead, so not the owner's.
 - **A rate change refreshes everything that was made from the old price** (2026-12-02, same incident; committed, not
   deployed). `BatteryControlService.OnImportRateChangedAsync` forces the Auto plan and the projection to be re-made in the
   pass that follows (`_forceRePlan`, `_forceProjection`), which publishes at once; before, they were reused for up to a minute

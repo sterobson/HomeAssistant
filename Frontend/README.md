@@ -554,7 +554,7 @@ under it ("Rates for Sun 6 Dec are not published yet. The prices shown are the d
 price-relative zones resolve on those days from the same prices. The **"Next 7 days" overview shades the cheap-rate window
 of every day** (`priceBandsForDays`: the import price in the lower half of the day's range, only when the day has a real
 difference): solid for the days the app has rates for, fainter with a dashed top edge for the repeats, with legend entries
-"Cheap rate" and "Cheap rate, assumed (repeats the last published day)". `BatteryView` fetches today's and tomorrow's rates
+"Cheap rate" and "Cheap rate, assumed (repeats the last published day)". (A stored day can itself be partly Octopus's: Flux is published only to 02:00 the next morning, so the app completes the rest of tomorrow from today's pattern before storing it, and the page cannot tell that part from the published one; it is not marked as assumed. See CLAUDE.md, "A day Octopus has published only part of is completed from the day before".) `BatteryView` fetches today's and tomorrow's rates
 for it (`loadPricePattern`). **A live override (a smart-charge dispatch on today) is never repeated** (2026-12-02): while tomorrow's
 rates are not out, today is the day repeated and its stored prices carry the dispatch's half hours, so while a day has an override the
 app also stores its published rates under the date `{date}-published` (same `GET battery-pricing`, an empty list when there is none).
