@@ -637,11 +637,13 @@ the house (car first, then boost, never more than the use) as its own pink **Usa
 reasons) to rename it everywhere. `BatterySetupModal` used to replace the whole `battery` object on save and would have wiped
 the boosts (and `minDischargePercent`); it now spreads the existing one first.
 
-**Pause car charging during VPP events** (owner, 2026-12-03; built, built with `vite build` only, not looked at in a browser or deployed): a checkbox
+**Pause car charging during VPP events** (owner, 2026-12-03; built, seen in the browser at 375x812 and desktop size against a stub API, which showed the saves below; not deployed): a checkbox
 beside "Expected car charging" (`pauseCarForVppEnabled` / `savePauseCarForVpp` in `useDeviceSettings`, device setting `carCharger.pauseForVpp`, on unless
 unticked), saved when ticked and shown with an error if the save fails. "Charger on/off switch" in battery setup → Car charger is `carCharger.chargerSwitchId`
 (empty is saved as null, and the app then uses `switch.hypervolt_charging` if Home Assistant has it). `BatterySetupModal` spreads the existing `carCharger` object
-when it saves, so the new fields survive an edit of the sensor.
+when it saves, so the new fields survive an edit of the sensor. The checkbox's save keeps the rest of `carCharger`, `battery` and `heating`
+(read back from the stub's POST), and after a failed save it is put back to the stored setting by hand: Vue does not repaint a checkbox whose bound value did not
+change, so it otherwise showed unticked while the app still paused.
 
 **Expected car charging** (owner, 2026-12-02; built, not yet deployed or tried on a real house, checked in the browser
 against a stub API): the "Expected car charging" button beside "Show next 7 days" opens

@@ -105,7 +105,7 @@
       <button class="outlook-toggle" :aria-expanded="showHealth" @click="showHealth = !showHealth">{{ showHealth ? 'Hide battery health' : 'Battery health' }}</button>
       <button class="outlook-toggle" @click="showCarModal = true">Expected car charging</button>
       <label class="car-pause-toggle" title="While an Axle export event runs, the app turns the car charger off so the battery's export reaches the grid, then turns it back on.">
-        <input type="checkbox" :checked="pauseCarForVppEnabled" :disabled="pauseCarSaving" @change="onPauseCarChange($event.target.checked)" />
+        <input type="checkbox" :checked="pauseCarForVppEnabled" :disabled="pauseCarSaving" @change="onPauseCarChange($event.target)" />
         Pause car charging during VPP events
       </label>
       <span v-if="pauseCarError" class="car-pause-error" role="alert">{{ pauseCarError }}</span>
@@ -936,15 +936,18 @@ const { usageBoosts, batteryOverrides, pauseCarForVppEnabled, savePauseCarForVpp
 // The car pause switch (owner, 2026-12-03): saved as soon as it is ticked, and put back if the save fails.
 const pauseCarSaving = ref(false)
 const pauseCarError = ref('')
-async function onPauseCarChange(enabled) {
+async function onPauseCarChange(box) {
   pauseCarSaving.value = true
   pauseCarError.value = ''
   try {
-    await savePauseCarForVpp(enabled)
+    await savePauseCarForVpp(box.checked)
   } catch (error) {
     pauseCarError.value = error?.message || 'Could not save this setting'
   } finally {
     pauseCarSaving.value = false
+    // Vue does not repaint a checkbox whose bound value did not change, so after a failed save the box would keep the
+    // tick the person just gave it while the stored setting (and the app) is as before: show the real one.
+    box.checked = pauseCarForVppEnabled.value
   }
 }
 loadDeviceSettings()
