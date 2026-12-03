@@ -85,10 +85,14 @@ public record AutoSlot(DateTimeOffset Start, double Hours, double ImportPence, d
 /// The least profit a kWh must make, after the losses both ways, for the plan to buy it to sell at a better price later while
 /// importing is cheaper than exporting (<see cref="AutoPlanner.MinArbitrageProfitPence"/>).
 /// </param>
+/// <param name="EveningReserveFraction">
+/// How much dearer the plan counts house imports after a VPP event, so the battery keeps charge for the evening (<see cref="AutoPlanner.EveningReserveFraction"/>); 0 turns it off.
+/// </param>
 public record AutoBattery(double CapacityKwh, double FloorKwh, double ChargeKw, double DischargeKw, double ExportLimitKw,
     double ChargeEfficiency = 0.95, double DischargeEfficiency = 0.95,
     double SolarMargin = AutoPlanner.SolarMargin, double LoadMargin = AutoPlanner.LoadMargin, bool NoArbitrageAllDay = false,
-    double WearPencePerKwh = AutoPlanner.WearPencePerKwh, double MinArbitrageProfitPence = AutoPlanner.MinArbitrageProfitPence);
+    double WearPencePerKwh = AutoPlanner.WearPencePerKwh, double MinArbitrageProfitPence = AutoPlanner.MinArbitrageProfitPence,
+    double EveningReserveFraction = AutoPlanner.EveningReserveFraction);
 
 public record PlannedSlot(DateTimeOffset Start, double Hours, AutoAction Action, double SocStartKwh, double SocEndKwh, double SolarKwh,
     double LoadKwh, double ImportKwh, double ExportKwh, double ClippedKwh, double CostPence, string Reason);
@@ -126,6 +130,20 @@ public static class AutoPlanner
     /// that includes a VPP event's bonus clears it by a mile.
     /// </summary>
     public const double MinArbitrageProfitPence = 8;
+
+    /// <summary>
+    /// After a VPP export event the plan would rather the battery carried the house until power is cheap again than leave it at the floor
+    /// and import at the day rate (owner, 2026-12-03: "I would like to keep something back for the evening if we can, but exporting as
+    /// much as possible during VPP is the priority"). Each kWh the house would import in that stretch counts as this share of its price
+    /// dearer when the plan weighs it, so keeping charge for it beats importing. Buying at the peak to use at the peak loses about 11%
+    /// of the price (charge and discharge losses), so the share must be more than that to tip the plan: 15% leaves it a net 4%, which
+    /// is why the owner's "roughly 2p a kWh" is accepted but nothing bigger is paid. Small beside an event's 112p a kWh, so it can
+    /// never take export from the event: the event wins whenever the battery cannot hold both.
+    /// </summary>
+    public const double EveningReserveFraction = 0.15;
+
+    /// <summary>The stretch after an event ends when power costs less than this share of its price when the event ended (a cheap window), or the sun covers the house.</summary>
+    public const double EveningCheapRatio = 0.75;
 
     /// <summary>A small cost for changing action, so near-ties do not flip the inverter back and forth.</summary>
     public const double SwitchPence = 0.3;
@@ -176,6 +194,15 @@ public static class AutoPlanner
         double terminalPence = TerminalPencePerKwh(slots, battery);
         double rebuyPence = RebuyPencePerKwh(slots, battery);
         bool[] arbitrageOk = ArbitrageAllowed(slots, battery);
+        List<EveningStretch> evening = EveningStretches(slots, battery);
+        double[] eveningPence = new double[n];
+        foreach (EveningStretch stretch in evening)
+        {
+            for (int k = stretch.Start; k < stretch.End; k++)
+            {
+                eveningPence[k] = battery.EveningReserveFraction * slots[k].ImportPence;
+            }
+        }
 
         // The charge is planned in 0.1 kWh steps and the floor (20% of 20.4 kWh = 4.08) is not one. A battery sitting at the floor is the step
         // above it (4.1), so self-use there drained the 0.02 kWh between them, each slot, and ended below the floor's step where the plan
@@ -206,12 +233,12 @@ public static class AutoPlanner
             for (int level = 0; level < levels; level++)
             {
                 double soc = level * StepKwh;
-                AutoAction[] allowed = Allowed(slot, soc, battery);
+                AutoAction[] allowed = PlanActions(Allowed(slot, soc, battery), soc, battery);
 
                 // An action's outcome doesn't depend on the action before it, so each is simulated once.
                 foreach (AutoAction action in allowed)
                 {
-                    Outcome o = Simulate(slot, stepped, soc, action, rebuyPence, arbitrageOk[t]);
+                    Outcome o = Simulate(slot, stepped, soc, action, rebuyPence, arbitrageOk[t], eveningPence[t]);
 
                     // The charge a slot ends on is rarely a whole step. The cost ahead is read between the two steps either side of
                     // it (it is close to a straight line there), not at the nearer one: rounding gave away or took up to half a
@@ -257,7 +284,7 @@ public static class AutoPlanner
         {
             int level = Math.Clamp((int)Math.Round(socNow / StepKwh), 0, levels - 1);
             AutoAction action = Actions[choice[t, level, previous]];
-            Outcome o = Simulate(slots[t], battery, socNow, action, rebuyPence, arbitrageOk[t]);
+            Outcome o = Simulate(slots[t], battery, socNow, action, rebuyPence, arbitrageOk[t], eveningPence[t]);
             outcomes.Add(o);
             chosen.Add(action);
             total += o.CostPence;
@@ -270,7 +297,7 @@ public static class AutoPlanner
             Outcome o = outcomes[t];
             AutoSlot slot = slots[t];
             planned.Add(new PlannedSlot(slot.Start, slot.Hours, chosen[t], o.SocStart, o.SocEnd, slot.SolarKwh * battery.SolarMargin,
-                slot.LoadKwh * battery.LoadMargin, o.Import, o.Export, o.Clipped, o.CostPence, Explain(slots, outcomes, chosen, t, battery, displayZone ?? TimeZoneInfo.Utc, arbitrageOk)));
+                slot.LoadKwh * battery.LoadMargin, o.Import, o.Export, o.Clipped, o.CostPence, Explain(slots, outcomes, chosen, t, battery, displayZone ?? TimeZoneInfo.Utc, arbitrageOk, evening)));
         }
 
         return new AutoPlan(planned, total);
@@ -329,6 +356,50 @@ public static class AutoPlanner
         AutoAction action = allowed.Contains(wanted) ? wanted : allowed[0];
         Outcome o = Simulate(slot, battery, soc, action, rebuyPence: 0, withMargins: false);
         return (action, o.SocEnd, o.Import, o.Export, o.Clipped, o.CostPence);
+    }
+
+    /// <summary>The slots after a VPP event, <paramref name="Start"/> to <paramref name="End"/> (exclusive), that the battery should carry; <paramref name="EventFirst"/> is the event's first slot.</summary>
+    internal sealed record EveningStretch(int EventFirst, int Start, int End);
+
+    /// <summary>
+    /// The stretch after each VPP event until power is cheap again or the sun covers the house (owner, 2026-12-03): from the event's last
+    /// slot to the first slot priced under <see cref="EveningCheapRatio"/> of what it cost when the event ended, with the sun above the
+    /// house, or inside another event, whichever is first (the end of the plan if none is). An event an owner's override has taken over has none.
+    /// </summary>
+    internal static List<EveningStretch> EveningStretches(IReadOnlyList<AutoSlot> slots, AutoBattery battery)
+    {
+        List<EveningStretch> stretches = [];
+        int i = 0;
+        while (i < slots.Count)
+        {
+            if (!slots[i].IsVppExport || slots[i].Rule is SlotRule.OwnerOverride)
+            {
+                i++;
+                continue;
+            }
+
+            int first = i;
+            while (i < slots.Count && slots[i].IsVppExport && slots[i].Rule is not SlotRule.OwnerOverride)
+            {
+                i++;
+            }
+
+            double endPrice = slots[i - 1].ImportPence;
+            int k = i;
+            while (k < slots.Count && !slots[k].IsVppExport
+                && !(slots[k].SolarKwh > 0 && slots[k].SolarKwh * battery.SolarMargin >= slots[k].LoadKwh * battery.LoadMargin)
+                && slots[k].ImportPence >= endPrice * EveningCheapRatio)
+            {
+                k++;
+            }
+
+            if (k > i)
+            {
+                stretches.Add(new EveningStretch(first, i, k));
+            }
+        }
+
+        return stretches;
     }
 
     /// <summary>
@@ -420,6 +491,22 @@ public static class AutoPlanner
         return actions;
     }
 
+    /// <summary>
+    /// What the plan may choose among, from what the slot allows. Two cuts, both only where the choice would be a mistake:
+    /// feed-in first only on a full battery, because the controller sends that mode only then (<see cref="FeedInGate"/>: below it the inverter
+    /// grid-charges at the peak rate, so it is sent self-use instead), and the model of it below full is a grid charge that ties with
+    /// "charge" and so was chosen where charging was meant, only to be refused by the gate; and "charge" on a full battery, which
+    /// takes nothing and so is only "hold" under another name (the plan read "charging" while it bought the house's power).
+    /// Replays of the past (<see cref="Execute"/>) keep every action the rule allows.
+    /// </summary>
+    private static AutoAction[] PlanActions(AutoAction[] allowed, double soc, AutoBattery battery)
+    {
+        bool full = soc >= battery.CapacityKwh - 1e-6;
+        bool nearlyFull = soc >= (battery.CapacityKwh * FeedInGate.MinimumChargePercent / 100) - 1e-6;
+        AutoAction[] kept = [.. allowed.Where(a => (nearlyFull || a != AutoAction.FeedIn) && (!full || a != AutoAction.Charge))];
+        return kept.Length > 0 ? kept : allowed;
+    }
+
     private static AutoAction[] ActionsFor(SlotRule rule, double soc) => rule switch
     {
         SlotRule.SelfUseOnly => [AutoAction.SelfUse],
@@ -436,7 +523,7 @@ public static class AutoPlanner
 
     /// <summary>One slot's energy flows for an action, as the inverter would behave.</summary>
     private static Outcome Simulate(AutoSlot slot, AutoBattery b, double soc, AutoAction action, double rebuyPence, bool arbitrageAllowed = false,
-        bool withMargins = true)
+        double eveningPence = 0, bool withMargins = true)
     {
         double solar = slot.SolarKwh * (withMargins ? b.SolarMargin : 1);
         double load = (slot.LoadKwh * (withMargins ? b.LoadMargin : 1)) + (withMargins ? slot.ReserveKwh : 0);
@@ -551,6 +638,14 @@ public static class AutoPlanner
             decision += batteryExport * Math.Max(0, slot.ExportPence - rebuyPence);
         }
 
+        // After a VPP event, until power is cheap again: every kWh imported counts dearer, so the plan keeps charge for the house
+        // (EveningReserveFraction). All imports, charging included: otherwise it would buy at the peak after the event to hold for the
+        // evening, which is only a loss (the same import, later, and 11% of the price gone to the charge and discharge).
+        if (eveningPence > 0)
+        {
+            decision += import * eveningPence;
+        }
+
         // Wear: every kWh taken from the battery costs some of its life.
         decision += fromBattery / b.DischargeEfficiency * b.WearPencePerKwh;
 
@@ -566,7 +661,7 @@ public static class AutoPlanner
 
     /// <summary>Why a slot does what it does, in words for the battery page: what the energy it moves is for.</summary>
     private static string Explain(IReadOnlyList<AutoSlot> slots, IReadOnlyList<Outcome> outcomes, IReadOnlyList<AutoAction> actions, int t,
-        AutoBattery b, TimeZoneInfo zone, bool[] arbitrageOk)
+        AutoBattery b, TimeZoneInfo zone, bool[] arbitrageOk, IReadOnlyList<EveningStretch> evening)
     {
         AutoSlot slot = slots[t];
         string At(int i) => TimeZoneInfo.ConvertTime(slots[i].Start, zone).ToString("HH:mm");
@@ -594,6 +689,30 @@ public static class AutoPlanner
         if (slot.Rule is SlotRule.OwnerOverride { ByMode: true } fixedByOwner)
         {
             return fixedByOwner.Label;
+        }
+
+        // The first slot after a VPP event says whether the battery carries the evening (owner, 2026-12-03). The event comes first: what is
+        // left after it is what the evening gets, and the plan says what is short.
+        EveningStretch? startsHere = evening.FirstOrDefault(s => s.Start == t);
+        if (startsHere != null && actions[t] is AutoAction.SelfUse or AutoAction.Hold)
+        {
+            double needKwh = 0;
+            double importKwh = 0;
+            for (int k = startsHere.Start; k < startsHere.End; k++)
+            {
+                needKwh += Math.Max(0, (slots[k].LoadKwh * b.LoadMargin) - (slots[k].SolarKwh * b.SolarMargin));
+                importKwh += outcomes[k].Import;
+            }
+
+            double coveredKwh = Math.Max(0, needKwh - importKwh);
+            string until = startsHere.End >= slots.Count
+                ? "the plan ends"
+                : slots[startsHere.End].SolarKwh > 0 && slots[startsHere.End].SolarKwh * b.SolarMargin >= slots[startsHere.End].LoadKwh * b.LoadMargin
+                    ? $"the sun is up at {At(startsHere.End)}"
+                    : $"{At(startsHere.End)}, when power is cheaper";
+            return importKwh <= 0.05
+                ? $"Keeping {coveredKwh:0.#} kWh for the evening: the battery carries the house after the VPP event until {until}"
+                : $"Keeping {coveredKwh:0.#} of the evening's {needKwh:0.#} kWh for after the VPP event until {until}: {importKwh:0.#} kWh short, the event comes first";
         }
 
         // The event stays named wherever it is, even if the plan chose something else in it (nothing above the floor to export): the
@@ -636,7 +755,10 @@ public static class AutoPlanner
                 int? vpp = NextWhere(i => slots[i].IsVppExport);
                 if (vpp != null)
                 {
-                    return $"Charging at {slot.ImportPence:F1}p for the VPP export event at {At(vpp.Value)}";
+                    EveningStretch? after = evening.FirstOrDefault(s => s.EventFirst == vpp.Value);
+                    return after != null
+                        ? $"Charging at {slot.ImportPence:F1}p for the VPP export event at {At(vpp.Value)} and the evening after it until {At(after.End < slots.Count ? after.End : after.End - 1)}"
+                        : $"Charging at {slot.ImportPence:F1}p for the VPP export event at {At(vpp.Value)}";
                 }
 
                 int? boost = NextBoost();

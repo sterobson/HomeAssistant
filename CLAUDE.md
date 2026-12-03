@@ -614,6 +614,33 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
     `vpp` hour flag (`ProjectionPoints.Hourly`, from the slot), the cost table's VPP column and `vppExportKwh`/`vppEarningsPence` (from history), the planned-VPP
     markers, and the decision records (the controller's overlay, cause `vpp`) are all unchanged, and a plan reason in an event slot always names the event,
     even when the plan chose not to export (a battery at its floor). Nothing in the frontend changed. Pinned by `AnEventSlot_StaysMarkedAsAnEvent_WhateverThePlanDoesInIt`.
+  - **The evening after an event is kept for, when it fits** (owner, 2026-12-03: "I would like to keep something back for the evening if we can,
+    but exporting as much as possible during VPP is the priority. If the plan states we can manage until the next cheap import opportunity then
+    this is fine"; built, tested with fakes, **not deployed**). `AutoPlanner.EveningStretches`: from an event's last slot to the first slot
+    priced under 75% of what it cost when the event ended (`EveningCheapRatio`: a cheap window), with the sun above the house, or inside
+    another event; the end of the plan if none. In those slots every kWh imported counts `EveningReserveFraction` = 15% dearer to the DP
+    (`AutoBattery.EveningReserveFraction`, 0 turns it off; the real cost is untouched), so keeping charge for the house beats importing.
+    Why 15%: buying at the peak to use at the peak loses about 11% of the price to the two efficiencies, so anything over that tips the
+    plan to carry the evening and 15% leaves a net 4% (the owner's "roughly 2p a kWh"); it is nothing beside an event's 112p a kWh, so
+    **the event always wins**: when the battery cannot hold both, or there is no time to charge for both, the event exports in full and the evening gets the rest.
+    Sources come out in the order of cost, which is the owner's order: a cheap window first, then solar, and last a late peak-rate top-up (its
+    gain is only that 4%, so the last kWh or two of an evening bought at the day rate is not chased, and whole-slot charging overshoots a little).
+    **All imports in the stretch carry the 15%, charging included**, or the plan bought at the peak after the event to hold for the evening, the same import later
+    with 11% lost. Reasons: the first slot after the event says "Keeping N kWh for the evening: the battery carries the house after the VPP event
+    until HH:mm, when power is cheaper" or, short, "Keeping N of the evening's M kWh ...: X kWh short, the event comes first", and the pre-event charge
+    says "for the VPP export event at 15:00 and the evening after it until HH:mm". Because every import in the stretch is dearer, the plan may import
+    house power at the day rate *before* the event to keep the battery full for the evening (same price, same kWh, later import avoided): a reordering
+    that costs nothing, not extra imports. No conflict with the profit rule: it changes only what an import in that stretch is worth, never an export's credit, and
+    keeping charge for the house always beats exporting where import is dearer than export (Kevin's Flux evening, 41p against 30p). **Not done:** houses on
+    manual zones (`VppEventPlanner`) do not keep an evening reserve; the Auto plan is the only place it lives.
+  - **Two cuts to the plan's choices** (`PlanActions`; replays through `Execute` keep every action): feed-in first only on a nearly full battery (99%, as the
+    controller's `FeedInGate` sends it only then: below that the plan's model of it is a grid charge that tied with "charge" and, chosen, would be refused by
+    the gate and run as self-use, so the night's charge never happened), and "charge" is not offered on a full battery (it only bought the house's power under that name).
+  - **Replay (Mar–Nov 2026, 275 days, run 2026-12-03; cost = imports − exports so negative is income; no VPP events in this history, so the VPP and evening rules cannot show):**
+    at the previous commit (feed-in modelled as the inverter behaves, fix 1) Auto earned £641.62 (perfect forecasts £672.74), lost 294.2 kWh of solar, 261 cycles; with the
+    profit rule and the floor on a step £641.71 (£672.73), the same solar, 261 cycles. **The honest feed-in model cost £43.59 over the 275 days against the £685.21 and 72.4 kWh lost
+    recorded above, which came from a feed-in that never imported and never grid-charged: the loss is the benefit that model credited, which the inverter does not give** (unless its
+    setting changes: HOME-ASSISTANT.md gotcha 51). The owner's rules were £607.75 before and after.
   - **Floor on a step.** The DP's charge steps are 0.1 kWh and the owner's floor (4.08) is not one, so a battery at the floor sat on the step above it
     (4.1) and self-use "drained" 0.02 kWh every slot, which the plan read as waste; it held instead and so bought for a later export at the first chance
     rather than the last. The DP now plans from a floor rounded up to a step (`stepped` in `Plan`); the walk forward uses the real floor.
