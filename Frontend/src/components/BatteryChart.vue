@@ -2207,6 +2207,24 @@ const chartData = computed(() => {
           order: 9
         }
       )
+      // The planned grid and battery flows, in the real bars' colours and positions (import and discharge up, export and
+      // charge down). Only where the prediction carries them: the past-day recap's bars are solar and use alone.
+      if (forecastHours.value.some(f => f.importKwh != null)) {
+        const flow = (label, key, sign, rgb, order) => ({
+          ...forecastBase,
+          label,
+          data: forecastHours.value.map(f => ({ x: f.hour * 60 + 30, y: sign * (f[key] || 0) })),
+          backgroundColor: `rgba(${rgb}, 0.15)`,
+          borderColor: `rgba(${rgb}, 0.85)`,
+          order
+        })
+        datasets.push(
+          flow('Forecast import', 'importKwh', 1, '231, 76, 60', 10),
+          flow('Forecast export', 'exportKwh', -1, '39, 174, 96', 11),
+          flow('Forecast discharge', 'dischargeKwh', 1, '230, 126, 34', 12),
+          flow('Forecast charge', 'chargeKwh', -1, '52, 152, 219', 13)
+        )
+      }
     }
   } else if (props.chartMode === 'daily') {
     // Daily energy bar datasets — same structure as hourly but x = day number
@@ -2509,8 +2527,9 @@ const yEnergyBounds = computed(() => {
   let maxPos = 0
   let minNeg = 0
   for (const f of forecast) {
-    maxPos = Math.max(maxPos, f.solarKwh)
-    minNeg = Math.min(minNeg, -f.loadKwh)
+    // The forecast bars stack like the real ones: solar, import and discharge up; use, export and charge down
+    maxPos = Math.max(maxPos, f.solarKwh + (f.importKwh || 0) + (f.dischargeKwh || 0))
+    minNeg = Math.min(minNeg, -(f.loadKwh + (f.exportKwh || 0) + (f.chargeKwh || 0)))
   }
   for (const p of data) {
     const pos = v => v > 0 ? v : 0

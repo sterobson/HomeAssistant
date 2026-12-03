@@ -22,7 +22,7 @@
 
 import { HOUSE_TIME_ZONE, parseInstant, vppBandsForDay, wallClock } from './vppEvents.js'
 import { localDayWindow } from './batteryDecisions.js'
-import { plannedActionLabel } from './autoPlan.js'
+import { plannedActionLabel, slotBatteryKwh } from './autoPlan.js'
 import { BOOST_WORD } from './boostWord.js'
 
 /** How many days after today the projection reaches. */
@@ -303,7 +303,7 @@ export function dailyProjectionTotals(projection, now = new Date(), timeZone = H
       }
       byDay.set(key, day)
     }
-    const battery = slot.solarKwh + slot.importKwh - slot.loadKwh - slot.exportKwh - slot.clippedKwh
+    const battery = slotBatteryKwh(slot)
     day.hours += 1
     day.solarKwh += slot.solarKwh
     // The car's energy is inside the use; the house is the rest, and the car has a bar of its own.

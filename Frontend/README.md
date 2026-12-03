@@ -482,7 +482,8 @@ Only what is still to come is drawn: on the Battery % chart a dashed "Predicted 
 charge now (the live SignalR reading, else today's last) through each slot's planned end, and the strip carried on
 past now in lighter fills with a dashed outline (`drawPlannedStrip`; consecutive slots with the same action and reason
 merged, tooltip "Predicted: Charging", the stretch's times and the reason); on the hourly energy chart the plan's solar
-and house use per hour as faint outlined "Forecast solar" and "Forecast use" bars in the same stack, only in hours
+and house use per hour as faint outlined "Forecast solar" and "Forecast use" bars (and, since 2026-12-03, the planned import, export,
+charge and discharge: see "The hourly forecast bars carry every flow" below) in the same stack, only in hours
 with no real data yet (the current hour shows the forecast for the rest of it). A future day loads prices, zones,
 VPP events and the prediction, never battery or energy history, and never asks the app to backfill. Only the zone
 editor has been seen rendered; the Auto zone on the chart has not yet been drawn against real data.
@@ -540,9 +541,20 @@ the Auto plan**: `plannedBatteryLineForDay`, `plannedSegmentsForDay`, `forecastE
 falls back to the Auto plan's `slots` only for an older app that sends none. So the dashed **"Predicted battery %"**
 line runs from the real charge now (from now, not from the start of the hour) to midnight, and the strip beside it says
 "Predicted: Charging" with the reason; the day navigation **goes up to today + 7 while the prediction reaches the next
-day** (`canGoToNextDay`); on a future day the Energy view shows the forecast solar and use bars and the Cost view
+day** (`canGoToNextDay`); on a future day the Energy view shows the forecast bars in the real bars' colours and stack
+(solar, import and discharge up; use, export and charge down) and the Cost view
 "Predicted net cost" bars (`forecastCostByHour`, the projection's `costPence`, which is net of what a VPP event pays,
-as the history's is) in hours with no real figure. **Prices on days past the ones the app stores** (it stores today and
+as the history's is) in hours with no real figure. **The hourly forecast bars carry every flow, not just solar and use** (owner, 2026-12-03:
+"Kevin's future hourly use is not showing the planned export or imports, etc."; built, not deployed, seen against a stub API
+serving a saved copy of Kevin's real stored plan at 375x812 and desktop size). `forecastEnergyByHour` (utils/autoPlan.js) adds
+`importKwh`, `exportKwh` (each slot's own, added up over the hour) and `chargeKwh`/`dischargeKwh` (the hour's battery balance,
+`slotBatteryKwh`: solar + import − use − export − solar lost, netted over the hour like the real history, so an hour never has
+both). `dailyProjectionTotals` uses the same `slotBatteryKwh`, so an hour and its day agree (`projection.test.js`). The past-day
+recap keeps to solar and use (`recapBars` strips the rest): its real bars are netted per hour and would not match. Not a Kevin
+bug: before this the chart drew only solar and use for **every** house, though every point of every house's projection carried the
+import and export (checked in production 2026-12-03: both houses' stored plans and API answers have the same 18 fields, with
+non-zero import and export), and the page needs no newer app than the one sending the projection. The tooltip shows one bar at a
+time (as it does for the real bars). **Prices on days past the ones the app stores** (it stores today and
 tomorrow only; `GET battery-pricing` answers an empty list for any other date) **repeat the latest stored day's daily
 pattern, as the planner does, and are marked as assumed** (owner, 2026-12-02: "the graphs don't show" the regular tariff
 changes on future days; the planner always priced them, the page drew nothing). [utils/assumedPricing.js](src/utils/assumedPricing.js)

@@ -764,6 +764,13 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   event with only manual rules the controller's reserve/hold/charge preparation (the projection self-uses until the
   event); the 1.1× use margin is in its energy and cost figures. Tests: `ProjectionTests`. Frontend: see
   [Frontend/README.md](Frontend/README.md) ("The 7-day projection").
+- **The hourly energy chart drew only forecast solar and use until 2026-12-03** (owner: "Kevin's future hourly use is not showing the
+  planned export or imports"). Not Kevin-specific and not the data: production's stored plans and API answers for both houses carry the same
+  18 projection fields with non-zero import and export, Functions keeps them, and energy history is empty for future days for both. The page
+  simply never drew them for anyone; it now does (built, not deployed; [Frontend/README.md](Frontend/README.md), "The hourly forecast bars
+  carry every flow"). **Website only to deploy**: no app or Functions change. Seen while reading it, not investigated: Kevin's projection
+  planned 3.9 and 6.8 kWh exported in consecutive hours (17:00 and 18:00 UTC) with a 3.68 kW export limit assumed, and charged at 25.6p while
+  already full "for use from 16:00 at 35.8p".
 - **Usage boosts** (owner, 2026-12-02: "like with heating, a sort of 'Boost' mode ... I'll be using 4kWh between 4pm and 6pm
   today"; built, not yet deployed or tried on a real house): the owner tells the planner about extra use ahead. A boost is
   a one-off: `{ id, kwh, start, end }` (ISO instants) in the device setting **`battery.usageBoosts`** (chosen over the battery

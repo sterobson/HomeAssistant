@@ -231,7 +231,9 @@ describe('the projection through the day-chart functions', () => {
     expect(segments).toHaveLength(24)
     expect(segments[0]).toMatchObject({ startMinutes: 0, endMinutes: 60, planned: true })
     expect(forecastEnergyByHour(shown, '2026-12-04', NOW)).toHaveLength(24)
-    expect(forecastEnergyByHour(shown, '2026-12-04', NOW)[10]).toEqual({ hour: 10, solarKwh: 0.25, loadKwh: 0.5 })
+    expect(forecastEnergyByHour(shown, '2026-12-04', NOW)[10]).toEqual({
+      hour: 10, solarKwh: 0.25, loadKwh: 0.5, importKwh: 0, exportKwh: 0, chargeKwh: 0, dischargeKwh: 0.25
+    })
   })
 
   it('reaches each day up to today + 7 and no further', () => {
@@ -514,5 +516,26 @@ describe('the owner\'s expected car charging in the projection', () => {
     const lines = outlookTooltipLines({ slot: withCar.slots[0], x: 0, y: 50 })
     expect(lines).toContain('Includes the car: 7.0 kWh')
     expect(outlookTooltipLines({ slot: projectionOf([point('2026-12-03T01:00:00Z')]).slots[0], x: 0, y: 50 }).some(l => l.includes('car'))).toBe(false)
+  })
+})
+
+describe('the hourly forecast and the daily totals', () => {
+  it('agree: a day\'s hours add up to the day\'s import, export, charge and discharge', () => {
+    const p = projectionOf([
+      ...run(Date.parse('2026-12-03T00:00:00Z'), 24, i => ({
+        solarKwh: i >= 10 && i <= 14 ? 1 : 0,
+        loadKwh: 0.4,
+        importKwh: i < 5 ? 2.5 : 0,
+        exportKwh: i >= 17 && i <= 18 ? 1.2 : 0
+      }))
+    ])
+    const hours = forecastEnergyByHour(p, '2026-12-03', NOW)
+    const day = dailyProjectionTotals(p, NOW).find(d => d.key === '2026-12-03')
+    const total = key => Math.round(hours.reduce((s, h) => s + h[key], 0) * 100) / 100
+    expect(total('importKwh')).toBe(day.importKwh)
+    expect(total('exportKwh')).toBe(day.exportKwh)
+    expect(total('chargeKwh')).toBe(day.chargeKwh)
+    expect(total('dischargeKwh')).toBe(day.dischargeKwh)
+    expect(day.importKwh).toBe(12.5)
   })
 })
