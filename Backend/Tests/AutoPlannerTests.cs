@@ -175,6 +175,52 @@ public sealed class AutoPlannerTests
     }
 
     [TestMethod]
+    public void AtAFlatPrice_AVppEventsChargeIsBoughtInTheLastSlotsThatCanDoIt()
+    {
+        // 00:00, battery at its floor, 25p all day, house 1 kW, event 10:00-11:00 (slots 20 and 21). Buying for it at 3 am costs
+        // exactly what buying at 9 am does, so it should be bought at 9 am (owner, 2026-12-03: "import as late as we can").
+        List<AutoSlot> slots = Enumerable.Range(0, 24).Select(i => Slot(i, 25, vpp: i is 20 or 21)).ToList();
+        AutoPlan plan = AutoPlanner.Plan(slots, Battery, 4.08);
+
+        List<int> charging = plan.Slots.Select((s, i) => (s, i)).Where(t => t.s.Action == AutoAction.Charge).Select(t => t.i).ToList();
+        charging.ShouldNotBeEmpty();
+        charging.Min().ShouldBeGreaterThanOrEqualTo(15);
+        charging.Max().ShouldBeLessThan(20);
+        plan.Slots.Take(15).ShouldAllBe(s => s.Action != AutoAction.Charge);
+        plan.Slots[20].Action.ShouldBe(AutoAction.Export);
+    }
+
+    [TestMethod]
+    public void AVppEventsCharge_CoversTheMarginAsWell_AsTheForecastEnergy()
+    {
+        // The plan is made with the event's energy plus the margin, but a replay of it (Execute) has none: so the plan ends the
+        // slot before the event with more than the forecast alone needs, and the event's own slots, replayed, leave charge over.
+        List<AutoSlot> slots = Enumerable.Range(0, 24).Select(i => Slot(i, 25, vpp: i is 20 or 21)).ToList();
+        AutoPlan plan = AutoPlanner.Plan(slots, Battery, 4.08);
+
+        double atStart = plan.Slots[19].SocEndKwh;
+        double exported = plan.Slots[20].ExportKwh + plan.Slots[21].ExportKwh;
+        exported.ShouldBeGreaterThan(3.5);
+        // The event's energy without the margin is (3.68 + 1.0 / 0.95); with it, at least half a kWh more is held at the start.
+        atStart.ShouldBeGreaterThan(4.08 + (3.68 * 0.95) + 0.5);
+    }
+
+    [TestMethod]
+    public void TheVppMargin_IsTheLargerOfHalfAKwhAndFivePercentOfTheEventsEnergy_SpreadOverItsSlots()
+    {
+        List<AutoSlot> small = Enumerable.Range(0, 4).Select(i => Slot(i, 25, vpp: i is 1 or 2)).ToList();
+        IReadOnlyList<AutoSlot> marked = AutoPlanner.WithVppMargin(small, Battery);
+        marked[0].ReserveKwh.ShouldBe(0);
+        marked[1].ReserveKwh.ShouldBe(0.25, 0.001);
+        marked[2].ReserveKwh.ShouldBe(0.25, 0.001);
+        marked[3].ReserveKwh.ShouldBe(0);
+
+        // A five-hour event: 5% of its energy ((1.84 + 0.55) / 0.95 a half hour, ten of them) is 1.26 kWh, more than the half.
+        List<AutoSlot> big = Enumerable.Range(0, 10).Select(i => Slot(i, 25, vpp: true)).ToList();
+        AutoPlanner.WithVppMargin(big, Battery).Sum(s => s.ReserveKwh).ShouldBe(1.26, 0.01);
+    }
+
+    [TestMethod]
     public void InACheapWindow_TheBatteryIsNeverExportedJustToBuyItBack()
     {
         // 23:30 onwards, nearly full: 7.6p import against 12p export all night, no sun to come.

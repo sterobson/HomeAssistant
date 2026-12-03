@@ -256,8 +256,9 @@ public sealed class ProjectionTests
         double needKwh = ((3.68 * 1.0) + (0.3 * 1.1 * 2)) / 0.95;
         double atEventStart = plan.Slots[12].SocStartKwh - (20.4 * 0.2);
         Console.WriteLine($"Charge held above the floor at the event's start: {atEventStart:F2} kWh; the event takes {needKwh:F2} kWh");
-        atEventStart.ShouldBeGreaterThan(needKwh - 0.5);
-        atEventStart.ShouldBeLessThan(needKwh + 0.5);
+        // Plus the margin (2026-12-03: the larger of 0.5 kWh and 5% of the event's energy), which the plan prepares for.
+        atEventStart.ShouldBeGreaterThan(needKwh + 0.3);
+        atEventStart.ShouldBeLessThan(needKwh + 1.0);
         plan.Slots[12].Action.ShouldBe(AutoAction.Export);
     }
 

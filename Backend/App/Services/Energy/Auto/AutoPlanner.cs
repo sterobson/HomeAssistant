@@ -62,8 +62,10 @@ public abstract record SlotRule
 /// (divided by <see cref="AutoPlanner.LoadMargin"/> first, so the planned use holds exactly this much), kept apart so it can be
 /// shown and explained.</param>
 /// <param name="BoostTotalKwh">The whole size of the boost(s) using energy in this slot, for the reasons ("your 4 kWh boost").</param>
+/// <param name="ReserveKwh">Energy the battery must still be able to give in this slot beyond the forecast (the margin on a VPP event,
+/// <see cref="AutoPlanner.WithVppMargin"/>, 2026-12-03): planned as extra use, never shown as use.</param>
 public record AutoSlot(DateTimeOffset Start, double Hours, double ImportPence, double ExportPence, double SolarKwh, double LoadKwh,
-    bool IsVppExport, bool CarCharging, SlotRule Rule, double BoostKwh = 0, double BoostTotalKwh = 0);
+    bool IsVppExport, bool CarCharging, SlotRule Rule, double BoostKwh = 0, double BoostTotalKwh = 0, double ReserveKwh = 0);
 
 /// <param name="SolarMargin">Forecast solar is planned as this share of itself.</param>
 /// <param name="LoadMargin">Forecast use is planned as this share of itself.</param>
@@ -142,6 +144,7 @@ public static class AutoPlanner
     {
         // The epsilon matters: 20.4 / 0.1 is 203.99999999999997 in doubles, so without it the top step was 20.3 kWh and a full
         // battery (20.4) was clamped to it, its last 0.1 kWh invisible to the plan (a hold looked the same as self-use there).
+        slots = WithVppMargin(slots, battery);
         int levels = (int)Math.Floor((battery.CapacityKwh / StepKwh) + 1e-9) + 1;
         int floorLevel = (int)Math.Ceiling(battery.FloorKwh / StepKwh - 1e-9);
         int n = slots.Count;
@@ -249,6 +252,48 @@ public static class AutoPlanner
     }
 
     /// <summary>
+    /// A margin on each VPP export event (owner, 2026-12-03, with the VPP planner's: <see cref="Vpp.VppEventPlanner.EnergyMarginKwh"/>
+    /// or <see cref="Vpp.VppEventPlanner.EnergyMarginFraction"/> of the event's energy, whichever is more). Not enough for an event costs
+    /// about £1.12 a kWh the event cannot export, too much about 24p, and the real sun and use are not known, so the plan prepares
+    /// for a little more than the forecast says. It is laid over the event's slots as <see cref="AutoSlot.ReserveKwh"/>, extra
+    /// use the battery covers, in proportion to their length. A slot the owner's override has taken over is left alone.
+    /// </summary>
+    internal static IReadOnlyList<AutoSlot> WithVppMargin(IReadOnlyList<AutoSlot> slots, AutoBattery battery)
+    {
+        List<AutoSlot>? result = null;
+        int i = 0;
+        while (i < slots.Count)
+        {
+            if (!slots[i].IsVppExport || slots[i].Rule is SlotRule.OwnerOverride)
+            {
+                i++;
+                continue;
+            }
+
+            int end = i;
+            double hours = 0;
+            double energy = 0;
+            while (end < slots.Count && slots[end].IsVppExport && slots[end].Rule is not SlotRule.OwnerOverride)
+            {
+                hours += slots[end].Hours;
+                energy += ((battery.ExportLimitKw * slots[end].Hours) + (slots[end].LoadKwh * battery.LoadMargin)) / battery.DischargeEfficiency;
+                end++;
+            }
+
+            double margin = Math.Max(Vpp.VppEventPlanner.EnergyMarginKwh, Vpp.VppEventPlanner.EnergyMarginFraction * energy);
+            result ??= [.. slots];
+            for (int k = i; k < end; k++)
+            {
+                result[k] = result[k] with { ReserveKwh = slots[k].ReserveKwh + (margin * slots[k].Hours / hours) };
+            }
+
+            i = end;
+        }
+
+        return result ?? slots;
+    }
+
+    /// <summary>
     /// What an action does to a slot whose solar and use are known (no planning margins), for replaying the past. The
     /// action is the one the slot's rule and the car allow, as on the real battery.
     /// </summary>
@@ -341,7 +386,7 @@ public static class AutoPlanner
     private static Outcome Simulate(AutoSlot slot, AutoBattery b, double soc, AutoAction action, double rebuyPence, bool withMargins = true)
     {
         double solar = slot.SolarKwh * (withMargins ? b.SolarMargin : 1);
-        double load = slot.LoadKwh * (withMargins ? b.LoadMargin : 1);
+        double load = (slot.LoadKwh * (withMargins ? b.LoadMargin : 1)) + (withMargins ? slot.ReserveKwh : 0);
         double exportCap = b.ExportLimitKw * slot.Hours;
         double chargeMax = b.ChargeKw * slot.Hours;
         double dischargeMax = b.DischargeKw * slot.Hours;

@@ -285,13 +285,13 @@ public sealed class DefaultBehaviourTests
     [TestMethod]
     public async Task BeforeAnEvent_ADefaultAutoGapIsNotHeldByTheVppReserve_ButASelfUseGapIs()
     {
-        // 16:00, 30% charged, event at 17:00: with self-use gaps the VPP plan stops the battery (the "hold" case); in Auto
+        // 16:00, 40% charged (below the 46.6% the event needs, above the latest-start line of 32.6%), event at 17:00: with self-use gaps the VPP plan stops the battery (the "hold" case); in Auto
         // the plan prices the event itself, so the VPP overlay leaves its decision alone.
         VppEvent vppEvent = new(At(17), At(18), VppEventDirection.Export, false);
         (BatteryControlService auto, IHomeBattery autoBattery, _, _) = Create(
-            At(16), BatteryState.NormalTOU, 30, false, PlanOf(At(16), AutoAction.SelfUse), Rules(BatteryDefaultBehaviour.Auto, 20), vppEvent);
+            At(16), BatteryState.NormalTOU, 40, false, PlanOf(At(16), AutoAction.SelfUse), Rules(BatteryDefaultBehaviour.Auto, 20), vppEvent);
         (BatteryControlService selfUse, IHomeBattery selfUseBattery, _, _) = Create(
-            At(16), BatteryState.NormalTOU, 30, false, null, Rules(BatteryDefaultBehaviour.SelfUse, 20), vppEvent);
+            At(16), BatteryState.NormalTOU, 40, false, null, Rules(BatteryDefaultBehaviour.SelfUse, 20), vppEvent);
 
         await auto.SetBatteryState("unit test");
         await selfUse.SetBatteryState("unit test");

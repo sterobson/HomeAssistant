@@ -27,13 +27,22 @@ public record PricePoint(DateTimeOffset At, double ImportPence, double ExportPen
 /// an event adds its energy there to what the event needs, and one in the lead-up adds to what the house draws from the
 /// battery before it. Null: none.
 /// </param>
+/// <param name="Forecast">
+/// The planner's forecast of solar and house use (2026-12-03, owner: "import as late as we can, because we don't know what the
+/// usage and solar will actually be"). Where it covers a stretch, that stretch's house draw is use less solar from it (a surplus
+/// refills the battery); where it does not, and when it is null, the draw is <paramref name="HouseLoadKw"/> alone.
+/// </param>
 public record VppBatteryFacts(
     double CapacityKwh,
     double ExportLimitW,
     double FloorPercent,
     double HouseLoadKw,
     double MaxChargeKw,
-    IReadOnlyList<UsageBoost>? Boosts = null);
+    IReadOnlyList<UsageBoost>? Boosts = null,
+    IReadOnlyList<VppForecastSlot>? Forecast = null);
+
+/// <summary>Forecast solar and house use over <paramref name="From"/> to <paramref name="To"/>, in kWh (the use without the owner's usage boosts, which are counted apart).</summary>
+public record VppForecastSlot(DateTimeOffset From, DateTimeOffset To, double SolarKwh, double LoadKwh);
 
 /// <summary>One step of the chart's reserve and hold levels ahead of an event (<see cref="VppEventPlanner.Forecast"/>).</summary>
 /// <param name="ReserveCapped">The reserve wanted more than a full battery: what the house draws until the event plus the
@@ -63,7 +72,9 @@ public enum VppPlanAction
 /// <param name="TargetPercent">For <see cref="VppPlanAction.Charge"/>, how far to charge; for <see cref="VppPlanAction.Discharge"/>, the floor.</param>
 /// <param name="HoldPercent">Below this the battery is stopped: what the event itself needs, counting only cheap charging
 /// ahead. Lower than the reserve, because a stopped battery feeds nothing to the house.</param>
-public record VppPlan(VppPlanAction Action, double ReservePercent, double TargetPercent, double HoldPercent, VppEvent? Event, string Reason)
+/// <param name="JustInTime">A <see cref="VppPlanAction.Charge"/> that started because it was the latest time that still reaches the event's level (not a cheap charge), so it carries on to that level.</param>
+public record VppPlan(VppPlanAction Action, double ReservePercent, double TargetPercent, double HoldPercent, VppEvent? Event, string Reason,
+    bool JustInTime = false)
 {
     public static VppPlan Nothing(string reason) => new(VppPlanAction.None, 0, 0, 0, null, reason);
 }
@@ -107,24 +118,94 @@ public static class VppEventPlanner
     public const double ChargeEfficiency = 0.95;
 
     /// <summary>
+    /// The margin on the energy an event needs (owner, 2026-12-03): the larger of this and <see cref="EnergyMarginFraction"/> of
+    /// the event's energy. Not enough costs about £1.12 for each kWh the event cannot export; too much costs about 24p net
+    /// (35.6p to buy against the 12p it exports for afterwards), so it errs on the side of having it.
+    /// </summary>
+    public const double EnergyMarginKwh = 0.5;
+
+    public const double EnergyMarginFraction = 0.05;
+
+    /// <summary>The charge needed at the peak rate is planned to take this many times as long as the charge rate says...</summary>
+    public const double TimeMarginFactor = 1.25;
+
+    /// <summary>...and to be finished this long before the event starts (a pass is up to a minute late, the inverter's mode switch takes a while, and the battery shows its percentage in whole numbers).</summary>
+    public static readonly TimeSpan TimeMarginLead = TimeSpan.FromMinutes(15);
+
+    /// <summary>
+    /// Above this share of the battery the charge rate falls. Measured on 2026-12-03 charging from the grid: 6.4 kW averaged at
+    /// 90%, 4.8 kW at 94%, 3.2 kW at 97% and nothing from 99%. Assumed from that, not from the BMS's own curve, so it is
+    /// deliberately on the slow side.
+    /// </summary>
+    public const double TaperAbovePercent = 93;
+
+    /// <summary>The charge rate assumed above <see cref="TaperAbovePercent"/>, in kW.</summary>
+    public const double TaperChargeKw = 2.5;
+
+    /// <summary>
     /// The kWh the battery must hold above its floor at the event's start to export at the limit throughout. A usage boost
     /// inside the event is house draw too: the export limit caps the grid, not the house, so the battery covers it as well.
     /// </summary>
     public static double EventEnergyKwh(VppEvent vppEvent, VppBatteryFacts facts) =>
-        (((facts.ExportLimitW / 1000.0) + facts.HouseLoadKw) * vppEvent.Duration.TotalHours
+        (((facts.ExportLimitW / 1000.0) * vppEvent.Duration.TotalHours) + HouseDrawKwh(facts, vppEvent.Start, vppEvent.End, allowSurplus: false)
             + UsageBoosts.KwhBetween(facts.Boosts, vppEvent.Start, vppEvent.End)) / DischargeEfficiency;
 
-    /// <summary>The state of charge (%) the battery needs at the event's start.</summary>
+    /// <summary>What the battery is asked to hold above its floor at the event's start: the event's energy and the margin on it.</summary>
+    public static double EventNeedKwh(VppEvent vppEvent, VppBatteryFacts facts)
+    {
+        double energy = EventEnergyKwh(vppEvent, facts);
+        return energy + Math.Max(EnergyMarginKwh, EnergyMarginFraction * energy);
+    }
+
+    /// <summary>The state of charge (%) the battery needs at the event's start, with the margin.</summary>
     public static double RequiredAtStartPercent(VppEvent vppEvent, VppBatteryFacts facts) =>
-        Math.Min(100, facts.FloorPercent + (EventEnergyKwh(vppEvent, facts) / facts.CapacityKwh * 100));
+        Math.Min(100, facts.FloorPercent + (EventNeedKwh(vppEvent, facts) / facts.CapacityKwh * 100));
+
+    /// <summary>
+    /// What the house draws from the battery between two instants: the forecast's use less its solar where the forecast covers
+    /// the stretch, and <see cref="VppBatteryFacts.HouseLoadKw"/> where it does not. With <paramref name="allowSurplus"/> false a
+    /// slot's solar surplus counts as nothing (the battery gains nothing in an event, or when it is stopped) instead of a gain.
+    /// </summary>
+    public static double HouseDrawKwh(VppBatteryFacts facts, DateTimeOffset from, DateTimeOffset to, bool allowSurplus)
+    {
+        if (to <= from)
+        {
+            return 0;
+        }
+
+        double total = 0;
+        double covered = 0;
+        if (facts.Forecast != null)
+        {
+            foreach (VppForecastSlot slot in facts.Forecast)
+            {
+                DateTimeOffset start = slot.From > from ? slot.From : from;
+                DateTimeOffset end = slot.To < to ? slot.To : to;
+                double slotHours = (slot.To - slot.From).TotalHours;
+                if (end <= start || slotHours <= 0)
+                {
+                    continue;
+                }
+
+                double share = (end - start).TotalHours / slotHours;
+                double net = (slot.LoadKwh - slot.SolarKwh) * share;
+                total += allowSurplus ? net : Math.Max(0, net);
+                covered += (end - start).TotalHours;
+            }
+        }
+
+        double uncovered = Math.Max(0, (to - from).TotalHours - covered);
+        return total + (facts.HouseLoadKw * uncovered);
+    }
 
     /// <param name="now">The current instant.</param>
     /// <param name="vppEvent">The next event that has not ended, or null.</param>
     /// <param name="stateOfChargePercent">The battery's charge now.</param>
     /// <param name="prices">Price points covering now to the event's start, in any order. A stretch with none counts as expensive.</param>
     /// <param name="displayZone">The time zone the reasons give times in (the house's); UTC if null.</param>
+    /// <param name="continuingJustInTimeCharge">The battery is charging because an earlier pass found the latest time had come (<see cref="VppPlan.JustInTime"/>): carry on to the event's level instead of stopping each time the line is passed, which would switch the inverter every few minutes.</param>
     public static VppPlan Plan(DateTimeOffset now, VppEvent? vppEvent, double stateOfChargePercent, IReadOnlyList<PricePoint> prices,
-        VppBatteryFacts facts, TimeZoneInfo? displayZone = null)
+        VppBatteryFacts facts, TimeZoneInfo? displayZone = null, bool continuingJustInTimeCharge = false)
     {
         string Time(DateTimeOffset at) => TimeZoneInfo.ConvertTime(at, displayZone ?? TimeZoneInfo.Utc).ToString("HH:mm");
 
@@ -182,10 +263,14 @@ public static class VppEventPlanner
             }
         }
 
-        if (stateOfChargePercent < justInTime)
+        if (stateOfChargePercent < requiredAtStart && (stateOfChargePercent < justInTime || continuingJustInTimeCharge))
         {
-            return new VppPlan(VppPlanAction.Charge, reserve, justInTime, hold, vppEvent,
-                $"Charging: {justInTime:F0}% needed now to reach {requiredAtStart:F0}% by the VPP export event at {Time(vppEvent.Start)}, with no cheaper time left");
+            // The latest time that still gets there (the line already allows for the taper, 25% longer and finishing 15 minutes
+            // early), so every kWh bought is one the event needs and nothing was bought before it had to be. Once started, to the
+            // level itself rather than the line: the line is lower than where charging at full rate takes the battery.
+            return new VppPlan(VppPlanAction.Charge, reserve, requiredAtStart, hold, vppEvent,
+                $"Charging now, the latest time that reaches {requiredAtStart:F0}% for the VPP export event at {Time(vppEvent.Start)} ({justInTime:F0}% was needed now; no cheaper time is left)",
+                JustInTime: true);
         }
 
         if (stateOfChargePercent < hold)
@@ -277,9 +362,12 @@ public static class VppEventPlanner
     {
         double needKwh = requiredAtStartPercent / 100 * facts.CapacityKwh;
         bool capped = false;
+        DateTimeOffset eventStart = slots.Count > 0 ? slots[^1].To : DateTimeOffset.MinValue;
         for (int i = slots.Count - 1; i >= 0; i--)
         {
-            (needKwh, capped) = StepBack(needKwh, slots[i], facts, chargeInEverySlot || slots[i].IsCheap, houseDraws);
+            // Only the peak-rate charge is planned with the margin on its time: a cheap charge goes ahead early on purpose.
+            bool marginOnTime = chargeInEverySlot && !slots[i].IsCheap;
+            (needKwh, capped) = StepBack(needKwh, slots[i], facts, chargeInEverySlot || slots[i].IsCheap, houseDraws, eventStart, marginOnTime);
         }
 
         return new Need(needKwh / facts.CapacityKwh * 100, capped);
@@ -297,16 +385,49 @@ public static class VppEventPlanner
             return requiredAtStartPercent;
         }
 
+        DateTimeOffset eventStart = slots[^1].To;
         for (int i = slots.Count - 1; i >= firstAfter; i--)
         {
-            needKwh = StepBack(needKwh, slots[i], facts, slots[i].IsCheap, houseDraws: true).NeedKwh;
+            needKwh = StepBack(needKwh, slots[i], facts, slots[i].IsCheap, houseDraws: true, eventStart, marginOnTime: false).NeedKwh;
         }
 
         return needKwh / facts.CapacityKwh * 100;
     }
 
+    /// <summary>The time in a slot that counts for charging: all of it, or with the margin the part before the lead-up to the event, slowed by the time margin.</summary>
+    private static double ChargeHours(Slot slot, DateTimeOffset eventStart, bool marginOnTime)
+    {
+        if (!marginOnTime)
+        {
+            return slot.Hours;
+        }
+
+        DateTimeOffset cutoff = eventStart - TimeMarginLead;
+        DateTimeOffset end = slot.To < cutoff ? slot.To : cutoff;
+        return Math.Max(0, (end - slot.From).TotalHours) / TimeMarginFactor;
+    }
+
+    /// <summary>
+    /// What the battery must hold when a charge of <paramref name="hours"/> starts so that it holds <paramref name="targetKwh"/> when
+    /// it ends: the charge runs at the battery's rate to <see cref="TaperAbovePercent"/> of capacity and at the slower rate above it.
+    /// </summary>
+    internal static double ChargedFrom(double targetKwh, double hours, VppBatteryFacts facts)
+    {
+        double fast = facts.MaxChargeKw * ChargeEfficiency;
+        double slow = Math.Min(facts.MaxChargeKw, TaperChargeKw) * ChargeEfficiency;
+        double knee = TaperAbovePercent / 100 * facts.CapacityKwh;
+        if (targetKwh <= knee)
+        {
+            return targetKwh - (fast * hours);
+        }
+
+        double hoursAbove = (targetKwh - knee) / slow;
+        return hoursAbove >= hours ? targetKwh - (slow * hours) : knee - (fast * (hours - hoursAbove));
+    }
+
     /// <returns>What the battery must hold at the slot's start, and whether that was more than a full battery.</returns>
-    private static (double NeedKwh, bool Clamped) StepBack(double needAfterKwh, Slot slot, VppBatteryFacts facts, bool canCharge, bool houseDraws)
+    private static (double NeedKwh, bool Clamped) StepBack(double needAfterKwh, Slot slot, VppBatteryFacts facts, bool canCharge, bool houseDraws,
+        DateTimeOffset eventStart, bool marginOnTime)
     {
         double floorKwh = facts.FloorPercent / 100 * facts.CapacityKwh;
 
@@ -317,10 +438,13 @@ public static class VppEventPlanner
             return (floorKwh, false);
         }
 
-        double needKwh = needAfterKwh + (houseDraws ? (facts.HouseLoadKw * slot.Hours) + UsageBoosts.KwhBetween(facts.Boosts, slot.From, slot.To) : 0);
+        double needKwh = needAfterKwh + (houseDraws ? HouseDrawKwh(facts, slot.From, slot.To, allowSurplus: true) + UsageBoosts.KwhBetween(facts.Boosts, slot.From, slot.To) : 0);
         if (canCharge)
         {
-            needKwh -= facts.MaxChargeKw * slot.Hours * ChargeEfficiency;
+            // A battery cannot hold more than full at the end of the charge (the house's draw in the slot is covered by the grid
+            // while it charges), so the target is cut to full before the taper is applied: without it a long cheap window with a
+            // big house draw would be asked to charge past full, into the taper, and its start level would be wrong.
+            needKwh = ChargedFrom(Math.Min(needKwh, facts.CapacityKwh), ChargeHours(slot, eventStart, marginOnTime), facts);
         }
 
         return (Math.Clamp(needKwh, floorKwh, facts.CapacityKwh), needKwh > facts.CapacityKwh + 1e-9);

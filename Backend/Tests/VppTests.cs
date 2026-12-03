@@ -51,8 +51,8 @@ public sealed class VppTests
     {
         double required = VppEventPlanner.RequiredAtStartPercent(ExportEvent(At(17)), Facts);
 
-        // (3.68 + 1.0) kWh / 0.95 = 4.93 kWh = 24.1% of 20.4 kWh, on top of 20%.
-        required.ShouldBe(44.1, 0.1);
+        // (3.68 + 1.0) kWh / 0.95 = 4.93 kWh, plus the 0.5 kWh margin (5% would be 0.25), = 5.43 kWh = 26.6% of 20.4 kWh, on top of 20%.
+        required.ShouldBe(46.6, 0.1);
     }
 
     [TestMethod]
@@ -91,11 +91,11 @@ public sealed class VppTests
     [TestMethod]
     public void DuringTheCheapWindowBeforeAMorningEvent_ItChargesEnoughToCoverTheEvent()
     {
-        // 04:00, cheap until 05:30, event 06:00-07:00: needs 44.1% plus half an hour of house load (2.5%) by 05:30.
+        // 04:00, cheap until 05:30, event 06:00-07:00: needs 46.6% plus half an hour of house load (2.5%) by 05:30.
         VppPlan plan = VppEventPlanner.Plan(At(4), ExportEvent(At(6)), 40, IogPrices(), Facts);
 
         plan.Action.ShouldBe(VppPlanAction.Charge);
-        plan.TargetPercent.ShouldBe(46.6, 0.1);
+        plan.TargetPercent.ShouldBe(49.1, 0.1);
     }
 
     [TestMethod]
@@ -109,42 +109,124 @@ public sealed class VppTests
     [TestMethod]
     public void AfterTheCheapWindow_ItKeepsWhatTheEventAndTheHouseWillNeed()
     {
-        // 14:00, event 17:00: 44.1% at the start plus 3 h of house load (14.7%).
+        // 14:00, event 17:00: 46.6% at the start plus 3 h of house load (14.7%).
         VppPlan plan = VppEventPlanner.Plan(At(14), ExportEvent(At(17)), 85, IogPrices(), Facts);
 
         plan.Action.ShouldBe(VppPlanAction.Reserve);
-        plan.ReservePercent.ShouldBe(58.8, 0.1);
+        plan.ReservePercent.ShouldBe(61.3, 0.1);
     }
 
     [TestMethod]
     public void ShortWithNoCheapSlotLeft_ItHoldsRatherThanChargesWhileThereIsStillTime()
     {
-        // 16:00, event 17:00, 30%: short of the 44.1% the event needs, but an hour of charging could still cover it.
-        VppPlan plan = VppEventPlanner.Plan(At(16), ExportEvent(At(17)), 30, IogPrices(), Facts);
+        // 16:00, event 17:00, 40%: short of the 46.6% the event needs, but the latest start (45 minutes of charging at 25% longer than the rate says: 32.6%) is still behind us.
+        VppPlan plan = VppEventPlanner.Plan(At(16), ExportEvent(At(17)), 40, IogPrices(), Facts);
 
         plan.Action.ShouldBe(VppPlanAction.Hold);
-        plan.HoldPercent.ShouldBe(44.1, 0.1);
+        plan.HoldPercent.ShouldBe(46.6, 0.1);
     }
 
     [TestMethod]
     public void ShortWithNoCheapSlotLeft_ItChargesOnlyOnceItCanWaitNoLonger()
     {
-        // 16:30, event 17:00, 30%, the battery stopped: 44.1% − 11.6% from half an hour's charging = 32.5% needed now.
+        // 16:30, event 17:00, 30%: only 15 minutes of the half hour count (the lead), at 25% longer, so the line is 46.6% − 4.7% = 41.9%; below it, it charges, to the 46.6% itself.
         VppPlan plan = VppEventPlanner.Plan(At(16, 30), ExportEvent(At(17)), 30, IogPrices(), Facts);
 
         plan.Action.ShouldBe(VppPlanAction.Charge);
-        plan.TargetPercent.ShouldBe(32.5, 0.2);
+        plan.TargetPercent.ShouldBe(46.6, 0.1);
+        plan.JustInTime.ShouldBeTrue();
+    }
+
+    [TestMethod]
+    public void AtThePeakRate_ItBuysNothingUntilTheLatestTimeThatStillReachesTheEventsLevel()
+    {
+        // 15:30, event 17:00. The charge must be done 15 minutes before the start, at 25% longer than the rate says: the 75 minutes
+        // left count as 60 at 4.75 kWh an hour = 4.75 kWh = 23.3%, so the latest start is below 46.6% - 23.3% = 23.3%.
+        VppPlan above = VppEventPlanner.Plan(At(15, 30), ExportEvent(At(17)), 35, IogPrices(), Facts);
+        above.Action.ShouldBe(VppPlanAction.Hold);
+
+        VppPlan below = VppEventPlanner.Plan(At(15, 30), ExportEvent(At(17)), 22, IogPrices(), Facts);
+        below.Action.ShouldBe(VppPlanAction.Charge);
+        below.JustInTime.ShouldBeTrue();
+        below.TargetPercent.ShouldBe(46.6, 0.1);
+    }
+
+    [TestMethod]
+    public void OnceAJustInTimeChargeHasStarted_ItCarriesOnToTheEventsLevel_NotJustToTheLine()
+    {
+        // The line is passed a few minutes into the charge; stopping there would switch the inverter every few minutes.
+        VppPlan carrying = VppEventPlanner.Plan(At(16, 10), ExportEvent(At(17)), 30, IogPrices(), Facts, continuingJustInTimeCharge: true);
+        carrying.Action.ShouldBe(VppPlanAction.Charge);
+        carrying.TargetPercent.ShouldBe(46.6, 0.1);
+
+        // Not asked to carry on, and above the line (32.6% at 16:10... 33.7%): holds instead.
+        VppEventPlanner.Plan(At(16, 10), ExportEvent(At(17)), 38, IogPrices(), Facts).Action.ShouldBe(VppPlanAction.Hold);
+    }
+
+    [TestMethod]
+    public void TheChargeSlowsDownAboveTheTaperKnee()
+    {
+        // To a full battery (20.4 kWh) in an hour: 0.6 h in the 2.5 kW taper above 93% (18.97 kWh), the other 0.4 h at 5 kW.
+        double from = VppEventPlanner.ChargedFrom(20.4, 1, Facts);
+
+        from.ShouldBe(18.972 - (4.75 * 0.4), 0.05);
+
+        // Below the knee it is the full rate.
+        VppEventPlanner.ChargedFrom(15, 1, Facts).ShouldBe(15 - 4.75, 0.001);
+    }
+
+    [TestMethod]
+    public void AForecastWithTheSunAboveTheHouse_NeedsLessHeldThanAFlatKilowatt()
+    {
+        // 12:00-17:00: the house uses 1 kWh an hour and the sun gives 3, so nothing needs holding for the house's draw, and the
+        // event itself (17:00-18:00, the sun above the house throughout) is the export limit alone.
+        List<VppForecastSlot> sunny = Enumerable.Range(12, 6)
+            .Select(h => new VppForecastSlot(At(h), At(h + 1), 3, 1)).ToList();
+        VppBatteryFacts withSun = Facts with { Forecast = sunny };
+
+        // (3.68 / 0.95) = 3.87 kWh + the 0.5 kWh margin = 4.37 kWh = 21.4% on top of the floor.
+        VppEventPlanner.RequiredAtStartPercent(ExportEvent(At(17)), withSun).ShouldBe(41.4, 0.1);
+
+        VppPlan plan = VppEventPlanner.Plan(At(14), ExportEvent(At(17)), 85, IogPrices(), withSun);
+        plan.ReservePercent.ShouldBeLessThan(VppEventPlanner.Plan(At(14), ExportEvent(At(17)), 85, IogPrices(), Facts).ReservePercent);
+        plan.ReservePercent.ShouldBe(20, 0.1);
+    }
+
+    [TestMethod]
+    public void AForecastWithAHeavierHouseThanAKilowatt_HoldsMore()
+    {
+        // 2 kWh an hour and no sun from 12:00: the three hours before the event draw 6 kWh (29.4%), not 3 kWh.
+        List<VppForecastSlot> heavy = Enumerable.Range(12, 6)
+            .Select(h => new VppForecastSlot(At(h), At(h + 1), 0, 2)).ToList();
+        VppBatteryFacts withHeavyHouse = Facts with { Forecast = heavy };
+
+        // Event: (3.68 + 2.0) / 0.95 = 5.98 kWh + 0.5 margin = 6.48 kWh = 31.8%, so 51.8% at the start.
+        VppEventPlanner.RequiredAtStartPercent(ExportEvent(At(17)), withHeavyHouse).ShouldBe(51.8, 0.1);
+
+        VppPlan plan = VppEventPlanner.Plan(At(14), ExportEvent(At(17)), 90, IogPrices(), withHeavyHouse);
+        plan.ReservePercent.ShouldBe(51.8 + 29.4, 0.2);
+    }
+
+    [TestMethod]
+    public void AStretchTheForecastDoesNotCover_UsesTheFixedHouseLoad()
+    {
+        List<VppForecastSlot> onlyTheEvent = [new VppForecastSlot(At(17), At(18), 0, 2)];
+        VppBatteryFacts partial = Facts with { Forecast = onlyTheEvent };
+
+        // Before 17:00 the 1 kW stands; in the event the forecast's 2 kWh does.
+        VppEventPlanner.HouseDrawKwh(partial, At(14), At(17), allowSurplus: true).ShouldBe(3, 0.001);
+        VppEventPlanner.HouseDrawKwh(partial, At(17), At(18), allowSurplus: true).ShouldBe(2, 0.001);
     }
 
     [TestMethod]
     public void OnTheMorningOfAnEvent_AFullBatteryIsNotStopped_ItOnlyKeepsTheZonesFromExportingTooMuch()
     {
-        // 05:40, event 17:00, 99%: the reserve with 11 h of house draw is ~100%, but the event itself needs 44.1%.
+        // 05:40, event 17:00, 99%: the reserve with 11 h of house draw is ~100%, but the event itself needs 46.6%.
         // Stopping here would import all day at the peak rate to protect energy the event cannot use.
         VppPlan plan = VppEventPlanner.Plan(At(5, 40), ExportEvent(At(17)), 99, IogPrices(), Facts);
 
         plan.Action.ShouldBe(VppPlanAction.Reserve);
-        plan.HoldPercent.ShouldBe(44.1, 0.1);
+        plan.HoldPercent.ShouldBe(46.6, 0.1);
     }
 
     [TestMethod]
@@ -515,7 +597,7 @@ public sealed class VppTests
 
         await decisions.Received(1).PostPlanAsync("TEST", Arg.Is<BatteryPlanDto>(p =>
             p.Event != null && p.Points.Count == 13 && p.Points[0].ReservePercent > p.Points[12].ReservePercent
-            && Math.Abs(p.Points[12].HoldPercent - 44.1) < 0.1));
+            && Math.Abs(p.Points[12].HoldPercent - 46.6) < 0.1));
     }
 
     [TestMethod]
@@ -525,8 +607,8 @@ public sealed class VppTests
             VppEventPlanner.Forecast(At(14), ExportEvent(At(17)), IogPrices(), Facts, TimeSpan.FromHours(1));
 
         points.Count.ShouldBe(4);
-        points[0].ReservePercent.ShouldBe(58.8, 0.1);
-        points[0].HoldPercent.ShouldBe(44.1, 0.1);
+        points[0].ReservePercent.ShouldBe(61.3, 0.1);
+        points[0].HoldPercent.ShouldBe(46.6, 0.1);
         points[3].At.ShouldBe(At(17));
         points.ShouldAllBe(p => !p.ReserveCapped);
     }
@@ -556,11 +638,11 @@ public sealed class VppTests
 
         List<VppForecastPoint> points = VppEventPlanner.Forecast(At(7), vppEvent, FluxPrices(), KevinFacts, TimeSpan.FromMinutes(15));
 
-        // The event needs (5.6 + 1.0) / 0.95 = 6.95 kWh above the 20% floor: 66% at its start. Every hour before it adds a
-        // kWh of house draw, which passes the 15 kWh battery about five hours out.
-        VppEventPlanner.RequiredAtStartPercent(vppEvent, KevinFacts).ShouldBe(66.3, 0.1);
-        points.Where(p => p.At < At(14, 15)).ShouldAllBe(p => p.ReserveCapped && p.ReservePercent == 100);
-        points.Where(p => p.At >= At(14, 30)).ShouldAllBe(p => !p.ReserveCapped && p.ReservePercent < 100);
+        // The event needs (5.6 + 1.0) / 0.95 = 6.95 kWh above the 20% floor, plus the 5% margin: 69.6% at its start. Every hour before it adds a
+        // kWh of house draw, which passes the 15 kWh battery about four and a half hours out.
+        VppEventPlanner.RequiredAtStartPercent(vppEvent, KevinFacts).ShouldBe(69.6, 0.1);
+        points.Where(p => p.At < At(14, 59)).ShouldAllBe(p => p.ReserveCapped && p.ReservePercent == 100);
+        points.Where(p => p.At >= At(15, 0)).ShouldAllBe(p => !p.ReserveCapped && p.ReservePercent < 100);
 
         // The hold level (the event alone) is what the battery is really kept at, and it was never near 100.
         points.ShouldAllBe(p => p.HoldPercent < 70);

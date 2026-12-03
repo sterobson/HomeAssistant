@@ -105,6 +105,9 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     private (DateTimeOffset Start, double ExportLimitW, double CapacityKwh)? _loggedEventSize;
     private readonly List<IDisposable> _vppTriggers = [];
     private bool _vppHolding;
+
+    /// <summary>The battery is charging because the latest time that reaches the event's level has come (<see cref="VppPlan.JustInTime"/>), so it carries on to that level.</summary>
+    private bool _vppJustInTimeCharging;
     private VppPlanAction _previousVppAction = VppPlanAction.None;
     private DateTimeOffset? _vppCarWarnedFor;
 
@@ -1154,7 +1157,8 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
         double exportLimitW = ResolveExportLimitW();
         // The owner's usage boosts count as house draw: one over the event raises what it needs, one before it what is held back.
         List<UsageBoost> boosts = UsageBoosts.Current(settings?.Battery?.UsageBoosts, nowUtc);
-        VppBatteryFacts facts = new(_homeBattery.BatteryCapacitykWh, exportLimitW, floorPercent, VppHouseLoadKw, VppMaxChargeKw, boosts);
+        VppBatteryFacts facts = new(_homeBattery.BatteryCapacitykWh, exportLimitW, floorPercent, VppHouseLoadKw, VppMaxChargeKw, boosts,
+            ForecastForVpp(nowUtc));
         LogEventSizeOnce(nextEvent, facts);
         List<PricePoint> prices = BuildPricePoints();
         (_lastPlanEvent, _lastPlanFacts, _lastPlanPrices) = (nextEvent, facts, prices);
@@ -1165,7 +1169,8 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             return VppPlan.Nothing("battery charge unknown");
         }
 
-        VppPlan plan = VppEventPlanner.Plan(nowUtc, nextEvent, stateOfChargePercent.Value, prices, facts, _timeProvider.LocalTimeZone);
+        VppPlan plan = VppEventPlanner.Plan(nowUtc, nextEvent, stateOfChargePercent.Value, prices, facts, _timeProvider.LocalTimeZone,
+            continuingJustInTimeCharge: _vppJustInTimeCharging);
         if (plan.Action != _previousVppAction)
         {
             _logger.LogInformation("VPP plan: {Action}, {Reason}", plan.Action, plan.Reason);
@@ -1173,6 +1178,43 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
         }
 
         return plan;
+    }
+
+    /// <summary>
+    /// The planner's forecast of solar and house use as the VPP planner reads it (owner, 2026-12-03: prepare for an event as late
+    /// as possible, since the real sun and use are not known). From the newest projection if it is under an hour old; none otherwise,
+    /// when the planner falls back to its fixed house draw. The owner's usage boosts are taken out of the use (the planner counts them
+    /// itself) and a slot in which the car charges counts as nothing, since the battery does not feed the car and its energy is not
+    /// the house's.
+    /// </summary>
+    private List<VppForecastSlot>? ForecastForVpp(DateTimeOffset nowUtc)
+    {
+        AutoProjection? projection = _autoPlans.LatestProjection;
+        if (projection == null || nowUtc - projection.MadeAt > TimeSpan.FromHours(1))
+        {
+            return null;
+        }
+
+        List<VppForecastSlot> slots = [];
+        foreach (AutoSlot slot in projection.Slots)
+        {
+            DateTimeOffset end = slot.Start.AddHours(slot.Hours);
+            if (end <= nowUtc)
+            {
+                continue;
+            }
+
+            if (slot.CarCharging)
+            {
+                slots.Add(new VppForecastSlot(slot.Start, end, 0, 0));
+                continue;
+            }
+
+            double load = Math.Max(0, slot.LoadKwh - slot.BoostKwh) * AutoPlanner.LoadMargin;
+            slots.Add(new VppForecastSlot(slot.Start, end, slot.SolarKwh * AutoPlanner.SolarMargin, load));
+        }
+
+        return slots;
     }
 
     /// <summary>
@@ -1221,9 +1263,11 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
         _loggedEventSize = key;
         double eventKwh = VppEventPlanner.EventEnergyKwh(vppEvent, facts);
         _logger.LogInformation(
-            "VPP event {Start:u} for {Hours:F1} h is sized at {EventKwh:F1} kWh above the {Floor:F0}% floor: (export limit {ExportLimitW:F0} W{Fallback} + house {HouseKw:F1} kW assumed) x duration / {Efficiency}, in a {Capacity:F1} kWh battery, so {Required:F0}% is needed at its start{Exceeds}",
+            "VPP event {Start:u} for {Hours:F1} h is sized at {EventKwh:F1} kWh above the {Floor:F0}% floor: (export limit {ExportLimitW:F0} W{Fallback} x duration + the house's use then, {HouseSource}) / {Efficiency}, plus a margin of {Margin:F1} kWh, in a {Capacity:F1} kWh battery, so {Required:F0}% is needed at its start{Exceeds}",
             vppEvent.Start, vppEvent.Duration.TotalHours, eventKwh, facts.FloorPercent, facts.ExportLimitW,
-            _exportLimitFallbackLogged ? " (fallback, not read)" : string.Empty, facts.HouseLoadKw, VppEventPlanner.DischargeEfficiency,
+            _exportLimitFallbackLogged ? " (fallback, not read)" : string.Empty,
+            facts.Forecast != null ? "forecast" : $"{facts.HouseLoadKw:F1} kW assumed", VppEventPlanner.DischargeEfficiency,
+            VppEventPlanner.EventNeedKwh(vppEvent, facts) - eventKwh,
             facts.CapacityKwh, VppEventPlanner.RequiredAtStartPercent(vppEvent, facts),
             VppEventPlanner.EventExceedsBattery(vppEvent, facts) ? "; that is more than the battery holds, so it is cut to full" : string.Empty);
     }
@@ -1286,6 +1330,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
         {
             case VppPlanAction.Discharge:
                 _vppHolding = false;
+                _vppJustInTimeCharging = false;
                 if (isCarCharging && plan.Event != null && _vppCarWarnedFor != plan.Event.Start)
                 {
                     _logger.LogWarning("The car is charging during a VPP export event: the battery feeds the car first, so little reaches the grid and the event earns less");
@@ -1298,10 +1343,14 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
 
             case VppPlanAction.Charge:
                 _vppHolding = false;
+                _vppJustInTimeCharging = false;
                 if (currentState == BatteryState.ForceCharging ? soc < plan.TargetPercent : soc <= plan.TargetPercent - 1)
                 {
+                    _vppJustInTimeCharging = plan.JustInTime;
                     return BatteryState.ForceCharging;
                 }
+
+                _vppJustInTimeCharging = false;
 
                 // Close enough not to start charging: keep what there is instead.
                 return zoneState == BatteryState.ForceCharging ? zoneState : BatteryState.Stopped;
@@ -1313,6 +1362,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                 }
 
                 _vppHolding = true;
+                _vppJustInTimeCharging = false;
                 return BatteryState.Stopped;
 
             case VppPlanAction.Reserve:
@@ -1325,10 +1375,12 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                 }
 
                 _vppHolding = false;
+                _vppJustInTimeCharging = false;
                 return zoneState;
 
             default:
                 _vppHolding = false;
+                _vppJustInTimeCharging = false;
                 return zoneState;
         }
     }

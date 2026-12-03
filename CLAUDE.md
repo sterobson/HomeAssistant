@@ -557,6 +557,34 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   Two thresholds, deliberately: export zones may not go below the **reserve** (event + house draw until then), but the
   battery is only **stopped** below the **hold** level (the event alone), since a stopped battery feeds the house
   nothing and stopping at the reserve would import at peak to protect energy the event can't use.
+- **VPP preparation imports as late as it safely can** (owner, 2026-12-03: "where we need to prepare for exporting as much as we can, really
+  we should import as late as we can, because we don't know what the usage and solar will actually be"; built, tested with fakes, **not
+  deployed, never run on a real inverter**). Before, `VppEventPlanner` already charged at the peak rate only "just in time", but with no
+  margin, solar ignored, a fixed 1 kW house draw and 5 kW all the way to full. Now, in both the planner and the Auto plan:
+  - **Energy margin**: the event is prepared for its energy plus the larger of 0.5 kWh and 5% of it (`EnergyMarginKwh`, `EnergyMarginFraction`;
+    `RequiredAtStartPercent` includes it, so the reserve, hold and chart lines do too). A missing kWh costs ~£1.12 (the VPP £1 plus the 12p it
+    would have exported for), an extra one bought ~24p net (35.6p less the 12p it exports for afterwards), so it errs on having it. In the Auto
+    plan `AutoPlanner.WithVppMargin` spreads it over each export run as `AutoSlot.ReserveKwh`, planned as extra use and never shown as use;
+    `Execute`, the replay, has none. An owner override's slots are left alone.
+  - **Time margin**: a peak-rate charge is planned to take 1.25× as long as the charge rate says and to finish 15 minutes before the start
+    (`TimeMarginFactor`, `TimeMarginLead`), for a pass up to a minute late, the inverter's mode switch, and whole-number percentages. Cheap-rate
+    charging, which goes ahead early on purpose, has no such margin.
+  - **Taper**: above 93% of capacity charging is assumed to run at 2.5 kW (`TaperAbovePercent`, `TaperChargeKw`). **An assumption from the
+    2026-12-03 measurements** (grid-charging in Feed-in Priority: 6.4 kW averaged at 90%, 4.8 kW at 94%, 3.2 kW at 97%, ~0 at 99%; HOME-ASSISTANT.md
+    gotcha 51), deliberately on the slow side, not the BMS's curve. A charge target is cut to full before the taper is applied.
+  - **House draw from the forecast, not a fixed 1 kW** where the planner's projection covers the stretch (`BatteryControlService.ForecastForVpp`
+    → `VppBatteryFacts.Forecast`; the projection must be under an hour old, else the fixed `VppHouseLoadKw` stands): use (without usage boosts,
+    which are counted apart, × the planner's use margin) less solar. A solar surplus refills the battery in the run-up (the reserve falls), but counts
+    for nothing inside the event, where the battery gains nothing. Car-charging slots count as 0/0 (the controller holds the battery then).
+  - **A just-in-time charge carries on** to the event's level once started (`VppPlan.JustInTime`, `continuingJustInTimeCharge`, the controller's
+    `_vppJustInTimeCharging`): the line it started on is lower than where charging at full rate takes the battery, so stopping at it would switch
+    the inverter every few minutes. The controller clears the flag whenever the plan is not a charge.
+  - Effect on the old numbers: the 4.9 kWh sized at "44%" is now ~5.4 kWh and ~47% for the owner's 20.4 kWh battery; a pre-event charge that
+    started 2 slots before an event now starts about 15 minutes earlier; `LogEventSizeOnce` logs the new figures. **Not changed:** the Auto plan's
+    own timing (a flat price ties, and the DP picks charge only when strictly cheaper, which favours later:
+    `AtAFlatPrice_AVppEventsChargeIsBoughtInTheLastSlotsThatCanDoIt` now pins it, charging only in the last five slots before an event), the cheap-window charge, the 20% floor, and
+    anything about the inverter's settings (owner: no writes to HA). **Unproven:** the taper rate, how right the forecast draw is on a real day,
+    and that the controller's reactive start (it watches the live charge against the line each pass) lands at the right minute on a real inverter.
 - **The chart's reserve and hold lines only describe what the overlay does (2026-12-02, built, not deployed).** A house with a
   15 kWh battery in an Auto zone saw the reserve flat at 100% all day and took it for the planner's aim. It was the cap:
   `VppHouseLoadKw` (a fixed 1.0 kW for every house) × the hours until the event, added to the event's energy, passes a 15 kWh
