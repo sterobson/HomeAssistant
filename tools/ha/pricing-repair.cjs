@@ -104,20 +104,64 @@ async function tariffSource(code, allowFourRate, fromIso, toIso) {
 }
 
 // The slots the app would store for a day: minute 0, then a slot at each wall-clock minute either price changes; null where unknown.
-function buildDay(dateStr, imp, exp) {
+// `dips` are [startMinute, endMinute) windows of the day (local wall clock) in which the house was billed at the night rate because a
+// smart-charge dispatch was running; public rates cannot know them, so they come from `--dips` (inferred, see tools/ha/dispatch-infer.cjs).
+function buildDay(dateStr, imp, exp, dips = []) {
   const startUtc = londonMidnightUtc(dateStr);
   const slots = [];
   let prevI = null;
   let prevE = null;
+  const nightPence = dips.length ? imp.at(startUtc + 2 * 3600000) : null; // 02:00 is inside every night window
   for (let t = startUtc; t < startUtc + 24 * 3600000 + 3600000; t += 60000) {
     const wallMinute = Math.round((t + londonOffsetMs(t) - (startUtc + londonOffsetMs(startUtc))) / 60000);
     if (wallMinute >= 1440) break;
     let i = imp.at(t);
+    if (i !== null && nightPence !== null && dips.some(([s, e]) => wallMinute >= s && wallMinute < e)) i = Math.min(i, nightPence);
     let e = exp.at(t);
     if (i === null || e === null) return null; // not priced throughout: leave the day alone
     i = Math.round(i * 100000) / 100000;
     e = Math.round(e * 100000) / 100000;
     if (slots.length === 0 || ((i !== prevI || e !== prevE) && wallMinute > slots[slots.length - 1].TimeMinutes)) slots.push({ TimeMinutes: wallMinute, ImportPrice: i, ExportPrice: e });
+    prevI = i;
+    prevE = e;
+  }
+  return slots;
+}
+
+// A stored day's price at each minute of the day (the price of the latest point at or before it), from API points ({ timeMinutes, importPrice, exportPrice })
+// or from built slots ({ TimeMinutes, ... }).
+function perMinute(points, importKey, exportKey, timeKey) {
+  const sorted = [...points].sort((a, b) => a[timeKey] - b[timeKey]);
+  const imp = new Array(1440);
+  const exp = new Array(1440);
+  let k = -1;
+  for (let m = 0; m < 1440; m++) {
+    while (k + 1 < sorted.length && sorted[k + 1][timeKey] <= m) k++;
+    imp[m] = k >= 0 ? sorted[k][importKey] : sorted[0][importKey];
+    exp[m] = k >= 0 ? sorted[k][exportKey] : sorted[0][exportKey];
+  }
+  return { imp, exp };
+}
+
+// Keeps what is real in a stored day and repairs only what cannot be: at each minute the stored import price stands if it is the public price or
+// a dispatch dip (the day's cheapest price where the public pattern is dearer); otherwise the public price replaces it (a night window the old
+// backfill lost, a first day cut short). A stored export of 0 or less is replaced by the public export price; any other stored export stands.
+// Never removes a point of the stored day that is real; the result is the stored day with the wrong minutes corrected.
+function mergeDay(stored, plain) {
+  const s = perMinute(stored, 'importPrice', 'exportPrice', 'timeMinutes');
+  const p = perMinute(plain, 'ImportPrice', 'ExportPrice', 'TimeMinutes');
+  const cheapest = Math.min(...p.imp);
+  const slots = [];
+  let prevI = null;
+  let prevE = null;
+  for (let m = 0; m < 1440; m++) {
+    const isPublic = Math.abs(s.imp[m] - p.imp[m]) < 0.01;
+    const isDip = Math.abs(s.imp[m] - cheapest) < 0.01 && p.imp[m] > cheapest + 0.01;
+    const keep = isPublic || isDip;
+    const i = Math.round((keep ? s.imp[m] : p.imp[m]) * 100000) / 100000;
+    // Where the import minute is being corrected the stored export belongs to the same wrong stretch (Flux's export windows follow its import windows).
+    const e = Math.round((keep && s.exp[m] > 0 ? s.exp[m] : p.exp[m]) * 100000) / 100000;
+    if (slots.length === 0 || i !== prevI || e !== prevE) slots.push({ TimeMinutes: m, ImportPrice: i, ExportPrice: e });
     prevI = i;
     prevE = e;
   }
@@ -164,37 +208,66 @@ async function main() {
     return;
   }
 
-  let importTariff = args['import-tariff'] && args['import-tariff'] !== true ? String(args['import-tariff']) : null;
-  let exportTariff = args['export-tariff'] && args['export-tariff'] !== true ? String(args['export-tariff']) : null;
-  if (!importTariff || !exportTariff) {
-    const { rest } = require('./lib/ha.cjs'); // needs the HA token; only when a tariff code was not given
-    const states = await rest('GET', '/states');
-    const events = states.filter((s) => s.entity_id.startsWith('event.octopus_energy_electricity_') && s.entity_id.endsWith('_current_day_rates'));
-    importTariff ??= events.find((e) => !e.entity_id.includes('_export_'))?.attributes.tariff_code;
-    exportTariff ??= events.find((e) => e.entity_id.includes('_export_'))?.attributes.tariff_code;
+  // Tariff periods: either one tariff for the whole range (--import-tariff/--export-tariff), or --periods <file.json>, an array of
+  // { from, to, import, export } with inclusive local dates, for a range that spans tariff changes (the account's agreements).
+  let periods = null;
+  if (args.periods && args.periods !== true) {
+    periods = JSON.parse(fs.readFileSync(String(args.periods), 'utf8'));
+  } else {
+    let importTariff = args['import-tariff'] && args['import-tariff'] !== true ? String(args['import-tariff']) : null;
+    let exportTariff = args['export-tariff'] && args['export-tariff'] !== true ? String(args['export-tariff']) : null;
+    if (!importTariff || !exportTariff) {
+      const { rest } = require('./lib/ha.cjs'); // needs the HA token; only when a tariff code was not given
+      const states = await rest('GET', '/states');
+      const events = states.filter((s) => s.entity_id.startsWith('event.octopus_energy_electricity_') && s.entity_id.endsWith('_current_day_rates'));
+      importTariff ??= events.find((e) => !e.entity_id.includes('_export_'))?.attributes.tariff_code;
+      exportTariff ??= events.find((e) => e.entity_id.includes('_export_'))?.attributes.tariff_code;
+    }
+    if (!importTariff || !exportTariff) throw new Error('Could not find the tariff codes: pass --import-tariff and --export-tariff');
+    periods = [{ from, to, import: importTariff, export: exportTariff }];
   }
-  if (!importTariff || !exportTariff) throw new Error('Could not find the tariff codes: pass --import-tariff and --export-tariff');
-  console.log(`import tariff ${importTariff}; export tariff ${exportTariff}; ${apply ? 'APPLY' : 'dry run'}${args.all ? ', all days' : ', only days stored with 0 or 1 point'}`);
+  // Dispatch dips: { "yyyy-mm-dd": [[startMinute, endMinute], ...] }, local wall clock; inferred, so reported as approximate.
+  const dipsByDate = args.dips && args.dips !== true ? JSON.parse(fs.readFileSync(String(args.dips), 'utf8')) : {};
+  console.log(`${periods.map((p) => `${p.from}..${p.to}: ${p.import} / ${p.export}`).join('; ')}; ${apply ? 'APPLY' : 'dry run'}${args.all ? ', all days' : ', only days stored with 0 or 1 point'}`);
 
   const rangeFrom = new Date(londonMidnightUtc(from) - 2 * 86400000).toISOString().replace(/\.\d+Z/, 'Z');
   const rangeTo = new Date(londonMidnightUtc(to) + 3 * 86400000).toISOString().replace(/\.\d+Z/, 'Z');
-  const imp = await tariffSource(importTariff, true, rangeFrom, rangeTo);
-  const exp = await tariffSource(exportTariff, false, rangeFrom, rangeTo);
+  const sourceCache = new Map();
+  const sourcesFor = async (p) => {
+    const key = `${p.import}|${p.export}|${p.exportPence ?? ''}`;
+    // `exportPence` fixes the export price for a period, where the public record disagrees with what the house recorded (see the owner's February).
+    if (!sourceCache.has(key)) {
+      sourceCache.set(key, {
+        imp: await tariffSource(p.import, true, rangeFrom, rangeTo),
+        exp: p.exportPence != null ? { at: () => p.exportPence, first: -Infinity } : await tariffSource(p.export, false, rangeFrom, rangeTo),
+      });
+    }
+    return sourceCache.get(key);
+  };
 
   const todayLondon = new Date(Date.now() + londonOffsetMs(Date.now())).toISOString().slice(0, 10);
   const counts = { same: 0, rebuilt: 0, kept: 0, skipped: 0 };
   for (let d = new Date(from + 'T00:00:00Z'); d <= new Date(to + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + 1)) {
     const date = d.toISOString().slice(0, 10);
     if (date >= todayLondon) { console.log(date, 'skipped: today or later is never written'); counts.skipped++; continue; }
-    const rebuilt = buildDay(date, imp, exp);
-    if (!rebuilt) { console.log(date, 'skipped: the tariff has no rate for the whole day'); counts.skipped++; continue; }
+    const period = periods.find((p) => p.from <= date && date <= p.to);
+    if (!period) { console.log(date, 'skipped: no tariff period covers this day'); counts.skipped++; continue; }
+    const { imp, exp } = await sourcesFor(period);
+    const dips = dipsByDate[date] ?? [];
+    const plain = buildDay(date, imp, exp);
+    if (!plain) { console.log(date, 'skipped: the tariff has no rate for the whole day'); counts.skipped++; continue; }
     const stored = (await getJson(`${API}/battery-pricing?houseId=${encodeURIComponent(house)}&date=${date}`))?.points ?? [];
+    // What to write. A day the old backfill flattened (0 or 1 stored point), or one with a price of 0 in it, tells us nothing, so it is rebuilt from the
+    // public rates plus any inferred dips. Any other day keeps everything real in it: `mergeDay` changes only the minutes whose stored price cannot be
+    // right, so a smart-charge dip the sensor recorded survives (owner, 2026-12-03: good historic data is never wiped). `--all` rebuilds regardless.
+    const uninformative = stored.length <= 1 || stored.some((s) => !(s.importPrice > 0));
+    const rebuilt = args.all || uninformative ? buildDay(date, imp, exp, dips) : mergeDay(stored, plain);
+    const withDips = (args.all || uninformative) && dips.length > 0;
     const sameAsStored = stored.length === rebuilt.length
       && stored.every((s, i) => s.timeMinutes === rebuilt[i].TimeMinutes
         && Math.abs(s.importPrice - rebuilt[i].ImportPrice) < 0.01 && Math.abs(s.exportPrice - rebuilt[i].ExportPrice) < 0.01);
     if (sameAsStored) { console.log(date, 'same as stored'); counts.same++; continue; }
-    if (!args.all && stored.length > 1) { console.log(date, `kept: stored has ${stored.length} points that differ (maybe dispatch dips). stored [${describe(stored)}] rebuilt [${describe(rebuilt, 'ImportPrice', 'ExportPrice')}]`); counts.kept++; continue; }
-    console.log(date, apply ? 'WRITING' : 'would write', `stored [${describe(stored)}] -> [${describe(rebuilt, 'ImportPrice', 'ExportPrice')}]`);
+    console.log(date, apply ? 'WRITING' : 'would write', args.all || uninformative ? '(rebuilt)' : '(repaired: kept the stored dips)', withDips ? '(approximate: inferred dispatch window)' : '', `stored [${describe(stored)}] -> [${describe(rebuilt, 'ImportPrice', 'ExportPrice')}]`);
     counts.rebuilt++;
     if (apply) {
       const res = await fetch(`${API}/battery-pricing?houseId=${encodeURIComponent(house)}&date=${date}`, {
