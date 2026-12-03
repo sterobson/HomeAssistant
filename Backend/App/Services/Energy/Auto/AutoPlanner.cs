@@ -142,7 +142,7 @@ public static class AutoPlanner
             return new AutoPlan([], 0);
         }
 
-        // Energy left at the end is worth what it would cost to buy back at the cheapest price seen (on Intelligent
+        // Energy left at the end is worth what using it would save at the cheapest price seen (on Intelligent
         // Octopus Go the next night always comes within a day). Valuing it at the last slot's price instead, often the
         // peak, made the plan hoard charge to the end and even buy at the peak to do so.
         double terminalPence = TerminalPencePerKwh(slots, battery);
@@ -176,8 +176,18 @@ public static class AutoPlanner
                 foreach (AutoAction action in allowed)
                 {
                     Outcome o = Simulate(slot, battery, soc, action, rebuyPence);
-                    int next = Math.Clamp((int)Math.Round(o.SocEnd / StepKwh), 0, levels - 1);
-                    costAfter[(int)action] = o.DecisionPence + value[t + 1, next, (int)action];
+
+                    // The charge a slot ends on is rarely a whole step. The cost ahead is read between the two steps either side of
+                    // it (it is close to a straight line there), not at the nearer one: rounding gave away or took up to half a
+                    // step (0.05 kWh, ~1.2p at 25p) with the action, enough to outweigh the losses of charging or the quarter
+                    // penny between using charge and keeping it, and the plan took whichever way the rounding paid
+                    // (2026-12-03, FlatPriceTests: it held full while the house imported, and bought a little to do so).
+                    double position = Math.Clamp(o.SocEnd / StepKwh, 0, levels - 1);
+                    int lower = Math.Max(0, Math.Min((int)Math.Floor(position), levels - 2));
+                    int upper = Math.Min(lower + 1, levels - 1);
+                    double fraction = position - lower;
+                    costAfter[(int)action] = o.DecisionPence
+                        + (value[t + 1, lower, (int)action] * (1 - fraction)) + (value[t + 1, upper, (int)action] * fraction);
                 }
 
                 for (int p = 0; p < Actions.Length; p++)
@@ -252,11 +262,22 @@ public static class AutoPlanner
         (TerminalPencePerKwh(slots, battery) - 0.25) / battery.DischargeEfficiency;
 
     /// <summary>
-    /// What a kWh left in the battery at the end of the plan is counted as worth: what it costs to buy at the cheapest
-    /// price seen, less a quarter penny, so charging just to hold charge is a small loss rather than a tie.
+    /// What a kWh left in the battery at the end of the plan is counted as worth: what using it would save at the
+    /// cheapest import price seen (what comes out of the battery, at that price), less a quarter penny, so using it
+    /// is never worse than keeping it and charging just to hold charge is a loss, never a tie.
+    /// <para>
+    /// It used to be what the kWh costs to buy at that price (the price over the charging efficiency). That is the
+    /// right ceiling, but it is not a value: a bought kWh comes out only at the discharge efficiency, so it is worth
+    /// more at the end of the plan than anything it can ever save. On flat prices that made keeping charge beat using
+    /// it: 26.7p a kWh held against 24.3p saved at 25.6p import, so the plan held whatever it had (and, helped by the
+    /// rounding of the 0.1 kWh grid, bought a little to hold at full) while the house imported at the full rate
+    /// (2026-12-03, <c>FlatPriceTests</c>). The use value is always the lower of the two, since the two efficiencies
+    /// multiply to under 1, so it is the one that is right to use. On Intelligent Go the cheapest price is 7.6p, so this
+    /// moves the end value from 7.8p to 7.0p a kWh.
+    /// </para>
     /// </summary>
     public static double TerminalPencePerKwh(IReadOnlyList<AutoSlot> slots, AutoBattery battery) =>
-        slots.Count == 0 ? 0 : (slots.Min(s => s.ImportPence) / battery.ChargeEfficiency) - 0.25;
+        slots.Count == 0 ? 0 : (slots.Min(s => s.ImportPence) * battery.DischargeEfficiency) - 0.25;
 
     /// <summary>The plan's cost less what the charge it leaves is worth: what the planner makes smallest.</summary>
     public static double NetCostPence(AutoPlan plan, IReadOnlyList<AutoSlot> slots, AutoBattery battery) =>
