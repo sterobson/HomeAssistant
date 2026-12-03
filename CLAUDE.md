@@ -1200,8 +1200,9 @@ Where each reads from:
 - Prices (`pricesMissing`): `BatteryControlService.GetPriceFacts()`, its cached price slots for today and tomorrow (a fetch that finds
   nothing leaves none; a rate missing on one side carries the last one that day had, or leaves the slot out, and is **never priced 0**
   since 2026-12-03, built not deployed: before that a failed export fetch put 0p export on the page and in the plan for up to an hour,
-  HOME-ASSISTANT.md gotcha 48; `OctopusReader` keeps its last good rates over a failed fetch and asks again after 5 minutes, and a
-  day with a side missing is not pushed), judged by the pure `PriceHealth`: no slots, nothing covering now,
+  HOME-ASSISTANT.md gotcha 48; `OctopusReader` keeps its last good rates over a failed fetch and asks again after 5 minutes, the controller asks again after 5
+  minutes while it has no slots, the Auto planner makes no plan from no prices, a day with a side missing is not pushed, and the page
+  ignores a stored day whose export or import is 0 throughout), judged by the pure `PriceHealth`: no slots, nothing covering now,
   NaN/infinite/impossible (> 200p or < -100p), every price on a side ≤ 0 for the rest of the day, or an **exact** zero for 2 h or more.
   **Negative prices are genuine** (Agile) and never flagged. Tomorrow is due from 17:00; it must last 15 minutes; an import-side problem
   **breaks through quiet hours** (the overnight cheap-window charge cannot be planned); reminder 12 h; "Prices are back" when it clears.

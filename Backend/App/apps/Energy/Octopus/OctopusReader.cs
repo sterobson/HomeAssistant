@@ -182,13 +182,15 @@ public class OctopusReader : IElectricityRatesReader
         }
 
         string requestUri = $"https://api.octopus.energy/v1/accounts/{_configuration.AccountId}/";
-        HttpRequestMessage request = new(HttpMethod.Get, requestUri);
 
         // Basic Auth: username is _token, password is empty
         string authValue = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{_configuration?.Token}:"));
-        request.Headers.Authorization = new AuthenticationHeaderValue("Basic", authValue);
-
-        using HttpResponseMessage response = await _httpClient.SendAsync(request);
+        using HttpResponseMessage response = await SendWithRetriesAsync(() =>
+        {
+            HttpRequestMessage request = new(HttpMethod.Get, requestUri);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Basic", authValue);
+            return request;
+        });
         if (!response.IsSuccessStatusCode)
         {
             return null;
@@ -252,22 +254,11 @@ public class OctopusReader : IElectricityRatesReader
         string periodTo = to.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'");
         string requestUri = $"https://api.octopus.energy/v1/products/{productCode}/electricity-tariffs/{tariffCode}/{rateType}/?period_from={periodFrom}&period_to={periodTo}&page_size=1500";
 
-        // Octopus's public API answers 410 Gone, 429 or a 5xx for a request that works a moment later (about 1 in 5; HOME-ASSISTANT.md
-        // gotcha 46), so those are asked again, briefly, before a fetch is given up on. Anything else (a 404 for an endpoint a tariff
-        // does not have) is an answer.
-        HttpResponseMessage response = await SendAsync(requestUri);
-        for (int retry = 1; retry <= _transientRetries && IsTransient(response.StatusCode); retry++)
-        {
-            response.Dispose();
-            await Task.Delay(TimeSpan.FromMilliseconds(_transientRetryDelayMs * retry));
-            response = await SendAsync(requestUri);
-        }
-
-        using HttpResponseMessage final = response;
-        if (!final.IsSuccessStatusCode)
+        using HttpResponseMessage response = await SendWithRetriesAsync(() => new HttpRequestMessage(HttpMethod.Get, requestUri));
+        if (!response.IsSuccessStatusCode)
             return null;
 
-        string json = await final.Content.ReadAsStringAsync();
+        string json = await response.Content.ReadAsStringAsync();
         JsonSerializerOptions options = new()
         {
             PropertyNameCaseInsensitive = true
@@ -282,6 +273,21 @@ public class OctopusReader : IElectricityRatesReader
     private static bool IsTransient(HttpStatusCode status) =>
         status == HttpStatusCode.Gone || status == HttpStatusCode.TooManyRequests || (int)status >= 500;
 
-    private Task<HttpResponseMessage> SendAsync(string requestUri) =>
-        _httpClient.SendAsync(new HttpRequestMessage(HttpMethod.Get, requestUri));
+    /// <summary>
+    /// Octopus's public API answers 410 Gone, 429 or a 5xx for a request that works a moment later (about 1 in 5; HOME-ASSISTANT.md
+    /// gotcha 46), so those are asked again, briefly, before a call is given up on. Anything else (a 404 for an endpoint a tariff
+    /// does not have) is an answer. The caller disposes the response.
+    /// </summary>
+    private async Task<HttpResponseMessage> SendWithRetriesAsync(Func<HttpRequestMessage> makeRequest)
+    {
+        HttpResponseMessage response = await _httpClient.SendAsync(makeRequest());
+        for (int retry = 1; retry <= _transientRetries && IsTransient(response.StatusCode); retry++)
+        {
+            response.Dispose();
+            await Task.Delay(TimeSpan.FromMilliseconds(_transientRetryDelayMs * retry));
+            response = await _httpClient.SendAsync(makeRequest());
+        }
+
+        return response;
+    }
 }

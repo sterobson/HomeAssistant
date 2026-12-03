@@ -3,6 +3,9 @@ using HomeAssistant.apps.Energy.Octopus;
 using HomeAssistant.Devices.Meters;
 using HomeAssistant.Services;
 using HomeAssistant.Services.Energy;
+using HomeAssistant.Services.Energy.Auto;
+using Microsoft.Extensions.Logging;
+using NetDaemon.HassModel;
 using HomeAssistant.Shared;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
@@ -16,9 +19,10 @@ namespace HomeAssistant.Tests;
 
 /// <summary>
 /// 2026-12-02, 20:59 UTC: Octopus's export-rate call failed during the reader's half-hourly refresh. The reader replaced its good
-/// export rates with an empty set and kept it for 30 minutes, so the battery controller held 0p export from 20:59 to 21:39, a
-/// "prices missing" push notification went out at 21:15, and the hourly push at 21:29 stored 0p export for that day, the next
-/// and the one after, until the push an hour later put the real 12p back. Kevin's house, which runs the same code, saw it too.
+/// export rates with an empty set and kept it for 30 minutes, so the battery controller held 0p export from 20:59 to 21:39 and a
+/// "prices missing" push notification went out at 21:15. The hourly push logged at 21:29:33 (one second before the cache was due) is
+/// inferred, from timing, to have stored 0p export for that day, the next and the one after, until the push an hour later put the
+/// real 12p back. Kevin's house, which runs the same code, reported the same; his logs were not reachable.
 /// A rate that is not known must never be priced as 0: these pin each place that used to do it.
 /// </summary>
 [TestClass]
@@ -228,6 +232,28 @@ public sealed class MissingRatesTests
         List<PricingSlot> result = BatteryControlService.ApplyRateOverride([], 630, 660, 7.6);
 
         result.ShouldBeEmpty();
+    }
+
+    // ---- The planner: no prices is no plan ----
+
+    [TestMethod]
+    public async Task WithNoPrices_TheAutoPlannerMakesNoPlan_InsteadOfPlanningAgainstFreePower()
+    {
+        // PriceAt answers (0, 0) for an empty list: a plan from it charges the battery from the grid all day.
+        ISunlightForecast sunlight = Substitute.For<ISunlightForecast>();
+        sunlight.GetAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult<IReadOnlyDictionary<DateTime, double>?>(null));
+        IDeviceSettingsPersistenceService settings = Substitute.For<IDeviceSettingsPersistenceService>();
+        settings.GetSettingsAsync().Returns(Task.FromResult<DeviceSettingsDto?>(new DeviceSettingsDto()));
+        FakeTimeProvider time = new();
+        DateTimeOffset noon = new(2026, 12, 2, 12, 10, 0, TimeSpan.Zero);
+        time.SetSpecificDateTime(noon);
+        AutoPlanService sut = new(sunlight, Substitute.For<IEnergyHistoryApiClient>(),
+            new HistoryService(new HomeAssistantConfiguration(), Substitute.For<ILogger<HistoryService>>()),
+            Substitute.For<IHaContext>(), settings, new WebSynchronisationConfiguration(), time, Substitute.For<ILogger<AutoPlanService>>());
+        AutoPlanRequest request = new(noon, 50, AutoAction.SelfUse, 20, [], [], _ => new SlotRule.Free(), false, 20.4, 3680, 5, 8);
+
+        (await sut.GetPlanAsync(request, force: true)).ShouldBeNull();
+        (await sut.GetProjectionAsync(request, force: true)).ShouldBeNull();
     }
 
     // ---- The month backfill: a side with no history leaves the day out ----

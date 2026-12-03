@@ -358,6 +358,46 @@ public sealed class BatteryControlServiceTests
     }
 
     [TestMethod]
+    public async Task WithNoPriceSlots_TheRatesAreAskedForAgainAfterFiveMinutes_NotThirty()
+    {
+        // 2026-12-02: with a side's rates missing there are no slots (never a price of 0), and the half-hourly refresh left the
+        // battery without prices for 30 to 40 minutes. It now asks again after 5.
+        ServiceProvider serviceProvider = GetServiceProvider();
+        BatteryControlService sut = serviceProvider.GetRequiredService<BatteryControlService>();
+        FakeTimeProvider timeProvider = serviceProvider.GetRequiredService<FakeTimeProvider>();
+        timeProvider.SetSpecificDateTime(new DateTimeOffset(2025, 1, 15, 14, 0, 0, TimeSpan.Zero));
+
+        List<EnergyRate> Flat(double pence) =>
+        [
+            new EnergyRate { StartTimeUtc = new DateTime(2025, 1, 13, 0, 0, 0, DateTimeKind.Utc), EndTimeUtc = new DateTime(2025, 1, 20, 0, 0, 0, DateTimeKind.Utc), RateIncVat = pence }
+        ];
+
+        IElectricityRatesReader ratesReader = serviceProvider.GetRequiredService<IElectricityRatesReader>();
+        ratesReader.GetElectricityImportRatesAsync(Arg.Any<DateTime>(), Arg.Any<DateTime>()).Returns(Flat(29));
+        ratesReader.GetElectricityExportRatesAsync(Arg.Any<DateTime>(), Arg.Any<DateTime>()).Returns(new List<EnergyRate>());
+
+        await sut.RefreshRatesAsync();
+        sut.GetPriceFacts().Today.ShouldBeEmpty();
+
+        // Three minutes on: not asked again. Six minutes on, with the export rates back: asked, and there are slots.
+        ratesReader.GetElectricityExportRatesAsync(Arg.Any<DateTime>(), Arg.Any<DateTime>()).Returns(Flat(12));
+        sut.LastRatesRefreshUtc = DateTime.UtcNow.AddMinutes(-3);
+        await sut.RefreshRatesIfStaleAsync();
+        sut.GetPriceFacts().Today.ShouldBeEmpty();
+
+        sut.LastRatesRefreshUtc = DateTime.UtcNow.AddMinutes(-6);
+        await sut.RefreshRatesIfStaleAsync();
+        sut.GetPriceFacts().Today.ShouldNotBeEmpty();
+        sut.GetPriceFacts().Today.ShouldAllBe(p => p.Export == 12 && p.Import == 29);
+
+        // With prices, six minutes is nothing: the refresh waits its 30.
+        ratesReader.ClearReceivedCalls();
+        sut.LastRatesRefreshUtc = DateTime.UtcNow.AddMinutes(-6);
+        await sut.RefreshRatesIfStaleAsync();
+        await ratesReader.DidNotReceive().GetElectricityImportRatesAsync(Arg.Any<DateTime>(), Arg.Any<DateTime>());
+    }
+
+    [TestMethod]
     public async Task ReactToRateChangeAsync_NullRate_FallsBackToFullResolution()
     {
         // Arrange

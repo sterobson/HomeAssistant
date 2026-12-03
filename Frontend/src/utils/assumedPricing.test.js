@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { assumedPricingNote, assumedSourceDays, cheapWindows, priceBandsForDays, pricingForDay, publishedKey, shortDateLabel } from './assumedPricing.js'
+import { assumedPricingNote, assumedSourceDays, cheapWindows, hasUsablePrices, priceBandsForDays, pricingForDay, publishedKey, shortDateLabel } from './assumedPricing.js'
 
 // Intelligent Octopus Go as the app stores a day: 7.6p to 05:30, 35.6p to 23:30, 7.6p after
 const IOG = [
@@ -193,5 +193,31 @@ describe('the notes', () => {
 
   it('has no note for a day with its own prices', () => {
     expect(assumedPricingNote('2026-12-03', null)).toBe('')
+  })
+})
+
+// 2026-12-02: a failed export fetch had the app store 0p export for the day. Such a day is not prices to draw.
+describe('a day whose export (or import) is zero throughout', () => {
+  const ZERO_EXPORT = IOG.map(point => ({ ...point, exportPrice: 0 }))
+  const ZERO_IMPORT = IOG.map(point => ({ ...point, importPrice: 0 }))
+
+  it('is not usable, but a lone zero slot, a negative price and a normal day are', () => {
+    expect(hasUsablePrices(ZERO_EXPORT)).toBe(false)
+    expect(hasUsablePrices(ZERO_IMPORT)).toBe(false)
+    expect(hasUsablePrices([])).toBe(false)
+    expect(hasUsablePrices(undefined)).toBe(false)
+    expect(hasUsablePrices(IOG)).toBe(true)
+    expect(hasUsablePrices([IOG[0], { ...IOG[1], exportPrice: 0 }, IOG[2]])).toBe(true)
+    expect(hasUsablePrices(IOG.map(point => ({ ...point, exportPrice: -3 })))).toBe(true)
+  })
+
+  it('shows no prices for today, rather than 0p export', async () => {
+    expect(await pricingForDay('2026-12-02', '2026-12-02', apiWith({ '2026-12-02': ZERO_EXPORT }))).toBeNull()
+  })
+
+  it('shows a later day as a repeat of the last good day, marked as assumed, not as its own 0p', async () => {
+    const found = await pricingForDay('2026-12-04', '2026-12-02', apiWith({ '2026-12-02': IOG, '2026-12-03': ZERO_EXPORT, '2026-12-04': ZERO_EXPORT }))
+    expect(found.assumedFrom).toBe('2026-12-02')
+    expect(found.points).toEqual(IOG)
   })
 })

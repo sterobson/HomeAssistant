@@ -335,6 +335,15 @@ internal class AutoPlanService : IAutoPlanService
     private async Task<(List<AutoSlot> Slots, List<double>? CarKwh, TimeZoneInfo Zone, ForecastFactors Factors)> BuildSlotsAsync(AutoPlanRequest request, int days, bool includeExpectedCar)
     {
         TimeZoneInfo zone = _timeProvider.LocalTimeZone;
+
+        // No prices is no plan. PriceAt answers (0, 0) for an empty list, which would plan against power that is free all day
+        // and charge the battery from the grid. Prices are empty while Octopus's rates are not known (a cold start whose
+        // fetch failed, and since 2026-12-03 a day with only one side's rates), and the controller asks again within minutes.
+        if (request.Prices.Count == 0)
+        {
+            return ([], null, zone, ForecastFactors.Constants);
+        }
+
         if (request.Now - _historyReadAt >= HistoryInterval)
         {
             await ReadHistoryAsync(request.Now, zone);

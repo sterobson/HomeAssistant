@@ -34,17 +34,31 @@ export function assumedSourceDays(dateKey, todayKey) {
  */
 export async function pricingForDay(dateKey, todayKey, fetchDay) {
   const own = await fetchDay(dateKey)
-  if (own && Array.isArray(own.points) && own.points.length > 0) return { points: own.points, assumedFrom: null }
+  if (own && hasUsablePrices(own.points)) return { points: own.points, assumedFrom: null }
   for (const key of assumedSourceDays(dateKey, todayKey)) {
     // What is repeated is the published pattern: a live override (a smart-charge dispatch) is a one-off, and today, which has
     // one, is the day repeated while tomorrow's rates are not out. The app stores today's published rates beside its own prices
     // while it has an override on it; with none stored (no override, or an older app) the day's own are the published ones.
     const published = await Promise.resolve(fetchDay(publishedKey(key))).catch(() => null) // an extra, never a reason to show nothing
-    if (published && Array.isArray(published.points) && published.points.length > 0) return { points: published.points, assumedFrom: key }
+    if (published && hasUsablePrices(published.points)) return { points: published.points, assumedFrom: key }
     const source = await fetchDay(key)
-    if (source && Array.isArray(source.points) && source.points.length > 0) return { points: source.points, assumedFrom: key }
+    if (source && hasUsablePrices(source.points)) return { points: source.points, assumedFrom: key }
   }
   return null
+}
+
+/**
+ * Whether stored points are prices to draw. A side that is exactly 0 in every point is a rate that was not known, not a tariff:
+ * on 2026-12-02 an app whose export fetch had failed stored 0p export for the day (HOME-ASSISTANT.md gotcha 48). Such a day is
+ * treated as having no prices (so the page shows nothing, or a day repeated and marked as assumed, never a line at 0p). An older
+ * app, which Kevin's is until his website update, can still push it. Negative prices are real (Agile) and are not zero; a single
+ * zero slot is real too, and only a whole day of them is dropped.
+ * @param {Array<{ importPrice: number, exportPrice: number }>|undefined|null} points
+ */
+export function hasUsablePrices(points) {
+  if (!Array.isArray(points) || points.length === 0) return false
+  const everyZero = key => points.every(point => point?.[key] === 0)
+  return !everyZero('importPrice') && !everyZero('exportPrice')
 }
 
 /**
