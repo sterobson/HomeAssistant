@@ -1,6 +1,7 @@
 using HomeAssistant.Services.Energy.Overrides;
 using HomeAssistant.Services.Energy.Vpp;
 using HomeAssistant.Shared;
+using HomeAssistant.Shared.Energy;
 using NetDaemon.HassModel.Entities;
 using System.Collections.Generic;
 using System.Linq;
@@ -30,8 +31,11 @@ public record AutoPlanRequest(DateTimeOffset Now, double SocPercent, AutoAction?
 /// <paramref name="CarKwh"/> is, slot by slot (same order as <paramref name="Slots"/>), the energy the owner's expected car
 /// charging adds: already part of each slot's use, so the page can show it apart from the house. Null when no windows
 /// were set.
+/// <paramref name="DispatchPrices"/> are the stretches priced at a planned smart charge's rate (<see cref="DispatchPriceStretches"/>),
+/// published so the page can draw them before the stored prices gain the dip. Null when there are none.
 /// </summary>
-public record AutoProjection(IReadOnlyList<AutoSlot> Slots, AutoPlan Plan, DateTimeOffset MadeAt, IReadOnlyList<double>? CarKwh = null);
+public record AutoProjection(IReadOnlyList<AutoSlot> Slots, AutoPlan Plan, DateTimeOffset MadeAt, IReadOnlyList<double>? CarKwh = null,
+    IReadOnlyList<DispatchPriceDto>? DispatchPrices = null);
 
 public interface IAutoPlanService
 {
@@ -181,7 +185,7 @@ internal class AutoPlanService : IAutoPlanService
         await _lock.WaitAsync();
         try
         {
-            (List<AutoSlot> slots, _, TimeZoneInfo zone, ForecastFactors factors) = await BuildSlotsAsync(request, PlanDays, includeExpectedCar: false);
+            (List<AutoSlot> slots, _, TimeZoneInfo zone, ForecastFactors factors, _) = await BuildSlotsAsync(request, PlanDays, includeExpectedCar: false);
             if (slots.Count == 0)
             {
                 return null;
@@ -236,7 +240,7 @@ internal class AutoPlanService : IAutoPlanService
             try
             {
                 // The owner's expected car charging is in, as in the live projection.
-                (slots, carKwh, zone, factors) = await BuildSlotsAsync(request, ProjectionDays, includeExpectedCar: true);
+                (slots, carKwh, zone, factors, _) = await BuildSlotsAsync(request, ProjectionDays, includeExpectedCar: true);
             }
             finally
             {
@@ -283,14 +287,15 @@ internal class AutoPlanService : IAutoPlanService
             // Whether or not it works, not again before the next interval: a failing forecast must not be retried on
             // every battery reading.
             _projectedAt = request.Now;
-            (List<AutoSlot> slots, List<double>? carKwh, TimeZoneInfo zone, ForecastFactors factors) = await BuildSlotsAsync(request, ProjectionDays, includeExpectedCar: true);
+            (List<AutoSlot> slots, List<double>? carKwh, TimeZoneInfo zone, ForecastFactors factors, List<DispatchPriceDto> dispatchPrices) =
+                await BuildSlotsAsync(request, ProjectionDays, includeExpectedCar: true);
             if (slots.Count == 0)
             {
                 return LatestProjection;
             }
 
             AutoPlan plan = await PlanOnLargeStackAsync(slots, BatteryFor(request, factors), request.CapacityKwh * request.SocPercent / 100, request.CurrentAction, zone);
-            LatestProjection = new AutoProjection(slots, plan, request.Now, carKwh);
+            LatestProjection = new AutoProjection(slots, plan, request.Now, carKwh, dispatchPrices.Count > 0 ? dispatchPrices : null);
             return LatestProjection;
         }
         catch (Exception ex)
@@ -332,7 +337,7 @@ internal class AutoPlanService : IAutoPlanService
     }
 
     /// <summary>Reads what the forecasts need (the history hourly, the sunlight as cached) and builds the slots to the horizon. Call under the lock.</summary>
-    private async Task<(List<AutoSlot> Slots, List<double>? CarKwh, TimeZoneInfo Zone, ForecastFactors Factors)> BuildSlotsAsync(AutoPlanRequest request, int days, bool includeExpectedCar)
+    private async Task<(List<AutoSlot> Slots, List<double>? CarKwh, TimeZoneInfo Zone, ForecastFactors Factors, List<DispatchPriceDto> DispatchPrices)> BuildSlotsAsync(AutoPlanRequest request, int days, bool includeExpectedCar)
     {
         TimeZoneInfo zone = _timeProvider.LocalTimeZone;
 
@@ -341,7 +346,7 @@ internal class AutoPlanService : IAutoPlanService
         // fetch failed, and since 2026-12-03 a day with only one side's rates), and the controller asks again within minutes.
         if (request.Prices.Count == 0)
         {
-            return ([], null, zone, ForecastFactors.Constants);
+            return ([], null, zone, ForecastFactors.Constants, []);
         }
 
         if (request.Now - _historyReadAt >= HistoryInterval)
@@ -360,9 +365,10 @@ internal class AutoPlanService : IAutoPlanService
         List<UsageBoost> boosts = await ReadUsageBoostsAsync(request.Now);
         OverridePlan overrides = await ReadOverridesAsync(request.Now);
         ForecastFactors factors = await CurrentFactorsAsync();
+        List<(DateTimeOffset, DateTimeOffset)> dispatches = ReadPlannedDispatches();
         (List<AutoSlot> slots, List<double> carKwh) = BuildSlotsWithCar(request, zone, days, _pastSolar, _pastUse, _todaySolar, sunlight,
-            ReadPlannedDispatches(), expectedCar, boosts, overrides, factors);
-        return (slots, expectedCar is { Count: > 0 } ? carKwh : null, zone, factors);
+            dispatches, expectedCar, boosts, overrides, factors);
+        return (slots, expectedCar is { Count: > 0 } ? carKwh : null, zone, factors, DispatchPriceStretches.From(request, zone, slots, dispatches));
     }
 
     public async Task<DayForecastRecord?> GetRawDayForecastAsync(DateOnly day, DateTimeOffset now)

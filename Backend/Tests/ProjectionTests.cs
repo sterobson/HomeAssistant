@@ -538,6 +538,32 @@ public sealed class ProjectionTests
     }
 
     [TestMethod]
+    public async Task ThePlannedDispatchPrices_ArePublishedWithThePlan_WithOrWithoutAnAutoZone()
+    {
+        DispatchPriceDto stretch = new() { Start = "2026-12-02T19:00:00.0000000Z", End = "2026-12-02T21:00:00.0000000Z", ImportPence = 7.6 };
+        AutoProjection projection = TwoHourProjection() with { DispatchPrices = [stretch] };
+        (BatteryControlService sut, IBatteryDecisionApiClient decisions, _, _) = CreateController(projection, false, 15,
+            ManualZone(BatteryZoneAction.Import, 80, 60, 300));
+
+        await sut.SetBatteryState("unit test");
+
+        await decisions.Received().PostPlanAsync("TEST", Arg.Is<BatteryPlanDto>(p =>
+            p.Slots.Count == 0 && p.DispatchPrices.Count == 1 && p.DispatchPrices[0].ImportPence == 7.6
+            && p.DispatchPrices[0].Start == stretch.Start && p.DispatchPrices[0].End == stretch.End));
+    }
+
+    [TestMethod]
+    public async Task WithNoPlannedDispatch_NoDispatchPricesArePublished()
+    {
+        (BatteryControlService sut, IBatteryDecisionApiClient decisions, _, _) = CreateController(TwoHourProjection(), false, 15,
+            ManualZone(BatteryZoneAction.Import, 80, 60, 300));
+
+        await sut.SetBatteryState("unit test");
+
+        await decisions.Received().PostPlanAsync("TEST", Arg.Is<BatteryPlanDto>(p => p.Projection.Count == 2 && p.DispatchPrices.Count == 0));
+    }
+
+    [TestMethod]
     public async Task TheTuningStatus_IsPublishedWithThePlan_AndTheTuningIsRunOffTheControlPass()
     {
         ForecastTuningDto status = new() { Enabled = true, Tuned = true, UseFactor = 1.04, SolarSunnyFactor = 0.95, SolarDullFactor = 1.05, Days = 20 };

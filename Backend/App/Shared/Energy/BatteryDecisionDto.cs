@@ -85,6 +85,27 @@ public class BatteryPlanDto
     /// reported them. Linked into the Functions app, which stores it as it is: deploy it first or an older build drops it.
     /// </summary>
     public ForecastTuningDto? Tuning { get; set; }
+
+    /// <summary>
+    /// The stretches in the next 7 days that Octopus has planned a smart charge for and that the plan therefore prices below the
+    /// published rate (Intelligent Octopus Go bills the whole house at the night rate then), 2026-12-03. The stored prices gain such a
+    /// dip only once the live rate sensor flips, so the battery page draws these as a dashed "planned car charge" line until then.
+    /// Empty when none. Linked into the Functions app, which stores it as it is: deploy it first or an older build drops the field.
+    /// </summary>
+    public List<DispatchPriceDto> DispatchPrices { get; set; } = [];
+}
+
+/// <summary>A stretch the plan prices at a planned smart charge's import rate, for the battery page's price line.</summary>
+public class DispatchPriceDto
+{
+    /// <summary>ISO 8601 UTC.</summary>
+    public string Start { get; set; } = string.Empty;
+
+    /// <summary>ISO 8601 UTC.</summary>
+    public string End { get; set; } = string.Empty;
+
+    /// <summary>The import price the plan uses in the stretch, in pence per kWh.</summary>
+    public double ImportPence { get; set; }
 }
 
 /// <summary>
