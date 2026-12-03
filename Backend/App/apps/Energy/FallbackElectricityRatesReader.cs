@@ -43,6 +43,7 @@ internal class FallbackElectricityRatesReader : IElectricityRatesReader
     // Warn on the transition into "no import rates", not on every call - the callers poll every
     // few minutes. Cleared as soon as rates come back so a later regression is reported again.
     private bool _warnedNoImportRates;
+    private bool _warnedNoExportRates;
     private bool _loggedFallbackInUse;
 
     public FallbackElectricityRatesReader(
@@ -102,8 +103,20 @@ internal class FallbackElectricityRatesReader : IElectricityRatesReader
 
     public Task<EnergyRate> GetCurrentElectricityExportRateAsync() => _primary.GetCurrentElectricityExportRateAsync();
 
-    public Task<List<EnergyRate>> GetElectricityExportRatesAsync(DateTime from, DateTime to) =>
-        _primary.GetElectricityExportRatesAsync(from, to);
+    public async Task<List<EnergyRate>> GetElectricityExportRatesAsync(DateTime from, DateTime to)
+    {
+        List<EnergyRate> rates = await _primary.GetElectricityExportRatesAsync(from, to);
+        if (rates.Count > 0)
+        {
+            _warnedNoExportRates = false;
+        }
+        else
+        {
+            WarnNoExportRates($"{from:u} to {to:u}");
+        }
+
+        return rates;
+    }
 
     // OctopusReader returns a default-constructed rate when nothing matches.
     private static bool IsEmpty(EnergyRate rate) => rate.EndTimeUtc == default;
@@ -134,8 +147,22 @@ internal class FallbackElectricityRatesReader : IElectricityRatesReader
         _warnedNoImportRates = true;
         _logger.LogWarning(
             "No electricity import rates available for {Request}: Octopus REST returned none and Home Assistant has no " +
-            "octopus_energy import rate events. Import price will be treated as 0p/kWh, so battery planning and stored " +
-            "pricing are unreliable until this is fixed",
+            "octopus_energy import rate events. A day without import rates is left out of the plan and of the stored " +
+            "prices (never priced at 0p/kWh) until this is fixed",
+            what);
+    }
+
+    private void WarnNoExportRates(string what)
+    {
+        if (_warnedNoExportRates)
+        {
+            return;
+        }
+
+        _warnedNoExportRates = true;
+        _logger.LogWarning(
+            "No electricity export rates available for {Request}: Octopus REST returned none. A day without export rates " +
+            "is left out of the plan and of the stored prices (never priced at 0p/kWh) until they are back",
             what);
     }
 }

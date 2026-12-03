@@ -1,5 +1,6 @@
 ﻿using System.Collections.Generic;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
@@ -16,8 +17,17 @@ public class OctopusReader : IElectricityRatesReader
     private readonly SemaphoreSlim _semaphore = new(1, 1);
     private OctopusTariffRates _importRates = new();
     private OctopusTariffRates _exportRates = new();
-    private DateTime _lastRefresh;
     private const int _refreshIntervalMinutes = 30;
+
+    // After a refresh in which any side came back with nothing, the next try is this soon rather than in 30 minutes.
+    private const int _retryAfterFailureMinutes = 5;
+
+    private DateTime _nextRefreshUtc = DateTime.MinValue;
+
+    // The tariff each side's cached rates were fetched for. A fetch that fails or comes back empty keeps the rates already
+    // held for the SAME tariff (they are still Octopus's published rates), but never those of a tariff the account has left.
+    private string _importCachedFor = string.Empty;
+    private string _exportCachedFor = string.Empty;
 
     // How far back the cache reaches. A week, because the energy history backfill re-prices the last seven days
     // from these rates wherever the Home Assistant rate sensor was unavailable (EnergyRateHistoryReader). Ten days
@@ -35,12 +45,18 @@ public class OctopusReader : IElectricityRatesReader
     }
 
     // Internal so DI keeps resolving the public constructor; tests pin the zone to cover BST and GMT.
-    internal OctopusReader(HttpClient httpClient, OctopusConfiguration configuration, TimeZoneInfo timeZone)
+    internal OctopusReader(HttpClient httpClient, OctopusConfiguration configuration, TimeZoneInfo timeZone, TimeProvider? timeProvider = null)
     {
         _httpClient = httpClient;
         _configuration = configuration;
         _timeZone = timeZone;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
+
+    // Only the refresh schedule reads it (so a test can move the clock past the cache); the rates themselves are judged against the real clock.
+    private readonly TimeProvider _timeProvider;
+
+    private DateTime Now() => _timeProvider.GetUtcNow().UtcDateTime;
 
     public async Task<EnergyRate> GetCurrentElectricityImportRateAsync()
     {
@@ -86,7 +102,7 @@ public class OctopusReader : IElectricityRatesReader
         await _semaphore.WaitAsync();
         try
         {
-            if (_lastRefresh.AddMinutes(_refreshIntervalMinutes) > DateTime.UtcNow)
+            if (_nextRefreshUtc > Now())
             {
                 return;
             }
@@ -94,6 +110,7 @@ public class OctopusReader : IElectricityRatesReader
             AccountInfo? result = await GetAccountInfoAsync();
             if (result == null)
             {
+                _nextRefreshUtc = Now().AddMinutes(_retryAfterFailureMinutes);
                 return;
             }
 
@@ -103,13 +120,16 @@ public class OctopusReader : IElectricityRatesReader
             ElectricityMeterPoint importMeterPoint = currentProperty.ElectricityMeterPoints.FirstOrDefault(m => !m.IsExport) ?? new();
             Agreement importAgreement = importMeterPoint.Agreements.LastOrDefault(a => a.ValidFrom < DateTime.UtcNow && (a.ValidTo == null || a.ValidTo > DateTime.UtcNow)) ?? new();
 
+            bool complete = true;
+
             string importTariffCode = importAgreement.TariffCode;
             if (!string.IsNullOrEmpty(importTariffCode))
             {
                 string[] importTariffCodeParts = importTariffCode.Split('-');
                 string importProductCode = string.Join('-', importTariffCodeParts[2..^1]);
-                OctopusTariffRates importRatesResult = await GetTariffRatesAsync(importProductCode, importTariffCode, allowFourRate: true) ?? new();
-                _importRates = importRatesResult;
+                OctopusTariffRates? fetched = await GetTariffRatesAsync(importProductCode, importTariffCode, allowFourRate: true);
+                (_importRates, _importCachedFor, bool gotImport) = Keep(_importRates, _importCachedFor, fetched, importTariffCode);
+                complete &= gotImport;
             }
 
             // Export meter point
@@ -121,17 +141,37 @@ public class OctopusReader : IElectricityRatesReader
             {
                 string[] exportTariffCodeParts = exportTariffCode.Split('-');
                 string exportProductCode = string.Join('-', exportTariffCodeParts[2..^1]);
-                OctopusTariffRates exportRatesResult = await GetTariffRatesAsync(exportProductCode, exportTariffCode, allowFourRate: false) ?? new();
-                _exportRates = exportRatesResult;
+                OctopusTariffRates? fetched = await GetTariffRatesAsync(exportProductCode, exportTariffCode, allowFourRate: false);
+                (_exportRates, _exportCachedFor, bool gotExport) = Keep(_exportRates, _exportCachedFor, fetched, exportTariffCode);
+                complete &= gotExport;
             }
 
-            _lastRefresh = DateTime.UtcNow;
+            _nextRefreshUtc = Now().AddMinutes(complete ? _refreshIntervalMinutes : _retryAfterFailureMinutes);
         }
         finally
         {
             _semaphore.Release();
         }
 
+    }
+
+    /// <summary>
+    /// What a side's cache becomes after a fetch. A fetch that failed (null) or came back with no rates must not replace
+    /// rates already held for the same tariff: it used to, and one failed export call at 20:59 UTC on 2026-12-02 made the
+    /// reader answer "no export rates" for half an hour, which the controller and the push service priced as 0p
+    /// (HOME-ASSISTANT.md gotcha 48). A different tariff takes whatever it gets, empty included, so rates of a tariff the
+    /// account has left are not served as the new one's. The last value says whether the fetch itself gave rates.
+    /// </summary>
+    private static (OctopusTariffRates Rates, string CachedFor, bool Fetched) Keep(
+        OctopusTariffRates current, string cachedFor, OctopusTariffRates? fetched, string tariffCode)
+    {
+        bool gaveRates = fetched?.Results.Count > 0;
+        if (gaveRates || cachedFor != tariffCode)
+        {
+            return (fetched ?? new OctopusTariffRates(), tariffCode, gaveRates);
+        }
+
+        return (current, cachedFor, false);
     }
 
     private async Task<AccountInfo?> GetAccountInfoAsync()
@@ -211,13 +251,23 @@ public class OctopusReader : IElectricityRatesReader
         string periodFrom = from.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'");
         string periodTo = to.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'");
         string requestUri = $"https://api.octopus.energy/v1/products/{productCode}/electricity-tariffs/{tariffCode}/{rateType}/?period_from={periodFrom}&period_to={periodTo}&page_size=1500";
-        HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Get, requestUri);
 
-        using HttpResponseMessage response = await _httpClient.SendAsync(request);
-        if (!response.IsSuccessStatusCode)
+        // Octopus's public API answers 410 Gone, 429 or a 5xx for a request that works a moment later (about 1 in 5; HOME-ASSISTANT.md
+        // gotcha 46), so those are asked again, briefly, before a fetch is given up on. Anything else (a 404 for an endpoint a tariff
+        // does not have) is an answer.
+        HttpResponseMessage response = await SendAsync(requestUri);
+        for (int retry = 1; retry <= _transientRetries && IsTransient(response.StatusCode); retry++)
+        {
+            response.Dispose();
+            await Task.Delay(TimeSpan.FromMilliseconds(_transientRetryDelayMs * retry));
+            response = await SendAsync(requestUri);
+        }
+
+        using HttpResponseMessage final = response;
+        if (!final.IsSuccessStatusCode)
             return null;
 
-        string json = await response.Content.ReadAsStringAsync();
+        string json = await final.Content.ReadAsStringAsync();
         JsonSerializerOptions options = new()
         {
             PropertyNameCaseInsensitive = true
@@ -225,4 +275,13 @@ public class OctopusReader : IElectricityRatesReader
 
         return JsonSerializer.Deserialize<OctopusTariffRates>(json, options);
     }
+
+    private const int _transientRetries = 2;
+    private const int _transientRetryDelayMs = 300;
+
+    private static bool IsTransient(HttpStatusCode status) =>
+        status == HttpStatusCode.Gone || status == HttpStatusCode.TooManyRequests || (int)status >= 500;
+
+    private Task<HttpResponseMessage> SendAsync(string requestUri) =>
+        _httpClient.SendAsync(new HttpRequestMessage(HttpMethod.Get, requestUri));
 }

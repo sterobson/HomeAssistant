@@ -4,6 +4,7 @@ using HomeAssistant.Shared;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reactive.Concurrency;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace HomeAssistant.Services.Energy;
@@ -90,12 +91,29 @@ internal class ElectricityRatePushService
                 dates.Add(date);
             }
 
+            int pushed = 0;
+            bool todayPushed = true;
             foreach (DateTime date in dates)
             {
-                await PushPricingForDateAsync(date);
+                bool done = await PushPricingForDateAsync(date);
+                if (done)
+                {
+                    pushed++;
+                }
+                else if (date == dates[0])
+                {
+                    todayPushed = false;
+                }
             }
 
-            _logger.LogInformation("Pushed pricing data for {Count} dates", dates.Count);
+            _logger.LogInformation("Pushed pricing data for {Count} of {Total} dates", pushed, dates.Count);
+
+            // Today has to be there (tomorrow's and the day after's often are not, yet), so when it was left out because a side was
+            // missing the push is tried again soon, not at the next hour: the reader itself asks Octopus again after 5 minutes.
+            if (!todayPushed)
+            {
+                ScheduleRetryOfToday();
+            }
         }
         catch (Exception ex)
         {
@@ -103,7 +121,28 @@ internal class ElectricityRatePushService
         }
     }
 
-    internal async Task PushPricingForDateAsync(DateTime date)
+    /// <summary>How long after a push that had to leave today out the next one is tried (the reader retries a failed Octopus fetch after 5 minutes).</summary>
+    internal TimeSpan RetryDelay { get; set; } = TimeSpan.FromMinutes(5);
+
+    private int _retryPending;
+
+    private void ScheduleRetryOfToday()
+    {
+        if (Interlocked.Exchange(ref _retryPending, 1) == 1)
+        {
+            return;
+        }
+
+        _ = Task.Delay(RetryDelay).ContinueWith(async _ =>
+        {
+            Interlocked.Exchange(ref _retryPending, 0);
+            if (_shutdownService.ShutdownToken.IsCancellationRequested) return;
+            await PushScheduledPricingAsync();
+        });
+    }
+
+    /// <summary>Pushes one day's prices. False when there was nothing to push (a side has no rates), so the stored day is as it was.</summary>
+    internal async Task<bool> PushPricingForDateAsync(DateTime date)
     {
         DateTime dayStart = date.Date;
         DateTime dayEnd = dayStart.AddDays(1);
@@ -115,6 +154,18 @@ internal class ElectricityRatePushService
         List<EnergyRate> exportRates = await _ratesReader.GetElectricityExportRatesAsync(dayStartUtc, dayEndUtc);
 
         List<PricingSlot> apiSlots = PricingSlot.FromEnergyRatesExact(importRates, exportRates, date);
+
+        // A day with no usable prices (a side not published yet, or one that failed to load) is not pushed: the page keeps
+        // what it has, and the stored rows are never overwritten with a price of 0. On 2026-12-02 an export fetch that
+        // failed at 20:59 UTC was pushed as 0p export at 21:29 and showed until the next push an hour later.
+        if (apiSlots.Count == 0)
+        {
+            LogLevel level = date.Date <= _timeProvider.GetLocalNow().Date ? LogLevel.Warning : LogLevel.Information;
+            _logger.Log(level,
+                "Not pushing prices for {Date}: {Import} import and {Export} export rates are known, and a day needs both",
+                date.ToString("yyyy-MM-dd"), importRates.Count, exportRates.Count);
+            return false;
+        }
 
         // For today, merge sensor history (past/current) with API forecasts (future)
         DateTime now = _timeProvider.GetLocalNow().DateTime;
@@ -165,6 +216,7 @@ internal class ElectricityRatePushService
         await _pricingApiClient.PostPricingAsync(_configuration.HouseId, dateStr, slots);
 
         _logger.LogDebug("Pushed {Count} pricing slots for {Date}", slots.Count, dateStr);
+        return true;
     }
 
     /// <summary>

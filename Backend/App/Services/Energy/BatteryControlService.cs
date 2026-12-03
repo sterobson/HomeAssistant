@@ -1827,6 +1827,13 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     internal static List<PricingSlot> ApplyRateOverride(
         List<PricingSlot> slots, int startMinutes, int endMinutes, double sensorImportRate)
     {
+        // With no published slots there is nothing to lay a rate over, and building slots from nothing would price the
+        // export (and the rate the override reverts to) at 0: leave it, the next refresh brings the published rates.
+        if (slots.Count == 0)
+        {
+            return slots;
+        }
+
         // Capture published rates as values before any mutations to avoid
         // the reference bug where publishedAtEnd and existingAtStart are the same object
         double exportAtStart = slots

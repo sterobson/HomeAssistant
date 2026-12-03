@@ -237,12 +237,16 @@ public sealed class ImportRatesFallbackTests
         (await f.Sut.GetElectricityExportRatesAsync(DayStartUtc, DayStartUtc.AddDays(1))).Single().RateIncVat.ShouldBe(12);
         (await f.Sut.GetCurrentElectricityExportRateAsync()).RateIncVat.ShouldBe(12);
 
-        // And an empty export result is not this class's business: no HA call, no import warning.
+        // And an empty export result never goes to Home Assistant (the fallback is import-only) and is not an import problem;
+        // it is said once, as an export one, until export rates come back (2026-12-02: a failed export fetch went unremarked).
         f.Primary.GetElectricityExportRatesAsync(Arg.Any<DateTime>(), Arg.Any<DateTime>()).Returns([]);
+        (await f.Sut.GetElectricityExportRatesAsync(DayStartUtc, DayStartUtc.AddDays(1))).ShouldBeEmpty();
         (await f.Sut.GetElectricityExportRatesAsync(DayStartUtc, DayStartUtc.AddDays(1))).ShouldBeEmpty();
 
         f.HomeAssistant.ReceivedCalls().ShouldBeEmpty();
-        f.Logger.Warnings.ShouldBeEmpty();
+        f.Logger.Warnings.Count.ShouldBe(1);
+        f.Logger.Warnings[0].ShouldContain("export rates");
+        f.Logger.Warnings[0].ShouldNotContain("import");
     }
 
     // ---- Helpers ----

@@ -22,9 +22,10 @@ public record PriceProblem(string Day, bool Import, bool Export, string Descript
 
 /// <summary>
 /// Is the battery planning with usable prices (owner, 2026-12-02: "a notification if we don't have import or export prices,
-/// so they are zero, or null, or NaN")? Pure. The battery controller builds its price slots from Octopus's rates, and a rate
-/// that was missing becomes a slot priced <c>0</c> (<c>importRate?.RateIncVat ?? 0</c>), so "missing" and "zero" look alike
-/// by the time they are here; a failed fetch leaves no slots at all.
+/// so they are zero, or null, or NaN")? Pure. The battery controller builds its price slots from Octopus's rates. Until 2026-12-03 a rate
+/// that was missing became a slot priced <c>0</c>, so "missing" and "zero" looked alike by the time they were here (the 21:15 UTC
+/// alert on 2026-12-02 was a failed export fetch); now a missing side is carried or left out, so it shows up as no slots, or a
+/// slot starting late. The zero checks stay as the guard for a rate Octopus itself publishes as 0.
 ///
 /// What counts as bad, and what does not:
 /// <list type="bullet">
