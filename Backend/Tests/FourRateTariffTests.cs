@@ -310,8 +310,13 @@ public sealed class FourRateTariffTests
             DateTime endUtc = TimeZoneInfo.ConvertTimeToUtc(date.AddDays(1), TimeZoneInfo.Local);
 
             List<EnergyRate> imports = await sut.GetElectricityImportRatesAsync(startUtc, endUtc);
+            // A day needs both sides now (a missing one is no longer priced 0), so give it a flat export rate.
+            List<EnergyRate> exports =
+            [
+                new EnergyRate { StartTimeUtc = startUtc.AddDays(-1), EndTimeUtc = endUtc.AddDays(1), RateIncVat = 12 }
+            ];
             List<HomeAssistant.Services.Energy.PricingSlot> slots =
-                HomeAssistant.Services.Energy.PricingSlot.FromEnergyRatesExact(imports, [], date);
+                HomeAssistant.Services.Energy.PricingSlot.FromEnergyRatesExact(imports, exports, date);
 
             // 00:00 (still the night rate), 05:30 (day starts), 23:30 (night starts).
             slots.Select(s => (s.TimeMinutes, s.ImportPrice))

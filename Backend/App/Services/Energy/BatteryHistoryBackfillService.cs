@@ -361,7 +361,7 @@ internal class BatteryHistoryBackfillService
     /// Each entry's new rate is captured directly at its change-time minute to avoid
     /// truncation errors from re-looking up rates at reconstructed timestamps.
     /// </summary>
-    private static List<PricingSlot> BuildPricingSlotsFromHistory(
+    internal static List<PricingSlot> BuildPricingSlotsFromHistory(
         IReadOnlyList<NumericHistoryEntry> importHistory,
         IReadOnlyList<NumericHistoryEntry> exportHistory,
         DateTime localMidnight,
@@ -369,6 +369,13 @@ internal class BatteryHistoryBackfillService
         DateTime toUtc,
         TimeZoneInfo localTimeZone)
     {
+        // A side with no history at all has no price, not a price of 0: the day is left out and its stored prices stay as
+        // they were. (FindRateAtTime answers 0 for an empty history, which would have written 0p over a whole month.)
+        if (importHistory.Count == 0 || exportHistory.Count == 0)
+        {
+            return [];
+        }
+
         // Sort both histories by timestamp to guarantee chronological order
         List<NumericHistoryEntry> sortedImport = importHistory.OrderBy(e => e.LastChanged).ToList();
         List<NumericHistoryEntry> sortedExport = exportHistory.OrderBy(e => e.LastChanged).ToList();

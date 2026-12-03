@@ -174,7 +174,7 @@
 <script setup>
 import { ref, computed, reactive, watch, onMounted, onUnmounted } from 'vue'
 import { pricingEventIsForDay, reconnectDetector } from '../utils/liveRefresh.js'
-import { assumedPricingNote, priceBandsForDays, pricingForDay, publishedKey } from '../utils/assumedPricing.js'
+import { assumedPricingNote, hasUsablePrices, priceBandsForDays, pricingForDay, publishedKey } from '../utils/assumedPricing.js'
 import ScenarioPanel from '../components/ScenarioPanel.vue'
 import ScenarioBanner from '../components/ScenarioBanner.vue'
 import { useBatteryScenario } from '../composables/useBatteryScenario.js'
@@ -382,7 +382,7 @@ function pruneDateCache(category) {
 }
 
 function mergePricingPoints(response) {
-  if (!response || !response.points || response.points.length === 0) return null
+  if (!response || !hasUsablePrices(response.points)) return null
   const points = [...response.points]
   const lastPoint = response.points[response.points.length - 1]
 
@@ -469,8 +469,8 @@ async function loadPricePattern() {
       batteryApi.getPricing(today), batteryApi.getPricing(tomorrow), batteryApi.getPricing(publishedKey(today)).catch(() => null)
     ])
     const next = {}
-    if (first?.points?.length > 0) next[today] = first.points
-    if (second?.points?.length > 0) next[tomorrow] = second.points
+    if (hasUsablePrices(first?.points)) next[today] = first.points
+    if (hasUsablePrices(second?.points)) next[tomorrow] = second.points
     pricePattern.value = next
     publishedPricePattern.value = firstPublished?.points?.length > 0 ? { [today]: firstPublished.points } : {}
   } catch {

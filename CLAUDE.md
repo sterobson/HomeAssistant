@@ -587,7 +587,7 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   `ReactToRateChangeAsync_ADispatchOverride_*`. Still not done: `BuildSlots` prices a whole half hour cheap if a dispatch
   touches any of it (`import = Math.Min(import, cheapest)`), which is harmless for the half-hour-aligned dispatches seen so far but would overprice a part-covered slot.
 - **A day Octopus has published only part of is completed from the day before** (2026-12-03, Kevin's plan: HOME-ASSISTANT.md
-  gotcha 48; built, tested, not deployed). Flux rates are out only to 02:00 the next morning, so "tomorrow" was one record, the
+  gotcha 49; built, tested, not deployed). Flux rates are out only to 02:00 the next morning, so "tomorrow" was one record, the
   day rate to 02:00, and `PricingSlot.FromEnergyRatesExact` turned it into one slot held to midnight: no 15.5p window and no 35.8p peak
   tomorrow or on any day the projection repeats, and the Auto plan (the one the controller follows) charged at 25.6p in the evening,
   "the cheapest time ahead", instead of waiting for the 02:00 window. `PricingSlot.UncoveredFrom` finds where each side (import,
@@ -1215,7 +1215,11 @@ Where each reads from:
   hands each day's readings to `DeviceBatteryLevelStore`; a cell is low when two daily readings in a row are ≤ 20%, and stays
   listed until over 30%.
 - Prices (`pricesMissing`): `BatteryControlService.GetPriceFacts()`, its cached price slots for today and tomorrow (a fetch that finds
-  nothing leaves none; a rate missing on one side is priced **0**), judged by the pure `PriceHealth`: no slots, nothing covering now,
+  nothing leaves none; a rate missing on one side carries the last one that day had, or leaves the slot out, and is **never priced 0**
+  since 2026-12-03, built not deployed: before that a failed export fetch put 0p export on the page and in the plan for up to an hour,
+  HOME-ASSISTANT.md gotcha 48; `OctopusReader` keeps its last good rates over a failed fetch and asks again after 5 minutes, the controller asks again after 5
+  minutes while it has no slots, the Auto planner makes no plan from no prices, a day with a side missing is not pushed, and the page
+  ignores a stored day whose export or import is 0 throughout), judged by the pure `PriceHealth`: no slots, nothing covering now,
   NaN/infinite/impossible (> 200p or < -100p), every price on a side ≤ 0 for the rest of the day, or an **exact** zero for 2 h or more.
   **Negative prices are genuine** (Agile) and never flagged. Tomorrow is due from 17:00; it must last 15 minutes; an import-side problem
   **breaks through quiet hours** (the overnight cheap-window charge cannot be planned); reminder 12 h; "Prices are back" when it clears.

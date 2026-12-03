@@ -547,7 +547,9 @@ tomorrow only; `GET battery-pricing` answers an empty list for any other date) *
 pattern, as the planner does, and are marked as assumed** (owner, 2026-12-02: "the graphs don't show" the regular tariff
 changes on future days; the planner always priced them, the page drew nothing). [utils/assumedPricing.js](src/utils/assumedPricing.js)
 (tested): `pricingForDay` fetches the day and, for a future day with none, tomorrow's and then today's, saying which it
-repeated (`assumedFrom`); `BatteryView.loadPricing` uses it, never caches an assumed day (a cached day would hide the real
+repeated (`assumedFrom`); **a stored day whose export (or import) is exactly 0 in every point counts as having none** (`hasUsablePrices`:
+2026-12-02's failed export fetch was stored as 0p, HOME-ASSISTANT.md gotcha 48; the app no longer pushes one, but an older app can),
+so it is a repeat or nothing, never a line at 0p, while a single zero slot or a negative price is drawn as stored; `BatteryView.loadPricing` uses it, never caches an assumed day (a cached day would hide the real
 rates once published) and follows `battery-pricing-changed` for the source day too. The day chart then draws the import and
 export lines **dashed and lighter, labelled "Import (p/kWh, assumed)"** (`BatteryChart`'s `pricingAssumed` prop), with a note
 under it ("Rates for Sun 6 Dec are not published yet. The prices shown are the daily pattern of Thu 3 Dec, repeated"), and

@@ -136,7 +136,11 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     private int? _loggedUnpublishedFromMinute;
     private List<PricingSlot> _cachedPreviousDayPricingSlots = [];
     private DateTime _lastRatesRefresh = DateTime.MinValue;
+
+    /// <summary>When the rates were last read (a test moves it to make them stale).</summary>
+    internal DateTime LastRatesRefreshUtc { get => _lastRatesRefresh; set => _lastRatesRefresh = value; }
     private const int _ratesRefreshIntervalMinutes = 30;
+    private const int _noPricesRetryMinutes = 5;
     internal const int HysteresisPercent = 2;
 
     private bool _initialized;
@@ -506,9 +510,12 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             _activeOverride.SensorImportRate, _activeOverride.StartMinutes, _activeOverride.EndMinutes);
     }
 
-    private async Task RefreshRatesIfStaleAsync()
+    internal async Task RefreshRatesIfStaleAsync()
     {
-        if (_lastRatesRefresh.AddMinutes(_ratesRefreshIntervalMinutes) < DateTime.UtcNow)
+        // With no prices for today (Octopus's rates not known yet, or only one side's: a missing rate is left out, never priced 0) it
+        // asks again after 5 minutes, as the rates reader does, not after 30.
+        int interval = _cachedPricingSlots.Count == 0 ? _noPricesRetryMinutes : _ratesRefreshIntervalMinutes;
+        if (_lastRatesRefresh.AddMinutes(interval) < DateTime.UtcNow)
         {
             await RefreshRatesAsync();
         }
@@ -1858,6 +1865,13 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     internal static List<PricingSlot> ApplyRateOverride(
         List<PricingSlot> slots, int startMinutes, int endMinutes, double sensorImportRate)
     {
+        // With no published slots there is nothing to lay a rate over, and building slots from nothing would price the
+        // export (and the rate the override reverts to) at 0: leave it, the next refresh brings the published rates.
+        if (slots.Count == 0)
+        {
+            return slots;
+        }
+
         // Capture published rates as values before any mutations to avoid
         // the reference bug where publishedAtEnd and existingAtStart are the same object
         double exportAtStart = slots

@@ -129,7 +129,7 @@ public sealed class PricingSlotTests
     }
 
     [TestMethod]
-    public void FromEnergyRatesExact_EmptyImportRates_ExportStillPopulated()
+    public void FromEnergyRatesExact_EmptyImportRates_ProducesNoSlots_NotAnImportPriceOfZero()
     {
         List<EnergyRate> exportRates =
         [
@@ -138,9 +138,43 @@ public sealed class PricingSlotTests
 
         List<PricingSlot> slots = PricingSlot.FromEnergyRatesExact([], exportRates, _testDate);
 
-        slots.Count.ShouldBe(1);
-        slots[0].ImportPrice.ShouldBe(0);     // no import rate → 0
-        slots[0].ExportPrice.ShouldBe(15.0);  // export rate found
+        // A price that is not known is not free: a day needs both sides.
+        slots.ShouldBeEmpty();
+    }
+
+    [TestMethod]
+    public void FromEnergyRatesExact_EmptyExportRates_ProducesNoSlots_NotAnExportPriceOfZero()
+    {
+        // 2026-12-02: a failed export fetch left the reader with import rates and no export rates, and every slot got 0p export.
+        List<EnergyRate> importRates =
+        [
+            new EnergyRate { StartTimeUtc = Utc(0, 0), EndTimeUtc = UtcNextDay(0, 0), RateIncVat = 29.0 }
+        ];
+
+        List<PricingSlot> slots = PricingSlot.FromEnergyRatesExact(importRates, [], _testDate);
+
+        slots.ShouldBeEmpty();
+    }
+
+    [TestMethod]
+    public void FromEnergyRatesExact_ARateThatStopsHalfWayThrough_CarriesTheLastKnownOne()
+    {
+        // Export is published to 12:00 only (as a day's rates can be part-published): the import change at 19:00 keeps 15p.
+        List<EnergyRate> importRates =
+        [
+            new EnergyRate { StartTimeUtc = Utc(0, 0), EndTimeUtc = Utc(19, 0), RateIncVat = 29.0 },
+            new EnergyRate { StartTimeUtc = Utc(19, 0), EndTimeUtc = UtcNextDay(0, 0), RateIncVat = 35.0 }
+        ];
+        List<EnergyRate> exportRates =
+        [
+            new EnergyRate { StartTimeUtc = Utc(0, 0), EndTimeUtc = Utc(12, 0), RateIncVat = 15.0 }
+        ];
+
+        List<PricingSlot> slots = PricingSlot.FromEnergyRatesExact(importRates, exportRates, _testDate);
+
+        slots.Select(s => (s.TimeMinutes, s.ImportPrice, s.ExportPrice))
+            .ToList()
+            .ShouldBe([(0, 29.0, 15.0), (1140, 35.0, 15.0)]);
     }
 
     // ========================================================================
@@ -148,7 +182,7 @@ public sealed class PricingSlotTests
     // ========================================================================
 
     [TestMethod]
-    public void FromEnergyRatesExact_RateGap_DefaultsToZero()
+    public void FromEnergyRatesExact_RateGapAtTheStart_LeavesThoseSlotsOut_NotPricedZero()
     {
         // Import rate only covers 06:00-12:00, leaving gaps before and after
         List<EnergyRate> importRates =
@@ -162,18 +196,12 @@ public sealed class PricingSlotTests
 
         List<PricingSlot> slots = PricingSlot.FromEnergyRatesExact(importRates, exportRates, _testDate);
 
-        // Change times: 0 (always), 360 (06:00)
-        slots.Count.ShouldBe(2);
+        // Change times: 0 (always), 360 (06:00). Before 06:00 there is no import price yet, so there is no slot for it.
+        slots.Count.ShouldBe(1);
 
-        // Before coverage: import defaults to 0
-        slots[0].TimeMinutes.ShouldBe(0);
-        slots[0].ImportPrice.ShouldBe(0);
+        slots[0].TimeMinutes.ShouldBe(360);
+        slots[0].ImportPrice.ShouldBe(20.0);
         slots[0].ExportPrice.ShouldBe(10.0);
-
-        // During coverage: import has the rate
-        slots[1].TimeMinutes.ShouldBe(360);
-        slots[1].ImportPrice.ShouldBe(20.0);
-        slots[1].ExportPrice.ShouldBe(10.0);
     }
 
     // ========================================================================
@@ -191,7 +219,12 @@ public sealed class PricingSlotTests
             new EnergyRate { StartTimeUtc = UtcNextDay(0, 0), EndTimeUtc = UtcNextDay(12, 0), RateIncVat = 99.0 }
         ];
 
-        List<PricingSlot> slots = PricingSlot.FromEnergyRatesExact(importRates, [], _testDate);
+        List<EnergyRate> exportRates =
+        [
+            new EnergyRate { StartTimeUtc = Utc(0, 0), EndTimeUtc = UtcNextDay(0, 0), RateIncVat = 12.0 }
+        ];
+
+        List<PricingSlot> slots = PricingSlot.FromEnergyRatesExact(importRates, exportRates, _testDate);
 
         // Only minute 0 from today's rate
         slots.Count.ShouldBe(1);

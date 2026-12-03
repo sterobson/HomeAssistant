@@ -49,6 +49,8 @@ public class PricingSlot
         changeTimes.Add(0);
 
         List<PricingSlot> slots = [];
+        double? lastImport = null;
+        double? lastExport = null;
 
         foreach (int minutes in changeTimes)
         {
@@ -61,16 +63,22 @@ public class PricingSlot
             EnergyRate? exportRate = exportRates
                 .FirstOrDefault(r => r.StartTimeUtc <= slotUtcStart && r.EndTimeUtc > slotUtcStart);
 
-            // Skip slots with no rate data — this avoids phantom 0-price entries
-            // when historical rates are no longer available from the API
-            if (importRate == null && exportRate == null)
+            // A rate Octopus has not published (or that failed to load) is unknown, never free: a side with no rate at this
+            // time carries the last one this day had for it, and a slot is left out while either side has none yet. It used
+            // to be priced 0, and 2026-12-02's failed export fetch became 0p export on the page and in the plan.
+            double? import = importRate?.RateIncVat ?? lastImport;
+            double? export = exportRate?.RateIncVat ?? lastExport;
+            lastImport = import;
+            lastExport = export;
+
+            if (import == null || export == null)
                 continue;
 
             slots.Add(new PricingSlot
             {
                 TimeMinutes = minutes,
-                ImportPrice = importRate?.RateIncVat ?? 0,
-                ExportPrice = exportRate?.RateIncVat ?? 0
+                ImportPrice = import.Value,
+                ExportPrice = export.Value
             });
         }
 
