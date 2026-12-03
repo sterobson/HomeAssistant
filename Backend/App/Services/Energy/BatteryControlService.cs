@@ -839,8 +839,8 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                     : activeZone != null
                         ? $"{activeZone.Action} to {effectiveTargetPercent:F0}% ({activeZone.StartMinutes / 60:00}:{activeZone.StartMinutes % 60:00}-{activeZone.EndMinutes % 1440 / 60:00}:{activeZone.EndMinutes % 1440 % 60:00})"
                         : "none",
-                    currentHomeBatteryState,
-                    desiredHomeBatteryState,
+                    StateName(currentHomeBatteryState),
+                    StateName(desiredHomeBatteryState),
                     currentUnitPriceRate?.ToString("F3"),
                     _previousUnitPriceRate?.ToString("F3"),
                     hypervoltCurrent.ToString("F0"),
@@ -1379,7 +1379,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
         BatteryDecisionDto decision = new()
         {
             At = _timeProvider.GetUtcNow().UtcDateTime.ToString("O"),
-            State = state.ToString(),
+            State = StateName(state),
             Cause = cause,
             Reason = reason,
             ZoneRuleId = activeZone is { IsDefault: false } ? activeZone.RuleId : null,
@@ -1766,6 +1766,22 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             _forecastSnapshotUploading = false;
         }
     }
+
+    /// <summary>
+    /// A battery state's name, written out. The decision history and the log stored "2" and "from 4 to 2" for a ForceDischarging
+    /// that followed a FeedInPriority at 08:20:36 on 2026-12-03 although <c>Enum.ToString()</c> gives names everywhere else in
+    /// the app; the cause was not found (HOME-ASSISTANT.md gotcha 52), so the names no longer depend on it.
+    /// </summary>
+    internal static string StateName(BatteryState state) => state switch
+    {
+        BatteryState.NormalTOU => nameof(BatteryState.NormalTOU),
+        BatteryState.ForceCharging => nameof(BatteryState.ForceCharging),
+        BatteryState.ForceDischarging => nameof(BatteryState.ForceDischarging),
+        BatteryState.Stopped => nameof(BatteryState.Stopped),
+        BatteryState.FeedInPriority => nameof(BatteryState.FeedInPriority),
+        BatteryState.Unknown => nameof(BatteryState.Unknown),
+        _ => $"Unknown({(int)state})",
+    };
 
     /// <summary>The inverter's own limit on discharge (SolaX X1-IES-8.0kW).</summary>
     internal const double AutoDischargeKw = 8.0;
