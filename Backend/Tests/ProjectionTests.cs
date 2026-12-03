@@ -538,7 +538,7 @@ public sealed class ProjectionTests
     }
 
     [TestMethod]
-    public async Task ThePlannedDispatchPrices_ArePublishedWithThePlan_WithOrWithoutAnAutoZone()
+    public async Task ThePlannedDispatchPrices_ArePublishedWithThePlan_EvenWithNoAutoZone()
     {
         DispatchPriceDto stretch = new() { Start = "2026-12-02T19:00:00.0000000Z", End = "2026-12-02T21:00:00.0000000Z", ImportPence = 7.6 };
         AutoProjection projection = TwoHourProjection() with { DispatchPrices = [stretch] };

@@ -71,7 +71,7 @@ describe('dispatchRunsForDay', () => {
     expect(dispatchRunsForDay([night], IOG, '2026-12-03', NOW)).toEqual([])
   })
 
-  it('draws only the part of a stretch the stored prices do not already hold', () => {
+  it('draws the whole run when the stored prices hold only part of it (the app trims at source)', () => {
     // 05:00-06:30: the night rate runs to 05:30, so the stored prices have the first half hour
     const across = stretch('2026-12-03T05:00:00Z', '2026-12-03T06:30:00Z')
     expect(dispatchRunsForDay([across], IOG, '2026-12-03', NOW)).toEqual([{ startMinutes: 300, endMinutes: 390, importPence: 7.6 }])

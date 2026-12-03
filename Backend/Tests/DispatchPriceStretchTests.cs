@@ -157,6 +157,25 @@ public sealed class DispatchPriceStretchTests
     }
 
     [TestMethod]
+    public void ThePlansCostInsideAStretch_IsTheHousesImportAtTheStretchsPrice()
+    {
+        (List<AutoSlot> slots, List<DispatchPriceDto> stretches) = Build([(At(2, 19), At(2, 21))]);
+
+        // The battery is held while the car charges, so the house imports through the stretch: that import is billed at the dispatch
+        // rate the page draws, not the 35.6p the stored line still shows.
+        AutoBattery battery = new(20.4, 4.08, 5, 8, 3.68);
+        AutoPlan plan = AutoPlanner.Plan(slots, battery, 10);
+
+        List<PlannedSlot> inside = [.. plan.Slots.Where(s => s.Start >= At(2, 19) && s.Start < At(2, 21))];
+        inside.Count.ShouldBe(4);
+        inside.ShouldAllBe(s => s.ImportKwh > 0);
+        foreach (PlannedSlot slot in inside)
+        {
+            slot.CostPence.ShouldBe(slot.ImportKwh * stretches[0].ImportPence - slot.ExportKwh * 12, 1e-6);
+        }
+    }
+
+    [TestMethod]
     public void TheStretches_SurviveAJsonRoundTrip()
     {
         BatteryPlanDto plan = new() { DispatchPrices = [new DispatchPriceDto { Start = "2026-12-02T19:00:00.0000000Z", End = "2026-12-02T21:00:00.0000000Z", ImportPence = 7.6 }] };
