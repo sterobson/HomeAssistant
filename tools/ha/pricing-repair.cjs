@@ -2,7 +2,7 @@
 // (written 2026-12-03). Built to repair what the old month price backfill did (HOME-ASSISTANT.md gotcha 55): it posted every day it had
 // no history for as ONE flat price, so a stored day with a single point is the damage's signature. Dry run unless you say otherwise.
 //
-//   node tools/ha/pricing-repair.cjs --clear --from 2026-12-05 --to 2026-12-31 [--apply --i-mean-production]   (clears flat FUTURE days, see below)
+//   node tools/ha/pricing-repair.cjs --clear --from 2026-12-06 --to 2026-12-31 [--apply --i-mean-production]   (clears flat FUTURE days, see below)
 //   node tools/ha/pricing-repair.cjs --from 2026-11-01 --to 2026-11-22 [--house <id>] [--import-tariff E-1R-IOG-SMB-FIX-12M-26-10-01-F]
 //                                    [--export-tariff E-1R-OUTGOING-VAR-24-10-26-F] [--all] [--apply --i-mean-production]
 //
@@ -141,13 +141,14 @@ async function main() {
   if (!house) throw new Error('No house ID: pass --house');
 
   if (args.clear === true) {
-    // Days AFTER today stored as one flat point (what the old backfill wrote for the rest of the month): the page reads a stored day as
-    // real, so these hide the "assumed" pattern. Posting an empty list clears the day; the hourly push rewrites today and tomorrow.
-    const tomorrowLondon = new Date(Date.now() + londonOffsetMs(Date.now()) + 86400000).toISOString().slice(0, 10);
+    // Days after the hourly push's reach (today + 2) stored as one flat point (what the old backfill wrote for the rest of the month): the page reads a stored day as
+    // real, so these hide the "assumed" pattern. Posting an empty list clears the day; the hourly push rewrites today, tomorrow and the day after.
+    // The hourly push (ElectricityRatePushService) rewrites every day from today to now + 48 h, so today and the next two days.
+    const ownedUntil = new Date(Date.now() + londonOffsetMs(Date.now()) + 2 * 86400000).toISOString().slice(0, 10);
     let cleared = 0;
     for (let d = new Date(from + 'T00:00:00Z'); d <= new Date(to + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + 1)) {
       const date = d.toISOString().slice(0, 10);
-      if (date <= tomorrowLondon) { console.log(date, 'skipped: today and tomorrow belong to the hourly push'); continue; }
+      if (date <= ownedUntil) { console.log(date, 'skipped: today and the next two days belong to the hourly push'); continue; }
       const stored = (await getJson(`${API}/battery-pricing?houseId=${encodeURIComponent(house)}&date=${date}`))?.points ?? [];
       if (stored.length !== 1) { console.log(date, `kept: ${stored.length} stored points`); continue; }
       console.log(date, apply ? 'CLEARING' : 'would clear', `[${describe(stored)}]`);
