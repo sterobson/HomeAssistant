@@ -429,9 +429,10 @@ itself on that version and cleared desired again (it read `null` straight after)
 
 The `hardware` task uploads each published build to the `app-releases` blob container via
 `POST /api/app-release/upload` (one of only two function-key-protected endpoints). The
-app polls for a desired version, downloads it, swaps its directory, and restarts through
+app is told of a desired version by the `update-available` signal (seconds) and also reads it itself every 2 minutes
+(30 s after start-up; it was hourly with a 5-minute first check until 2026-12-03), downloads it, swaps its directory, and restarts through
 `IGracefulShutdownService`, which cancels work and waits up to 10 seconds before exiting.
-The frontend's settings menu drives this.
+The frontend's settings menu drives this, and shows each step from what the app reports (below).
 
 **Restarting after the swap (written 2026-12-02, not yet seen to work on a real update).** Until then an update
 only stopped the app (`StopApplication()`, exit code 0) and nothing started it again: every real deploy had
@@ -462,3 +463,72 @@ from the Supervisor at startup and every 6 hours and reports them with its versi
 the settings menu shows "Watchdog: On/Off", with a hint when it is off. Deploy order for this change: Functions
 (stores and returns them), then the frontend, then the NetDaemon app, which is the one that then reports them.
 To see the add-on's own setting: `node tools/ha/addon.cjs c6a2317c_netdaemon6 info`.
+
+### Why a website update did nothing on 2026-12-03: a deploy that copies over a running add-on
+
+The owner copied a build to the share (the Deployment tool's `hardware` task copies **without stopping the add-on**), pressed
+"Update now" on the website, and nothing happened, twice (13:39 and 16:08 GMT); the add-on was then restarted by hand.
+No "Received update-available signal" was ever logged. **Root cause (read from the add-on log, 2026-12-03):** the copy rewrites
+`HomeAssistant.dll` while the running .NET process has it mapped, so the process reads the new file's bytes where it expects the
+old ones, and fails the first time it needs something it has not used yet: compiling a method that has never run (the
+`update-available` handler is one), naming a type, formatting a stack trace. SignalR's client swallows an exception from a handler,
+and the logger itself failed, so nothing was written. Evidence:
+
+- The 09:14 process was copied over at about 12:02. At **12:03:26** it began logging `Exception in observer.OnNext ... An error
+  occurred while writing to logger(s). (Index not found. (0x80131124)) ---> System.BadImageFormatException`, repeatedly, until
+  it was restarted at 12:14:46 (the log line before the restart is `Cannot print exception string because Exception.ToString() failed`).
+- Both processes that ignored the signal died with `Unhandled exception. System.BadImageFormatException: Index not found` when stopped
+  (13:44:00, 16:10:12). The log history is full of these at stops, with `Bad IL range`, `Bad binary signature` and `Unable to get
+  nested type properties`, each after an in-place copy.
+- The two signals that worked (08:41:27, 09:14:38) reached processes started from untouched files. SignalR itself was fine in
+  the failing windows (`Battery zone rules updated via SignalR` at 13:33:25 and 16:03:47, before the copies) and the Azure SignalR
+  service was nowhere near its limits (about 2,500 messages a day on Free_F1 against 20,000; at most 7 of 20 connections).
+- The hourly poll was not the problem: the new process's first poll cleared the desired version between 16:14:54 and 16:16:33.
+  It did not get the chance, since both restarts came first, but it would also have run in a corrupted process.
+
+**Not known:** whether the website's POST reached the Functions app and Azure SignalR on those two presses. There is no Application
+Insights on `homeassistant-prod-functions`, the desired row is deleted when acknowledged, and the old send swallowed its errors.
+Everything below makes that visible next time. **Kevin's house is probably unaffected**: it can only update through the website, which
+swaps the folder (a rename, not an overwrite) and restarts the add-on.
+
+**What to do:** stop the add-on before copying (`node tools/ha/addon.cjs c6a2317c_netdaemon6 stop`, copy, `start`, as the manual
+procedure above always did), or do not copy at all and use the website's update (upload the zip, press Update now). **Fix for the
+Deployment repo (not changed here):** the `hardware` task should stop the add-on before the copy and start it after (the
+`tools/ha/addon.cjs` calls above, or the websocket `supervisor/api` it uses), and only then upload the zip. Until then, a deploy
+by copying must be followed by an add-on restart.
+
+#### What the app and the website do now (2026-12-03, committed, not deployed)
+
+- **The app notices it.** `InstalledFiles` fingerprints `version.txt` and `HomeAssistant.dll` (length and write time) at start-up
+  and every 30 s compares; on a change it logs a warning ("The files this app runs from were replaced while it was running ... restart
+  the add-on") and reports `filesReplaced` (with the version now on disk) in its running report, which is checked **in a method that
+  has already run**, so it works even when new code cannot. The website shows a warning in System configuration and an amber
+  "Home Assistant app" row on the Status page. After the app's own update swap it stops checking (the files are meant to differ).
+  Restarting the add-on clears it. It does **not** restart the add-on by itself: a copy still in progress could start a half-written
+  build. That is the owner's decision (see below).
+- **Every update is recorded and reported.** The Functions app writes the request (`update/{houseId}` in `AppReleaseStorageService`,
+  apart from the desired row, which the app clears before restarting) with whether the messaging service accepted the signal; the app
+  reports `received`, `downloading`, `applying`, `restarting` or `failed` with a reason (`POST app-release/progress`); the Functions
+  app marks it `running` when the house reports exactly that version. The settings menu shows the steps, and says plainly when nothing
+  has acknowledged after 4 minutes, stalled for 5, or has not come back 3 minutes after "restarting". See the Functions README.
+- **Poll every 2 minutes** (`AppUpdateService.PollingInterval`; was hourly) and **once the SignalR connection is restored**, as the backstop
+  for a lost signal. A failing update backs the poll off (5, 15, 30, 60 minutes) so it does not download the zip and log an error every
+  2 minutes; a signal (someone pressing the button) is never held back by that.
+- **A desired version older than the running build is never applied**: it is logged and cleared. This closes the 08:35 rollback above
+  (a stale desired version pulling the app back to an older build) now that the poll is frequent. **It also means going back to an older
+  build through `desired` is no longer possible**: upload the older code as a build with a newer stamp, or copy it by hand.
+
+**Deploy order:** the default, **Functions, then the Home Assistant app, then the website**. The Functions app must be first: it creates the
+update record and the `progress` and `update-status` endpoints (the app's progress reports to an older Functions app are a harmless
+404, and the page falls back to latest and running without progress), and its `running` endpoint must know `filesReplaced` or the
+app's report is stored without it. The website last: it reads `update-status`.
+The first install of this build on a house is done by the *old* code (an hour-long poll, no progress reports), so it is no better than before: use the website as usual and expect no steps, or stop the add-on, copy and start it.
+
+**To prove it on the real house (needs the owner; not done):** after the three parts are deployed and the add-on has been restarted
+once on the new build, upload a second, trivially newer build (`app-release/upload`, the zip as the raw body, with the function key) *without*
+copying it to the share, press **Update now** on the website, and watch the menu step through requested, received, downloading,
+applying, restarting and running the new version (about 30 s), with the add-on log showing "Received update-available signal" and
+"Asking the Supervisor to restart this add-on". Then check the failure path without harming anything: stop the add-on, press Update now,
+and the menu should read "Not acknowledged" after 4 minutes and say so plainly; start the add-on and the next poll should
+pick the update up within 2 minutes and finish it. Last, to see the files-replaced warning, copy a build over the *running* add-on (that is the
+thing this is meant to detect, so do it only when a restart is acceptable) and expect the warning within about 30 s.

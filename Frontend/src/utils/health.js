@@ -23,7 +23,7 @@
 // 204 or 404) or `{ state: 'failed' }` (the request failed). A source that is missing altogether has not loaded yet.
 //   functionsVersion  GET version                          { version }
 //   latestRelease     GET app-release/latest               { version }
-//   running           GET app-release/running              { version, reportedAt, watchdog, boot }
+//   running           GET app-release/running              { version, reportedAt, watchdog, boot, filesReplaced, diskVersion }
 //   batteryHistory    GET battery-history?date=today       { points: [{ timestamp }], previousDayLastPoint }
 //   energyToday       GET energy-history?date=today        { points: [{ hour }] }
 //   energyYesterday   GET energy-history?date=yesterday    only fetched when today has no points yet
@@ -180,7 +180,7 @@ function checkApp(snapshot, now) {
   const missing = unavailable(running, id, 'System', title, 'the house app')
   if (missing) return { ...missing, link: LINKS.settings }
 
-  const { version, reportedAt, watchdog } = running.data
+  const { version, reportedAt, watchdog, filesReplaced } = running.data
   if (!version) {
     return row(id, 'System', title, LEVEL.UNKNOWN, 'The house app has not reported a version yet.', { link: LINKS.settings })
   }
@@ -219,6 +219,14 @@ function checkApp(snapshot, now) {
     parts.push('watchdog on')
   } else {
     parts.push('watchdog not reported')
+  }
+
+  // The app noticed that the files it runs from were replaced while it was running (a deploy that copied over the running
+  // add-on). A .NET process cannot be trusted after that, and cannot apply a website update: it needs the add-on restarted.
+  if (filesReplaced === true) {
+    levels.push(LEVEL.WARN)
+    parts.push('its files were replaced while it was running, so it needs the add-on restarted in Home Assistant')
+    detail = 'After files are copied over a running add-on the app can fail in odd ways, including not acting on a website update. Restart the add-on.'
   }
 
   if (isNumber(age) && levelForAge(age, HEALTH_THRESHOLDS.report) !== LEVEL.OK && (watchdog === true || watchdog === false)) {

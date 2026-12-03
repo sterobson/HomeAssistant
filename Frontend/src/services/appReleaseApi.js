@@ -50,6 +50,31 @@ export const appReleaseApi = {
     }
   },
 
+  // Everything the settings menu needs to say how an update is going (see utils/updateProgress.js). Null from a
+  // Functions app that does not have the endpoint yet, so the page falls back to latest and running.
+  async getUpdateStatus({ quiet = false } = {}) {
+    try {
+      const houseId = getCurrentHouseId()
+      const response = await fetch(`${API_BASE_URL}/app-release/update-status?houseId=${houseId}`, {
+        headers: getApiHeaders()
+      })
+
+      if (response.status === 404) {
+        return null
+      }
+
+      if (!response.ok) {
+        throw new Error(`Failed to fetch update status: ${response.statusText}`)
+      }
+
+      return await response.json()
+    } catch (error) {
+      console.error('Error fetching update status:', error)
+      reportApiError('Failed to load update status')
+      throw error
+    }
+  },
+
   async getRunningVersion() {
     try {
       const houseId = getCurrentHouseId()

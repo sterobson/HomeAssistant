@@ -245,8 +245,15 @@
                   </div>
                   <div class="version-row">
                     <span class="version-label">Status</span>
-                    <span class="status-badge" :class="updateStatusClass">{{ updateStatusLabel }}</span>
+                    <span class="status-badge" :class="updateStatusClass">{{ updateState.label }}</span>
                   </div>
+                  <p v-if="updateState.message" class="update-message" :class="'update-message-' + updateState.tone">{{ updateState.message }}</p>
+                  <ol v-if="updateState.steps.length" class="update-steps">
+                    <li v-for="step in updateState.steps" :key="step.stage" class="update-step" :class="'update-step-' + step.state">
+                      {{ step.label }}
+                    </li>
+                  </ol>
+                  <p v-if="updateState.warning" class="update-warning">{{ updateState.warning }}</p>
                   <div v-if="reportedAtFormatted" class="version-row">
                     <span class="version-label">Last reported</span>
                     <span class="version-value">{{ reportedAtFormatted }}</span>
@@ -257,15 +264,14 @@
                   </div>
                   <p v-if="watchdogHintText" class="setting-description">{{ watchdogHintText }}</p>
                   <button
-                    v-if="updateStatus === 'update-available'"
+                    v-if="updateState.canUpdate"
                     class="update-button"
+                    :disabled="updateRequesting"
                     @click="handleUpdate"
                   >
-                    Update now
+                    {{ updateButtonLabel }}
                   </button>
-                  <div v-if="updateStatus === 'update-pending'" class="pending-message">
-                    Update signal sent. Waiting for the app to apply the update...
-                  </div>
+                  <p v-if="updateRequestError" class="update-message update-message-error">{{ updateRequestError }}</p>
                 </div>
               </div>
             </transition>
@@ -395,11 +401,14 @@ const {
   addonWatchdog,
   latestVersion,
   loading: updateLoading,
-  status: updateStatus,
+  state: updateState,
+  requesting: updateRequesting,
+  requestError: updateRequestError,
   formatVersion,
   refresh: refreshUpdate,
   requestUpdate,
-  handleVersionReport
+  handleVersionReport,
+  handleProgressEvent
 } = useAppUpdate()
 
 const route = useRoute()
@@ -461,27 +470,27 @@ const loadHouseDetails = async () => {
   }
 }
 
-// App update computed
+// App update computed. What to say comes from utils/updateProgress.js, worked out from what the house app has reported.
 const updateStatusClass = computed(() => {
-  switch (updateStatus.value) {
-    case 'up-to-date': return 'status-ok'
-    case 'update-available': return 'status-update'
-    case 'update-pending': return 'status-pending'
+  switch (updateState.value.tone) {
+    case 'ok': return 'status-ok'
+    case 'info': return 'status-update'
+    case 'pending': return 'status-pending'
+    case 'warn': return 'status-update'
+    case 'error': return 'status-error'
     default: return 'status-unknown'
   }
 })
 
-const updateStatusLabel = computed(() => {
-  switch (updateStatus.value) {
-    case 'up-to-date': return 'Up to date'
-    case 'update-available': return 'Update available'
-    case 'update-pending': return 'Update pending'
-    default: return 'Unknown'
-  }
+const updateButtonLabel = computed(() => {
+  if (updateRequesting.value) return 'Requesting...'
+  return updateState.value.kind === 'update-available' ? 'Update now' : 'Try again'
 })
 
+// The dot and badge: something to do (an update to ask for) or something wrong (an update that is not going through)
 const hasUpdateNotification = computed(() => {
-  return updateStatus.value === 'update-available' || updateStatus.value === 'update-pending'
+  const state = updateState.value
+  return state.kind === 'update-available' || state.inFlight || state.tone === 'error' || state.warning !== null
 })
 
 // Null (shows nothing) when the app has not reported the add-on's watchdog
@@ -509,10 +518,14 @@ onMounted(async () => {
   onSignalR('version-report', (data) => {
     handleVersionReport(data)
   })
+  onSignalR('update-progress', (data) => {
+    handleProgressEvent(data)
+  })
 })
 
 onUnmounted(() => {
   offSignalR('version-report')
+  offSignalR('update-progress')
 })
 
 // Reload house details when menu opens
@@ -1322,6 +1335,79 @@ if (typeof window !== 'undefined') {
   color: var(--text-secondary);
 }
 
+.status-error {
+  background: color-mix(in srgb, var(--color-danger, #ef4444) 15%, transparent);
+  color: var(--color-danger, #ef4444);
+}
+
+.update-message {
+  margin: 0.5rem 0 0;
+  font-size: 0.85rem;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+
+.update-message-error {
+  color: var(--color-danger, #ef4444);
+}
+
+.update-warning {
+  margin: 0.5rem 0 0;
+  padding: 0.5rem 0.6rem;
+  border-radius: 8px;
+  font-size: 0.85rem;
+  line-height: 1.4;
+  background: color-mix(in srgb, var(--color-warning, #f59e0b) 15%, transparent);
+  color: var(--text-primary);
+}
+
+.update-steps {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  font-size: 0.85rem;
+}
+
+.update-step {
+  padding: 0.1rem 0 0.1rem 1.4rem;
+  position: relative;
+  color: var(--text-secondary);
+}
+
+.update-step::before {
+  position: absolute;
+  left: 0.2rem;
+  content: '\25CB';
+}
+
+.update-step-done {
+  color: var(--text-primary);
+}
+
+.update-step-done::before {
+  content: '\2713';
+  color: var(--color-success, #22c55e);
+}
+
+.update-step-current {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.update-step-current::before {
+  content: '\25CF';
+  color: var(--color-primary);
+}
+
+.update-step-failed {
+  color: var(--color-danger, #ef4444);
+  font-weight: 500;
+}
+
+.update-step-failed::before {
+  content: '\2715';
+}
+
 .update-button {
   margin-top: 0.5rem;
   padding: 0.6rem 1.2rem;
@@ -1337,6 +1423,11 @@ if (typeof window !== 'undefined') {
 
 .update-button:hover {
   opacity: 0.9;
+}
+
+.update-button:disabled {
+  opacity: 0.6;
+  cursor: progress;
 }
 
 .setting-description {

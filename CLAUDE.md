@@ -1553,6 +1553,17 @@ cookie. Two consequences:
   same version twice in an hour so a bad `version.txt` cannot loop. The app also reports the add-on's `watchdog` and
   `boot` with its version, shown in the settings menu. Anything else that must restart the add-on goes through the same
   class, not `hassio.addon_restart` via `IHaContext` (which would be retried).
+- **Copying a build over the running add-on breaks the running process; update through the website or stop the add-on first (found 2026-12-03).**
+  The Deployment repo's `hardware` task copies to the share without stopping the add-on. The running .NET process has
+  `HomeAssistant.dll` mapped, so the next method it has not yet run, or the logger itself, fails with `BadImageFormatException`
+  and SignalR swallows it: the `update-available` handler silently did nothing on both of the owner's presses that day
+  (evidence and fix in DEPLOYMENT.md → "Why a website update did nothing"). Built, not deployed: `InstalledFiles` notices
+  the replacement every 30 s and reports `filesReplaced` (the Status page row goes amber); the app polls every 2 minutes (was hourly) and
+  on SignalR reconnect; a desired version older than the running build is cleared, never applied (**so `desired` can no longer be used
+  to go back**); each update is recorded (`update/{houseId}` row) and the app reports `received`/`downloading`/`applying`/`restarting`/`failed`
+  (`POST app-release/progress`, event `update-progress`, `GET app-release/update-status`), which the settings menu shows
+  (`utils/updateProgress.js`). It does not restart the add-on by itself on a detected replacement: owner's decision.
+  Deploy order Functions, app, website; the first install of this build is by the old code and gets none of it.
 - **No `var` in C#** — explicit types everywhere.
 - **Sentence case** for all UI text: labels, buttons, modal titles, accordions.
   "Add new room", not "Add New Room".

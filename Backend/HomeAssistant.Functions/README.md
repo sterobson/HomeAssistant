@@ -254,6 +254,31 @@ every ten minutes. This one is about which cells need replacing. Two things it g
 | POST | `app-release/upload` | **Function** |
 | GET/POST | `app-release/running` | Anonymous |
 | POST | `app-release/acknowledge` | Anonymous |
+| POST | `app-release/progress` | Anonymous |
+| GET | `app-release/update-status` | Anonymous |
+
+**Update progress (2026-12-03, not yet deployed).** The website's "Update now" used to be believed: `POST desired` answered
+`success` whatever happened to the signal (the send swallowed every error), and the page showed "Update signal sent" for ever.
+Now each request is written to its own row, `update/{houseId}` in `AppReleaseState`, apart from the desired row because the
+app clears that one (acknowledges) just before it restarts: `{ Value (version), RequestedAt, SignalSent, SignalError, Stage,
+StageAt, Detail }`.
+
+- `POST desired` writes the desired row and the request row (stage `requested`), sends `update-available`, and records whether
+  the messaging service **accepted** it (`SignalRService.TrySendMessageToGroupAsync`; accepted is not received). It answers
+  `{ success, version, requestedAt, signalSent }`.
+- `POST progress?houseId&version&stage&detail` is the house app saying how far it has got: `received`, `downloading`,
+  `applying`, `restarting` or `failed` (with a reason, 300 characters at most). Anonymous because the app holds no function key.
+  It only counts for the request it names (`recorded: false` otherwise, e.g. an update set by hand) and never moves an update
+  that is already `running` backwards. Sends `update-progress { version, stage, stageAt, detail }` to the house group.
+- `POST running` for exactly the requested version marks the request `running` itself (also sends `update-progress`): the
+  proof is the app's own report of the new version, not its claim to be restarting.
+- `GET update-status?houseId` answers everything the settings menu needs in one go, with the server's clock (`serverTime`) so the
+  page judges "not acknowledged yet" against it: `{ serverTime, latest, desired, running: { version, reportedAt, watchdog, boot,
+  filesReplaced, diskVersion }, update: { version, requestedAt, signalSent, signalError, stage, stageAt, detail } | null }`.
+- `running` also carries `filesReplaced` (a query parameter on the POST; stored only when set, so each report replaces it) and
+  `diskVersion`: the app noticed the files it runs from were replaced while it was running, and what is on disk now (see
+  DEPLOYMENT.md, "A deploy that copies over a running add-on"). The `version-report` event carries both.
+- The event payloads are written out as explicit fields (never a `JsonElement`, which SignalR does not serialise).
 
 `app-release/running` also carries the NetDaemon add-on's `watchdog` (`true`/`false`) and `boot` (`auto`/`manual`),
 as the app read them from the Home Assistant Supervisor: optional query parameters on the POST, returned (with
@@ -405,8 +430,9 @@ Events emitted by this project, in full:
 | `tariff-whatif-result` | `PostTariffWhatIfResult` (aimed at the browser, matched by `requestId`; several per request) |
 | `start-power-monitor` | `StartPowerMonitor` |
 | `power-snapshot` | `PostPowerSnapshot` |
-| `update-available` | `SetDesiredAppVersion` |
-| `version-report` | `SetRunningAppVersion` |
+| `update-available` | `SetDesiredAppVersion` (to the house app: `{ version }`) |
+| `update-progress` | `ReportAppUpdateProgress`, `SetRunningAppVersion` (to the browser: `{ version, stage, stageAt, detail }`) |
+| `version-report` | `SetRunningAppVersion` (`{ version, watchdog, boot, filesReplaced, diskVersion }`) |
 | `house-devices-changed` | `SetHouseDevices` |
 | `house-devices-watch` | `WatchHouseDevices` |
 | `house-device-states` | `PostHouseDeviceStates` |

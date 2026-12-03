@@ -124,6 +124,21 @@ The system configuration section shows the running and latest app versions and, 
 NetDaemon add-on's watchdog (`useAppUpdate().addonWatchdog`: `true`, `false` or `null`; `utils/addonWatchdog.js`).
 "Watchdog: Off" adds a hint; `null` (an older app) shows nothing.
 
+**The update row says what the house app has reported, never that the button was pressed** (2026-12-03, not yet deployed;
+Functions deployed first). [utils/updateProgress.js](src/utils/updateProgress.js) (tested) turns
+`GET app-release/update-status` into the badge, a sentence, a list of steps (requested, house app received it, downloading,
+applying, restarting, running the new version) and whether to offer "Update now" or "Try again". The record behind it is written
+by the Functions app and the house app (see the Functions README, "Update progress"), so it survives a page reload and shows on
+every device. Judged against the **server's clock** (`serverNowMs`), so a wrong clock on the phone cannot hide a timeout:
+no stage from the house app within 4 minutes is "Not acknowledged" (and says whether the message could not be sent), a stage
+with nothing after it for 5 minutes is "Stalled", "restarting" with the old version still reporting after 3 minutes is "Not back
+yet", and a failure shows the app's own reason. When the running version is the latest it is "Up to date" with no button,
+even if the desired version has not been cleared yet; a finished update shows "Updated" for 10 minutes first. If the app says
+its own files were replaced while it was running (`running.filesReplaced`) a warning is shown whatever else is going on, and
+`utils/health.js` makes the Status page's app row amber. `useAppUpdate` asks again every 5 s while an update is in flight
+(every 30 s while it looks stuck) as well as listening for `update-progress`, so a lost event only delays the picture. A
+Functions app without `update-status` (404) falls back to `latest` and `running`, with no progress.
+
 There is no `/settings` route. Settings is a menu component, `SettingsMenu.vue`, which is
 also where OTA updates are triggered.
 
@@ -338,7 +353,7 @@ The events **this app consumes** are:
 `house-device-command-result`.
 
 The API emits several more — `battery-rules-changed`, `device-settings-changed`,
-`update-available`, `version-report`, and the `backfill-*` / `start-power-monitor`
+`update-available`, `update-progress`, `version-report`, and the `backfill-*` / `start-power-monitor`
 commands aimed at the hardware app. The full list is in
 [the API README](../Backend/HomeAssistant.Functions/README.md).
 

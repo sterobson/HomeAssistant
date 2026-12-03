@@ -158,6 +158,20 @@ describe('the house app', () => {
     expect(app.text).toContain('will not restart the app')
   })
 
+  it('is amber when the app says its files were replaced while it was running, and says to restart the add-on', () => {
+    const app = rowOf(healthy({ running: okSource({ version: '20261202092400', reportedAt: minutesAgo(12), watchdog: true, filesReplaced: true, diskVersion: '20261203133914' }) }), 'app')
+    expect(app.level).toBe(LEVEL.WARN)
+    expect(app.text).toContain('files were replaced while it was running')
+    expect(app.text).toContain('restarted in Home Assistant')
+    expect(app.detail).toContain('Restart the add-on')
+  })
+
+  it('says nothing about replaced files when the app did not report it', () => {
+    const app = rowOf(healthy({ running: okSource({ version: '20261202092400', reportedAt: minutesAgo(12), watchdog: true, filesReplaced: false }) }), 'app')
+    expect(app.level).toBe(LEVEL.OK)
+    expect(app.text).not.toContain('replaced')
+  })
+
   it('goes amber then red as its six-hourly report goes missing', () => {
     const running = (hours) => okSource({ version: '20261202092400', reportedAt: hoursAgo(hours), watchdog: true })
     expect(rowOf(healthy({ running: running(5) }), 'app').level).toBe(LEVEL.OK)
