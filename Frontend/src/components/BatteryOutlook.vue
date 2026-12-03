@@ -4,9 +4,9 @@
       <h3 class="outlook-title">Next 7 days</h3>
       <span class="outlook-note">Predicted from the weather forecast, average use, prices and your battery rules. {{ carNote }}<template v-if="boostIncluded">{{ ' ' + boostNote }}</template><template v-if="isBars"> Today is what is left of it.</template> Tap a day to show it above.</span>
     </header>
-    <div class="outlook-chart">
-      <Line v-if="!isBars" :data="chartData" :options="chartOptions" :plugins="[outlookBackdropPlugin]" />
-      <Bar v-else :data="barData" :options="barOptions" />
+    <div class="outlook-chart" @chart-recreate="onChartRecreate">
+      <Line v-if="!isBars" :key="`line-${chartKey}`" :data="chartData" :options="chartOptions" :plugins="[outlookBackdropPlugin]" />
+      <Bar v-else :key="`bar-${chartKey}`" :data="barData" :options="barOptions" />
     </div>
     <ul v-if="mode === 'battery'" class="outlook-legend">
       <li><span class="swatch swatch-battery" aria-hidden="true"></span>Predicted battery %</li>
@@ -28,6 +28,7 @@
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
+import { useChartRecreation } from '../composables/useChartRecreation.js'
 import { Bar, Line } from 'vue-chartjs'
 import {
   Chart as ChartJS,
@@ -56,6 +57,9 @@ registerChartTooltip()
 // battery % chart it is that line; with the hourly energy chart it is one bar per day of the energy by type, and with
 // the hourly cost chart one bar per day of the net cost (`days`, from utils/projection.js → dailyProjectionTotals).
 const emit = defineEmits(['select-day'])
+
+// A chart whose canvas died is remounted on a new canvas (see chartPixelRatioGuard)
+const { chartKey, onChartRecreate } = useChartRecreation()
 
 const props = defineProps({
   model: { type: Object, required: true },

@@ -164,7 +164,8 @@ structured JSON such as battery zone rules.
 
 `useApiErrors`, `useAppUpdate`, `useBatteryRules`, `useDeviceSettings`, `useFormatting`,
 `usePushNotifications`, `useSettings`, `useSignalR`, `useTheme`, `useToday`. (`useHeatingConfig` went with the Heating 2 page,
-removed 2026-10-22.)
+removed 2026-10-22.) Not a singleton: `useChartRecreation`, one per chart component, which remounts a chart whose canvas
+died (see "A blank chart with a broken-image icon" below).
 
 `reportApiError` (`useApiErrors`) feeds the red error bar under the header, and **shows only one error at a time**
 (owner, 2026-12-02): with the server unreachable every request fails together, and a bar per request was noise. An error
@@ -363,10 +364,62 @@ opened and closed three times), and then **no entries at all** until the 08:55 s
 a reload at 08:57 was normal. Nothing resized and nothing was re-created, so the drawing lost its scale while the
 installed app sat in the background. That fits Android resetting the 2D context, but the mechanism itself (a lost and
 restored context, or some other reset) has not been seen: the export predates the guard's logging. Every Chart.js chart therefore registers `chartPixelRatioGuard` (`utils/chartPixelRatioGuard.js`): before each
-draw it puts the scale back if it is missing, it redraws on `contextrestored`, `visibilitychange` (to visible) and
-`pageshow`, and it cancels `contextlost` so the browser restores the context. Reproduced and fixed by hand:
+draw it puts the scale back if it is missing, and it redraws on `contextrestored`, `visibilitychange` (to visible) and
+`pageshow`. Reproduced and fixed by hand:
 `ctx.resetTransform()` then `chart.render()` at 375×812, ratio 2, drew a quarter-size chart before and a full-size one
-with the guard, and logged the repair. A new Chart.js chart must register the guard and the diagnostic below.
+with the guard, and logged the repair. A new Chart.js chart must register the guard and the diagnostic below, **and be
+recreatable** (next paragraph).
+
+**A blank chart with a broken-image icon was the guard's own doing** (2026-12-03). The owner sometimes saw a white box
+with an icon in its top-left corner instead of the battery charts, and only a reload brought them back. Their log from
+the phone at 13:05 that day had nothing but `repaired (noticed by beforeDraw)` lines for both charts, every 10–20 ms,
+draw scale 1 of 2.6. The cause: the guard cancelled `contextlost` (`preventDefault`). That is how WebGL asks for its
+context back, but for a **2D** canvas it does the opposite and tells the browser never to restore it. What is proven
+from the source code (Chromium main, read 2026-12-03; not run on the phone):
+- `DispatchContextLostEvent` sets `context_restorable_ = false` when the event is cancelled. The HTML standard says the
+  same: "If shouldRestore is false, then abort these steps".
+- `HTMLCanvasElement::Paint` fills a lost context's canvas white and draws `IDR_BROKENCANVAS`. That is the owner's screenshot.
+- While the context is lost, `resetTransform` and `transform` return early, so `setTransform` changes nothing, and
+  `getTransform` reads the reset state. So every draw found scale 1 and "repaired" it in vain.
+
+The `contextlost` line itself was in neither log: the 40-entry log was full of repairs. Two things are inferred, not seen:
+- **What lost the context** around 18 minutes after the page loaded. Most likely Android or Chrome reclaimed GPU memory.
+- **What drew every frame.** The guard never calls `render()` from a draw hook, so it caused no loop. Most likely a
+  finger moving over the chart (Chart.js redraws the tooltip on every `touchmove`) or an animation.
+
+The fix, in `chartPixelRatioGuard.js` (tests in `chartPixelRatioGuard.test.js`, which fail against the old guard):
+- **`contextlost` is never cancelled**, so Chrome restores the context (4 tries, 500 ms apart) and `contextrestored`
+  redraws the chart.
+- **While the context is lost, `beforeDraw` cancels the draw** and repairs nothing. A loss with no event counts too:
+  `ctx.isContextLost()`, Chrome 99+.
+- **It gives up and asks for a new chart**, logging `gave up (<why>)` once, in three cases:
+  - the context is still lost 3 s after it went (`RECOVERY_WAIT_MS`), as `context still lost`;
+  - a repair reads back wrong at once (`repair did not hold`: a dead context in a browser without `isContextLost`);
+  - 3 draws in a row each needed one (`MAX_REPAIRS_IN_A_ROW`, `repaired on every draw`). After that it still repairs,
+    silently.
+- **How it asks for a new chart.** It fires a bubbling `chart-recreate` event at the canvas. The component's
+  `useChartRecreation()` (`composables/useChartRecreation.js`) cancels it and bumps the chart's `:key`. Vue then
+  destroys the chart and mounts a new one on a **new canvas element**, which gets a new context, the one thing a dead
+  canvas cannot get back.
+- **At most once a minute per chart box** (`RECREATE_COOLDOWN_MS`, keyed by the canvas's parent, which survives the
+  remount), so a canvas that keeps dying cannot loop.
+
+All five Chart.js components are wired: the battery chart, the 7-day outlook (line and bars), the temperature chart,
+the manual import preview and the tariff what-if rows. A new one needs `@chart-recreate="onChartRecreate"` on the element
+holding the chart and `:key="chartKey"` on the vue-chartjs component. Without that, the give-up line says
+`new chart: unhandled`.
+
+**How it was checked.** The Vite page ran against a stub API at 411×784 with the pixel ratio forced to 2.6, and each
+chart's context was made to behave as Chromium's lost one: `isContextLost()` true, `setTransform` a no-op, identity
+transform. Then a real `contextlost` was dispatched and the chart drawn 60 times.
+- With the old guard: the event was cancelled, all 60 draws "repaired" at scale 1, and the dead canvas stayed.
+- With the new one: the event was not cancelled and nothing was repaired. 3 s later came `gave up (context still lost)
+  … new chart: asked`, and the chart was back on a new canvas at scale 2.6, with the same datasets and plugins.
+- Forcing the scale off before every draw gave `gave up (repaired on every draw) … after 3 repairs in a row` and a
+  new chart.
+
+What was not reproduced: a real GPU context loss. No page API causes one, so Chrome's own restore, and a new canvas
+truly getting a working context on the phone, are unproven until it happens there.
 
 **Chart size diagnostic** (since 2026-12-02). Every Chart.js chart registers `chartSizeDiagnostics`
 (`utils/chartDiagnostics.js`), which records an entry when the chart is created and on each resize: time since load,
@@ -375,7 +428,13 @@ the context is drawing with (`draw scale X of R`: X is `ctx.getTransform().a`, R
 chart drawn small has X = 1 while R is not). The guard adds an entry whenever it has to **repair** a transform (`repaired
 (noticed by beforeDraw | contextrestored | visible | pageshow)`, with the scale it found), and one for each `contextlost`
 and `contextrestored`, so a future occurrence is proven rather than inferred: a `repaired` line in the log after a bad
-chart means the guard fixed it, and its reason says what made the transform go. The last 40 entries are kept in memory and
+chart means the guard fixed it, and its reason says what made the transform go. Since 2026-12-03:
+- A run of identical repairs is **one line with a count** (`repaired (noticed by beforeDraw) x130 until 1117.80s`), so a
+  flood can no longer push the earlier lines out.
+- A lost context shows as `context lost` on every line.
+- The guard's `gave up (<why>)` lines say what came of asking for a new chart (`new chart: asked | unhandled | cooldown`).
+
+The last 40 entries are kept in memory and
 in `localStorage` (`chart-size-diagnostic`), so they survive a reload. To read them, **press and hold the page title in
 the header for about a second** (or open any page with `?chartdebug` in the address): a read-only panel lists them by page
 load, with a Copy button. Nothing shows otherwise. Remove it once the cause of the lost transform is found.

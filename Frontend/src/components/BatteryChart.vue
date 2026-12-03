@@ -88,14 +88,15 @@
     />
     <!-- The canvas gets its own box below the toggles (the chart sizes itself to its parent, so with the toggles in the
          same parent it ran as far below it as the toggles are tall, and over whatever sits under this component) -->
-    <div v-else class="chart-canvas-area">
-      <Line ref="chartRef" :data="chartData" :options="chartOptions" :plugins="[vppEventPlugin, usageBoostPlugin, batteryOverridePlugin, batteryDecisionsPlugin, zoneRenderingPlugin, zoneInteractionPlugin]" />
+    <div v-else class="chart-canvas-area" @chart-recreate="onChartRecreate">
+      <Line ref="chartRef" :key="chartKey" :data="chartData" :options="chartOptions" :plugins="[vppEventPlugin, usageBoostPlugin, batteryOverridePlugin, batteryDecisionsPlugin, zoneRenderingPlugin, zoneInteractionPlugin]" />
     </div>
   </div>
 </template>
 
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useChartRecreation } from '../composables/useChartRecreation.js'
 import { Line } from 'vue-chartjs'
 import EnergyTable from './EnergyTable.vue'
 import { getAvailableRuleTypes, calculateAveragePrice } from '../utils/priceAnalysis.js'
@@ -347,6 +348,8 @@ const tableData = computed(() => {
 })
 
 const chartRef = ref(null)
+// A chart whose canvas died is remounted on a new canvas (see chartPixelRatioGuard)
+const { chartKey, onChartRecreate } = useChartRecreation()
 const { formatTimeDisplay, currentTimeFormat } = useFormatting()
 
 // Theme colors from CSS custom properties

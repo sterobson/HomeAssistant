@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   MAX_ENTRIES,
+  addEntry,
   appendEntry,
   chartLabel,
   formatEntries,
@@ -106,6 +107,36 @@ describe('appendEntry', () => {
   })
 })
 
+describe('addEntry', () => {
+  const repair = (t, extra = {}) => ({ loadedAt: 1000, t, event: 'repaired', chart: 'outlook-chart', reason: 'beforeDraw', ...extra })
+
+  // The owner's log of 2026-12-03: 40 "repaired" lines in two seconds, and everything before them gone.
+  it('counts a run of repairs on one line, so it cannot push the lines before it out', () => {
+    let entries = [{ loadedAt: 1000, t: 5, event: 'contextlost', chart: 'outlook-chart' }]
+    for (let i = 0; i < 500; i++) entries = addEntry(entries, repair(1115840 + i * 15))
+
+    expect(entries).toHaveLength(2)
+    expect(entries[0].event).toBe('contextlost')
+    expect(entries[1]).toMatchObject({ event: 'repaired', t: 1115840, count: 500, lastT: 1115840 + 499 * 15 })
+  })
+
+  it('keeps repairs apart when the chart, the reason or the page load differ', () => {
+    let entries = []
+    entries = addEntry(entries, repair(1))
+    entries = addEntry(entries, repair(2, { chart: 'chart-canvas-area' }))
+    entries = addEntry(entries, repair(3, { chart: 'chart-canvas-area', reason: 'visible' }))
+    entries = addEntry(entries, repair(4, { chart: 'chart-canvas-area', reason: 'visible', loadedAt: 2000 }))
+    expect(entries).toHaveLength(4)
+  })
+
+  it('never counts anything but repairs', () => {
+    let entries = []
+    entries = addEntry(entries, { loadedAt: 1000, t: 1, event: 'resize', chart: 'a' })
+    entries = addEntry(entries, { loadedAt: 1000, t: 2, event: 'resize', chart: 'a' })
+    expect(entries).toHaveLength(2)
+  })
+})
+
 describe('parseEntries', () => {
   it('reads what was saved and shrugs off anything else', () => {
     expect(parseEntries(JSON.stringify([{ t: 1 }, null, 'x']))).toEqual([{ t: 1 }])
@@ -121,6 +152,30 @@ describe('formatEntries', () => {
     const entry = makeEntry('repaired', chart, env, 61000, Date.UTC(2026, 11, 2, 8), { reason: 'pageshow', ctxScale: 1 })
     expect(formatEntries([entry])).toContain('61.00s repaired (noticed by pageshow) battery-chart-container')
     expect(formatEntries([entry])).toContain('draw scale 1 of 2.6')
+  })
+
+  it('shows how many repairs a line stands for, and until when', () => {
+    const chart = { ...fakeChart(), currentDevicePixelRatio: 2.6 }
+    const entry = { ...makeEntry('repaired', chart, env, 1115840, 0, { reason: 'beforeDraw', ctxScale: 1 }), count: 130, lastT: 1117800 }
+    expect(formatEntries([entry])).toContain('1115.84s repaired (noticed by beforeDraw) x130 until 1117.80s battery-chart-container')
+  })
+
+  it('shows a give-up with why, how many repairs and what came of asking for a new chart', () => {
+    const entry = makeEntry('gave up', fakeChart(), env, 2000, 0, { reason: 'repaired on every draw', repairs: 3, recreate: 'asked' })
+    const text = formatEntries([entry])
+    expect(text).toContain('2.00s gave up (repaired on every draw) battery-chart-container | after 3 repairs in a row | new chart: asked |')
+    const lost = makeEntry('gave up', fakeChart(), env, 3000, 0, { reason: 'context still lost', repairs: 0, recreate: 'asked' })
+    expect(formatEntries([lost])).toContain('3.00s gave up (context still lost) battery-chart-container | new chart: asked |')
+  })
+
+  it('marks a lost context, and says nothing when it is not or the browser cannot say', () => {
+    const lost = { ...fakeChart(), ctx: { getTransform: () => ({ a: 1, d: 1 }), isContextLost: () => true } }
+    const fine = { ...fakeChart(), ctx: { getTransform: () => ({ a: 2, d: 2 }), isContextLost: () => false } }
+    expect(makeEntry('repaired', lost, env, 1, 0).ctxLost).toBe(true)
+    expect(makeEntry('repaired', fine, env, 1, 0).ctxLost).toBe(false)
+    expect(makeEntry('created', fakeChart(), env, 1, 0).ctxLost).toBeNull()
+    expect(formatEntries([makeEntry('repaired', lost, env, 1, 0)])).toContain('| context lost |')
+    expect(formatEntries([makeEntry('repaired', fine, env, 1, 0)])).not.toContain('context lost')
   })
 
   it('says so when there is nothing', () => {
