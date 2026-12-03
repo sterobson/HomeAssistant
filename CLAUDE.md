@@ -569,7 +569,7 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   to what must be held, charging in a "cheap" slot (import price below export price, i.e. IOG's overnight window) takes
   it off. Before that window nothing changes; after it, export zones may not go below the reserve; if short it stops
   the battery, and charges at the peak rate only just in time, and only the shortfall. During an export event it
-  force-discharges to the floor whatever the zones and the car say (a charging car eats the export; it is logged).
+  force-discharges to the floor whatever the zones and the car say (a charging car eats the export; it is logged). **That is not a rare case**: on 2026-12-03 an Octopus dispatch (12:30-16:00, 7.4 kW) covered the whole 15:00-16:00 event, so the car and house took nearly all of the inverter's 8 kW and about 50p reached the grid instead of about £4.10 (HOME-ASSISTANT.md gotcha 53). The Auto plan holds in a car slot, so it shows no export in the event, and says why; the controller still discharges. The only fix is not charging the car during the event, which the app does not do.
   `BatteryControlService` lays the plan over the zone decision (`ApplyVppPlan`) and re-evaluates at each event's exact
   start and end. Import events are drawn but not acted on: no Axle user has reported one as of 2026-12-01.
   Two thresholds, deliberately: export zones may not go below the **reserve** (event + house draw until then), but the

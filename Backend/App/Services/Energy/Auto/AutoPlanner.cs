@@ -719,6 +719,16 @@ public static class AutoPlanner
         // plan prices an event as a very high export price, but it is still an event on the page.
         if (slot.IsVppExport && actions[t] != AutoAction.Export)
         {
+            // The car comes first in the plan: a charging car (an Octopus dispatch, or one already running) may never be fed from the
+            // battery, so the plan holds here however full the battery is. Said plainly, since "nothing above its floor" read as the
+            // battery being empty while it sat at 100% (2026-12-03, an Octopus dispatch 12:30-16:00 covering a 15:00-16:00 event).
+            // The controller still discharges in an event whatever the car says (VppPlanAction.Discharge), so the car takes most of
+            // that and little reaches the grid.
+            if (slot.CarCharging)
+            {
+                return "VPP export event, but the car is charging: the plan will not feed the car from the battery, and if the battery does discharge the car takes most of it, so little reaches the grid";
+            }
+
             return "VPP export event, but the battery holds nothing above its floor to export";
         }
 

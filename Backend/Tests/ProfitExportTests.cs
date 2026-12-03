@@ -176,6 +176,23 @@ public sealed class ProfitExportTests
     }
 
     [TestMethod]
+    public void AnEventDuringAnOctopusDispatch_HoldsAndSaysTheCarIsWhy()
+    {
+        // 2026-12-03: Octopus dispatched the car 12:30-16:00, over a 15:00-16:00 event. The battery sat at 100% and the plan held, but its
+        // reason said the battery held nothing above its floor. A charging car is never fed from the battery in the plan, so it says that.
+        List<AutoSlot> slots = [Slot(0, 7.6, 12, vpp: true) with { CarCharging = true }, Slot(1, 7.6, 12, vpp: true) with { CarCharging = true }];
+        AutoPlan plan = AutoPlanner.Plan(slots, Battery, 20.4);
+
+        plan.Slots.ShouldAllBe(s => s.Action == AutoAction.Hold);
+        plan.Slots.ShouldAllBe(s => s.Reason.StartsWith("VPP export event, but the car is charging"));
+        plan.Slots.ShouldAllBe(s => !s.Reason.Contains("below its floor") && !s.Reason.Contains("above its floor"));
+
+        // Without the car, the same full battery exports into the event.
+        AutoPlan free = AutoPlanner.Plan([Slot(0, 7.6, 12, vpp: true), Slot(1, 7.6, 12, vpp: true)], Battery, 20.4);
+        free.Slots[0].Action.ShouldBe(AutoAction.Export);
+    }
+
+    [TestMethod]
     public void ARuleThatFixesAnEventSlot_StillExportsInIt()
     {
         // A manual battery rule over the event: the controller discharges whatever it says, so the plan shows that.
