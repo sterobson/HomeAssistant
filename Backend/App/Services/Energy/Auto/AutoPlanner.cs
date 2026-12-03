@@ -58,6 +58,10 @@ public abstract record SlotRule
 
 /// <param name="IsVppExport">Inside an Axle export event: discharge, and every net kWh exported earns the VPP rate.</param>
 /// <param name="CarCharging">The car is (or is planned to be) charging: the battery must not discharge into it.</param>
+/// <param name="CarPaused">
+/// The car would be charging here (an Octopus dispatch, a charge running now) but the app pauses it for this VPP export event
+/// (owner, 2026-12-03), so the slot is planned car-free and exports. Only for the reasons: <see cref="CarCharging"/> is false.
+/// </param>
 /// <param name="BoostKwh">The energy the owner's usage boosts add in this slot (2026-12-02). Already inside <paramref name="LoadKwh"/>
 /// (divided by <see cref="AutoPlanner.LoadMargin"/> first, so the planned use holds exactly this much), kept apart so it can be
 /// shown and explained.</param>
@@ -65,7 +69,8 @@ public abstract record SlotRule
 /// <param name="ReserveKwh">Energy the battery must still be able to give in this slot beyond the forecast (the margin on a VPP event,
 /// <see cref="AutoPlanner.WithVppMargin"/>, 2026-12-03): planned as extra use, never shown as use.</param>
 public record AutoSlot(DateTimeOffset Start, double Hours, double ImportPence, double ExportPence, double SolarKwh, double LoadKwh,
-    bool IsVppExport, bool CarCharging, SlotRule Rule, double BoostKwh = 0, double BoostTotalKwh = 0, double ReserveKwh = 0);
+    bool IsVppExport, bool CarCharging, SlotRule Rule, double BoostKwh = 0, double BoostTotalKwh = 0, double ReserveKwh = 0,
+    bool CarPaused = false);
 
 /// <param name="SolarMargin">Forecast solar is planned as this share of itself.</param>
 /// <param name="LoadMargin">Forecast use is planned as this share of itself.</param>
@@ -735,7 +740,9 @@ public static class AutoPlanner
         switch (actions[t])
         {
             case AutoAction.Export when slot.IsVppExport:
-                return $"VPP export event: exporting at {VppPencePerKwh:F0}p + {slot.ExportPence:F1}p a kWh";
+                return slot.CarPaused
+                    ? $"VPP export event: exporting at {VppPencePerKwh:F0}p + {slot.ExportPence:F1}p a kWh, with the car's charging paused for it"
+                    : $"VPP export event: exporting at {VppPencePerKwh:F0}p + {slot.ExportPence:F1}p a kWh";
 
             case AutoAction.Export when arbitrageOk[t] && slot.ImportPence < slot.ExportPence:
                 return $"Exporting at {slot.ExportPence:F1}p: worth buying the power for, it makes a profit of at least {b.MinArbitrageProfitPence:F0}p a kWh after losses";

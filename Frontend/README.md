@@ -637,6 +637,12 @@ the house (car first, then boost, never more than the use) as its own pink **Usa
 reasons) to rename it everywhere. `BatterySetupModal` used to replace the whole `battery` object on save and would have wiped
 the boosts (and `minDischargePercent`); it now spreads the existing one first.
 
+**Pause car charging during VPP events** (owner, 2026-12-03; built, built with `vite build` only, not looked at in a browser or deployed): a checkbox
+beside "Expected car charging" (`pauseCarForVppEnabled` / `savePauseCarForVpp` in `useDeviceSettings`, device setting `carCharger.pauseForVpp`, on unless
+unticked), saved when ticked and shown with an error if the save fails. "Charger on/off switch" in battery setup → Car charger is `carCharger.chargerSwitchId`
+(empty is saved as null, and the app then uses `switch.hypervolt_charging` if Home Assistant has it). `BatterySetupModal` spreads the existing `carCharger` object
+when it saves, so the new fields survive an edit of the sensor.
+
 **Expected car charging** (owner, 2026-12-02; built, not yet deployed or tried on a real house, checked in the browser
 against a stub API): the "Expected car charging" button beside "Show next 7 days" opens
 [ExpectedCarChargingModal.vue](src/components/ExpectedCarChargingModal.vue), a list of recurring windows (days it

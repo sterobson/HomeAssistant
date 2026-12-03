@@ -569,7 +569,7 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   to what must be held, charging in a "cheap" slot (import price below export price, i.e. IOG's overnight window) takes
   it off. Before that window nothing changes; after it, export zones may not go below the reserve; if short it stops
   the battery, and charges at the peak rate only just in time, and only the shortfall. During an export event it
-  force-discharges to the floor whatever the zones and the car say (a charging car eats the export; it is logged). **That is not a rare case**: on 2026-12-03 an Octopus dispatch (12:30-16:00, 7.4 kW) covered the whole 15:00-16:00 event, so the car and house took nearly all of the inverter's 8 kW and about 50p reached the grid instead of about £4.10 (HOME-ASSISTANT.md gotcha 53). The Auto plan holds in a car slot, so it shows no export in the event, and says why; the controller still discharges. The only fix is not charging the car during the event, which the app does not do.
+  force-discharges to the floor whatever the zones and the car say (a charging car eats the export; it is logged). **That is not a rare case**: on 2026-12-03 an Octopus dispatch (12:30-16:00, 7.4 kW) covered the whole 15:00-16:00 event, so the car and house took nearly all of the inverter's 8 kW and about 50p reached the grid instead of about £4.10 (HOME-ASSISTANT.md gotcha 53). The Auto plan holds in a car slot, so it shows no export in the event, and says why; the controller still discharges. The fix is not charging the car during the event, which the app now does itself ("The car's charging is paused for a VPP export event", below; not deployed).
   `BatteryControlService` lays the plan over the zone decision (`ApplyVppPlan`) and re-evaluates at each event's exact
   start and end. Import events are drawn but not acted on: no Axle user has reported one as of 2026-12-01.
   Two thresholds, deliberately: export zones may not go below the **reserve** (event + house draw until then), but the
@@ -1009,6 +1009,33 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
     which narrows the window a lot.
   - **Not built / not done:** no "Discharge now" quick action (it is in the editor: exporting is a deliberate choice); not seen on a real inverter; an action boost
     ending at a boundary is acted on up to ~1 s late (the wake-up delay).
+- **The car's charging is paused for a VPP export event** (owner, 2026-12-03, after an Octopus dispatch covered a whole event, HOME-ASSISTANT.md
+  gotcha 53; built, tested with fakes, **not deployed, never run on the real charger**: no test toggled it). [VppCarPause.cs](Backend/App/Services/Energy/Vpp/VppCarPause.cs):
+  the pure `VppCarPause.Decide` (every rule, in `CarPauseTests`) and `CarChargerVppPause`, which runs it on **every `SetBatteryState` pass** (after the VPP plan
+  and the boosts are known, so a pause is always lifted whatever else the pass does; it awaits only the decision, the switch command goes unawaited, and a failure
+  there leaves the car charging). Commands go through `ICarChargerControl.SetSwitchAsync` (`HypervoltPro3`, `IConfirmedServiceCaller`: confirmed, never retried, paced
+  like other switches) and are judged by **reading the switch back 30 s later** (`VppCarPause.Settle`, a pass is scheduled for it), not by the status code.
+  - **Pause** when an export event is running (the VPP plan says Discharge), the setting is on, the switch exists and reads **on**, the battery is above the event's
+    floor + 2%, no hold/charge/"don't export" boost is in force, and the car is drawing current **or** an Octopus dispatch covers now. A charger already off is
+    never touched. **Resume** when a record exists and any of that stops holding: the event ended or was cancelled, the setting went off, a boost started, or the
+    app restarted after the end. `car-pause.json` in the cache folder is the record (event, entity, whether a dispatch covered the pause, re-asserts): **only what
+    the record says the app paused is put back**, and it survives a restart.
+  - **The resume is not blind.** The Hypervolt turns `switch.hypervolt_charging` on at the start of each dispatch and off at its end by itself (its history 2026-11-29 to
+    12-03), so a blind "on" at 16:00 after a dispatch that also ended at 16:00 would start a charge at the day rate that nothing stops. It switches on only if a
+    dispatch covers now, or the charge it paused was not Octopus's (no dispatch covered it at the pause: the owner's, from the app). Otherwise it forgets the record
+    and leaves the charger off, logged ("leaving the car charger off, as it is between dispatches"). **Unproven whether Octopus then starts the next dispatch with the
+    switch off** (it did on the days seen, where the switch was off between dispatches, but nothing has paused one).
+  - **Switched back on during the event** (Octopus smart control and a person look the same): turned off once more, then left alone for the event (`GaveUp`).
+  - **Setting** `carCharger.pauseForVpp` (`bool?`, null = on) and `carCharger.chargerSwitchId` (the switch; unset means `switch.hypervolt_charging` **only if
+    Home Assistant has that entity**, else the house has nothing to pause and nothing happens), both in both `DeviceSettingsDto` copies. The owner's own settings
+    were the only ones read; **Kevin's house is unverified** (whether it has a Hypervolt, or a switch under another name). Page: a checkbox "Pause car charging
+    during VPP events" beside "Expected car charging", and "Charger on/off switch" in battery setup → Car charger.
+  - **The plan follows**: `AutoPlanRequest.PauseCarForVpp` (true when the setting is on and a switch exists) makes `BuildSlotsWithCar` plan an event slot car-free
+    (`AutoSlot.CarPaused`, `CarCharging` false, expected-charging energy not drawn there), so the plan and projection export in it; the price stays the dispatch's
+    cheap one (Octopus bills a dispatch window cheap whether or not the car draws: **unproven for a paused window**). The plan's reason says "with the car's charging
+    paused for it", and the controller's decision reason ends "(the car's charging is paused for the event)". With the pause off a car-covered event slot holds and its
+    reason says the car is why.
+  - **Deploy order: Functions first** (both `CarChargerSettingsDto` fields, or a save drops them), then the NetDaemon app on each house, then the website.
 - **"What if?" scenarios** (owner, 2026-12-02; built, not yet deployed; **run end to end on 2026-12-02 in LocalEnv**: a
   slider in the web page, the local Functions app on Azurite and the SignalR emulator, and the real NetDaemon app on the
   real devices behind the guard, which planned the week with the changed inputs in 10–16 ms in a Release build and answered

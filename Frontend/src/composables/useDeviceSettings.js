@@ -251,6 +251,24 @@ async function saveExpectedCarCharging(windows) {
   })
 }
 
+// Whether the app pauses the car's charging during a VPP export event and puts it back after (owner, 2026-12-03; device setting
+// carCharger.pauseForVpp): on unless the owner switched it off.
+const pauseCarForVppEnabled = computed(() => settings.value?.carCharger?.pauseForVpp !== false)
+
+async function savePauseCarForVpp(enabled) {
+  await reloadSettings()
+
+  requireServerSettings('car charging pause')
+
+  await saveSettings({
+    ...settings.value,
+    carCharger: {
+      ...(settings.value.carCharger || {}),
+      pauseForVpp: enabled === true
+    }
+  })
+}
+
 // The owner's battery boosts: one list in the device settings (`battery.usageBoosts`) holding every kind (utils/batteryOverrides.js):
 // the usage boost (extra use at a known time, for the Auto plan and the prediction) and the action boosts (charge now, hold,
 // discharge, don't export, each for a while). `batteryBoosts` is all of them, start-ordered, as { id, kind, start: Date, end: Date,
@@ -353,6 +371,8 @@ export function useDeviceSettings() {
     saveAreaPlacement,
     expectedCarCharging,
     saveExpectedCarCharging,
+    pauseCarForVppEnabled,
+    savePauseCarForVpp,
     usageBoosts,
     forecastTuningEnabled,
     saveForecastTuning,

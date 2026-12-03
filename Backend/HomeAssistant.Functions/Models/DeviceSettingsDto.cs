@@ -38,6 +38,12 @@ public class CarChargerSettingsDto
     /// Mirrors Backend/App/Shared/DeviceSettingsDto.cs — a field missing here is dropped on save, so keep the two in step.
     /// </summary>
     public List<ExpectedCarChargeDto>? ExpectedCharging { get; set; }
+
+    /// <summary>The car charger's on/off switch, which the NetDaemon app pauses during a VPP export event. Stored and served as-is. Mirrors Backend/App/Shared/DeviceSettingsDto.cs.</summary>
+    public string? ChargerSwitchId { get; set; }
+
+    /// <summary>Whether the app pauses the car's charging during a VPP export event; null means yes. A field missing here is dropped on save.</summary>
+    public bool? PauseForVpp { get; set; }
 }
 
 /// <summary>One recurring window in which the car is expected to charge (local wall clock). Mirrors Backend/App/Shared/DeviceSettingsDto.cs.</summary>

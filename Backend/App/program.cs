@@ -68,7 +68,11 @@ try
                 .AddScoped<SolaxInverter>()
                 .AddScoped<IHomeBattery>(provider => provider.GetRequiredService<SolaxInverter>())
                 .AddScoped<ISolarPanels>(provider => provider.GetRequiredService<SolaxInverter>())
-                .AddScoped<ICarCharger, HypervoltPro3>()
+                .AddScoped<HypervoltPro3>()
+                .AddScoped<ICarCharger>(provider => provider.GetRequiredService<HypervoltPro3>())
+                .AddScoped<ICarChargerControl>(provider => provider.GetRequiredService<HypervoltPro3>())
+                // Pauses the car's charging for a VPP export event and puts it back after (owner, 2026-12-03).
+                .AddScoped<ICarChargerVppPause, CarChargerVppPause>()
                 .AddConfiguration<NotificationConfiguration>(context, "Notifications")
                 .AddScoped<NotificationService>()
                 .AddConfiguration<WeatherApiConfiguration>(context, "WeatherApi")
