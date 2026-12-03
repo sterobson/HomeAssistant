@@ -171,22 +171,40 @@ internal class AppUpdateService
 
             _filesReplacedDiskVersion = replaced;
 
-            if (replaced == null)
-            {
-                _logger.LogInformation("The files this app runs from are as they were at start-up again");
-            }
-            else
-            {
-                _logger.LogWarning(
-                    "The files this app runs from were replaced while it was running (version now on disk: {DiskVersion}, running: {Current}). A running .NET process cannot be relied on after that: restart the add-on",
-                    replaced, _currentVersion ?? "unknown");
-            }
-
+            // Report first, then log: in a process whose files were overwritten the logger itself can fail (seen
+            // 2026-12-03: "An error occurred while writing to logger(s)"), and the website must hear of it regardless.
             await ReportRunningStatusAsync();
+
+            TryLog(() =>
+            {
+                if (replaced == null)
+                {
+                    _logger.LogInformation("The files this app runs from are as they were at start-up again");
+                }
+                else
+                {
+                    _logger.LogWarning(
+                        "The files this app runs from were replaced while it was running (version now on disk: {DiskVersion}, running: {Current}). A running .NET process cannot be relied on after that: restart the add-on",
+                        replaced, _currentVersion ?? "unknown");
+                }
+            });
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Could not check whether the files this app runs from were replaced");
+            TryLog(() => _logger.LogWarning(ex, "Could not check whether the files this app runs from were replaced"));
+        }
+    }
+
+    /// <summary>Runs a logging call, ignoring a failure of the logger itself (see <see cref="CheckInstalledFilesAsync"/>).</summary>
+    private static void TryLog(Action log)
+    {
+        try
+        {
+            log();
+        }
+        catch (Exception)
+        {
+            // Nothing else to tell: the logger is what failed.
         }
     }
 
@@ -224,19 +242,24 @@ internal class AppUpdateService
                 addon = await _supervisor.GetInfoAsync(timeout.Token);
             }
 
-            if (addon?.Watchdog == false && !_warnedWatchdogOff)
-            {
-                _warnedWatchdogOff = true;
-                _logger.LogWarning("This add-on's watchdog is off: Home Assistant will not restart the app if it stops");
-            }
-
             await _apiClient.ReportRunningVersionAsync(_configuration.HouseId, _currentVersion!, addon, _filesReplacedDiskVersion);
-            _logger.LogInformation("Reported running version {Version} (add-on watchdog: {Watchdog}, boot: {Boot})",
-                _currentVersion, addon?.Watchdog?.ToString() ?? "unknown", addon?.Boot ?? "unknown");
+
+            // Logging comes after the report, and a failing logger must not turn a sent report into an error.
+            TryLog(() =>
+            {
+                if (addon?.Watchdog == false && !_warnedWatchdogOff)
+                {
+                    _warnedWatchdogOff = true;
+                    _logger.LogWarning("This add-on's watchdog is off: Home Assistant will not restart the app if it stops");
+                }
+
+                _logger.LogInformation("Reported running version {Version} (add-on watchdog: {Watchdog}, boot: {Boot})",
+                    _currentVersion, addon?.Watchdog?.ToString() ?? "unknown", addon?.Boot ?? "unknown");
+            });
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Failed to report running version");
+            TryLog(() => _logger.LogWarning(ex, "Failed to report running version"));
         }
     }
 

@@ -1,5 +1,6 @@
 using HomeAssistant.Services;
 using HomeAssistant.Shared;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using Shouldly;
@@ -26,6 +27,18 @@ public sealed class AppUpdateReliabilityTests
         public void Advance(TimeSpan by) => _now += by;
     }
 
+    /// <summary>A logger that fails on every call, as the add-on's did once its files had been overwritten.</summary>
+    private sealed class ThrowingLogger : ILogger<AppUpdateService>
+    {
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            => throw new BadImageFormatException("Index not found. (0x80131124)");
+    }
+
     private static string TempFolder()
     {
         string folder = Path.Combine(Path.GetTempPath(), "ha-installed-" + Guid.NewGuid().ToString("N"));
@@ -44,7 +57,8 @@ public sealed class AppUpdateReliabilityTests
         ManualTime? time = null,
         IUpdateAttemptLog? attempts = null,
         ISignalRConnectionService? signalR = null,
-        IGracefulShutdownService? shutdown = null)
+        IGracefulShutdownService? shutdown = null,
+        ILogger<AppUpdateService>? logger = null)
     {
         AppUpdateService service = new(
             api,
@@ -54,7 +68,7 @@ public sealed class AppUpdateReliabilityTests
             Substitute.For<IAddonSupervisor>(),
             Substitute.For<IAddonRestarter>(),
             attempts ?? Substitute.For<IUpdateAttemptLog>(),
-            NullLogger<AppUpdateService>.Instance,
+            logger ?? NullLogger<AppUpdateService>.Instance,
             time);
         service.SetCurrentVersionForTest(Running);
         return service;
@@ -175,6 +189,33 @@ public sealed class AppUpdateReliabilityTests
 
             await api.Received(1).ReportRunningVersionAsync("house", Running, Arg.Any<AddonInfo?>(), null);
             service.FilesReplacedDiskVersion.ShouldBeNull();
+        }
+        finally
+        {
+            Directory.Delete(folder, true);
+        }
+    }
+
+    [TestMethod]
+    public async Task WhenTheLoggerFailsOnEveryCall_TheReplacedFilesAreStillReported_AndTheCheckDoesNotThrow()
+    {
+        string folder = TempFolder();
+        try
+        {
+            WriteBuild(folder, Running, "one");
+            IAppUpdateApiClient api = Substitute.For<IAppUpdateApiClient>();
+            AppUpdateService service = Service(api, logger: new ThrowingLogger());
+            service.SetInstallFolderForTest(folder);
+
+            WriteBuild(folder, Newer, "a longer second build");
+            await service.CheckInstalledFilesAsync();
+
+            await api.Received(1).ReportRunningVersionAsync("house", Running, Arg.Any<AddonInfo?>(), Newer);
+            service.FilesReplacedDiskVersion.ShouldBe(Newer);
+
+            // The next 30-second look must run as well: a failing logger must not have ended anything.
+            await service.CheckInstalledFilesAsync();
+            await api.Received(1).ReportRunningVersionAsync("house", Running, Arg.Any<AddonInfo?>(), Newer);
         }
         finally
         {

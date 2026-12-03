@@ -118,7 +118,7 @@ export function deriveUpdateState(status, nowMs, format = (version) => version) 
 
   // A newer release than the one the last request asked for, or no request at all.
   if (!isThisRelease || update.stage === STAGE.RUNNING) {
-    return base('update-available', 'Update available', 'info', null, { warning, canUpdate: true })
+    return base('update-available', 'Update available', 'info', warning ? RESTART_FIRST : null, { warning, canUpdate: true })
   }
 
   if (update.stage === STAGE.FAILED) {
@@ -136,6 +136,11 @@ export function deriveUpdateState(status, nowMs, format = (version) => version) 
       const signal = update.signalSent === false
         ? 'The message to the house app could not be sent, and it has not picked the request up when it checked either.'
         : 'The house app has not responded.'
+      if (warning) {
+        return base('not-acknowledged', 'Not acknowledged', 'error',
+          `Requested ${minutesText(sinceRequest)} ago and the house app has not responded. Its files were replaced while it was running, so it cannot be relied on to update itself: ${RESTART_FIRST_TAIL}`,
+          { warning, update, canUpdate: true })
+      }
       return base('not-acknowledged', 'Not acknowledged', 'error',
         `Requested ${minutesText(sinceRequest)} ago. ${signal} It may be offline, or running files that were replaced while it was running. Check the Status page, and restart the add-on in Home Assistant if it is not responding. You can also try again.`,
         { warning, update, canUpdate: true })
@@ -163,6 +168,9 @@ export function deriveUpdateState(status, nowMs, format = (version) => version) 
   }
   return base(update.stage, stageLabel(update.stage), 'pending', stageMessage(update.stage), { warning, update, inFlight: true })
 }
+
+const RESTART_FIRST_TAIL = 'restart the add-on in Home Assistant, then update again if it is still needed.'
+const RESTART_FIRST = `The house app's files were replaced while it was running, so an update from here may not be picked up. Restart the add-on in Home Assistant first.`
 
 function base(kind, label, tone, message, extra = {}) {
   const update = extra.update || null

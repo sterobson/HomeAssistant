@@ -176,6 +176,19 @@ describe('files replaced under the running app', () => {
     expect(state.warning).not.toContain('unknown')
   })
 
+  it('says to restart the add-on first when an update is offered', () => {
+    const state = derive(status({ filesReplaced: true, diskVersion: NEW }), 0)
+    expect(state.canUpdate).toBe(true)
+    expect(state.message).toContain('Restart the add-on in Home Assistant first')
+  })
+
+  it('says so, not a generic timeout, when nothing acknowledges a request', () => {
+    const state = derive(status({ filesReplaced: true, diskVersion: NEW, update: update(STAGE.REQUESTED) }), ACKNOWLEDGE_TIMEOUT_MS + 1000)
+    expect(state.kind).toBe('not-acknowledged')
+    expect(state.message).toContain('files were replaced while it was running')
+    expect(state.message).toContain('restart the add-on in Home Assistant')
+  })
+
   it('shows no warning when the app did not report it', () => {
     expect(derive(status()).warning).toBeNull()
     expect(derive(status({ filesReplaced: false })).warning).toBeNull()

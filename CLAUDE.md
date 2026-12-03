@@ -1545,7 +1545,7 @@ cookie. Two consequences:
   a waiting one rather than queueing a second, because the heating decides a device again on every thermometer report until
   HA shows it moved. Notifications and the inverter's commands are not paced. A pass of ten changes therefore takes about
   30 s to send, and the retries are paced too. `CommandPacerTests`.
-- **A website update restarts the app's own add-on (written 2026-12-02, not yet seen on a real update).** After the
+- **A website update restarts the app's own add-on (written 2026-12-02; seen working in the add-on log at 08:35 and 08:41 GMT on 2026-12-03: "Asking the Supervisor to restart this add-on").** After the
   folder swap `AppUpdateService` hands `AddonRestarter` the job: one `POST http://supervisor/addons/self/restart` with the
   container's `SUPERVISOR_TOKEN` (never retried, never another add-on's slug, never made without that token, so a dev or
   LocalEnv copy cannot restart the house's add-on), then `StopApplication()` whatever the outcome, since a clean exit is
