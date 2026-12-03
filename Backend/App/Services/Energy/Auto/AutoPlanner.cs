@@ -134,7 +134,9 @@ public static class AutoPlanner
     public static AutoPlan Plan(IReadOnlyList<AutoSlot> slots, AutoBattery battery, double socKwh, AutoAction? currentAction = null,
         TimeZoneInfo? displayZone = null)
     {
-        int levels = (int)Math.Floor(battery.CapacityKwh / StepKwh) + 1;
+        // The epsilon matters: 20.4 / 0.1 is 203.99999999999997 in doubles, so without it the top step was 20.3 kWh and a full
+        // battery (20.4) was clamped to it, its last 0.1 kWh invisible to the plan (a hold looked the same as self-use there).
+        int levels = (int)Math.Floor((battery.CapacityKwh / StepKwh) + 1e-9) + 1;
         int floorLevel = (int)Math.Ceiling(battery.FloorKwh / StepKwh - 1e-9);
         int n = slots.Count;
         if (n == 0)

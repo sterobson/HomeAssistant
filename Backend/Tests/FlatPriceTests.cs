@@ -53,7 +53,7 @@ public sealed class FlatPriceTests
     [TestMethod]
     public void OnFlatPrices_NeverBuysFromTheGridJustToStoreIt()
     {
-        // Charging at 25.6p to use at 25.6p loses a fifth of it in the round trip, so it is never worth doing without a cheaper
+        // Charging at 25.6p to use at 25.6p loses a tenth of it in the round trip, so it is never worth doing without a cheaper
         // price or a payer ahead. Before 2026-12-03 a sunny day at 1.1x use charged 1.6 kWh from the grid at 16:30, then held full
         // through the evening.
         foreach (int halfHours in new[] { 48, 96, 150 })
@@ -70,9 +70,7 @@ public sealed class FlatPriceTests
 
                         plan.Slots.Where(s => s.Action == AutoAction.Charge).Sum(s => s.ImportKwh).ShouldBe(0, 0.01, where);
 
-                        // A hold is only the same as self-use when the battery is full and the sun is more than the house needs: it never
-                        // keeps charge while the house imports.
-                        plan.Slots.Where(s => s.Action == AutoAction.Hold).ShouldAllBe(s => s.ImportKwh < 0.01 && s.SocStartKwh > Battery.CapacityKwh - 0.2, where);
+                        Count(plan, AutoAction.Hold).ShouldBe(0, where);
                     }
                 }
             }

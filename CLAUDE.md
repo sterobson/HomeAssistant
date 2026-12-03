@@ -632,10 +632,10 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   VPP event, the peak rate or lost solar pays for it. With wear off, the only no-arbitrage rule left is the owner's
   original one (battery energy is weighed at a little under its rebuy cost during cheap-import periods, import below
   export, `NoArbitrageAllDay` false), so an evening export at 12p against a 7.6p night is allowed again. Replay Mar–Nov
-  2026 (275 days, run 2026-12-02, wear 0, cost = imports − exports): owner's rules £607.75, **Auto £686.72** (perfect
-  forecasts £699.18), 61.8 kWh solar lost against 498.7, 239 battery cycles against 270 (run 2026-12-03 with the end-value and
-  interpolation fixes below; before them Auto was £669.15, perfect £696.63, 99.7 kWh lost, 244 cycles, and the figures that follow
-  in this paragraph, and the tuning table under "Self-tuning forecasts", were made with that older planner). For comparison, the same replay
+  2026 (275 days, run 2026-12-02, wear 0, cost = imports − exports): owner's rules £607.75, **Auto £685.21** (perfect
+  forecasts £698.96), 72.4 kWh solar lost against 498.7, 238 battery cycles against 270 (run 2026-12-03 with the planner fixes below;
+  before them Auto was £669.15, perfect £696.63, 99.7 kWh lost, 244 cycles, and the figures that follow in this paragraph, and the
+  tuning table under "Self-tuning forecasts", were made with that older planner). For comparison, the same replay
   with wear at 5p, counted in the net: owner's rules £335, Auto without wear £422, Auto never exporting bought energy
   £467, Auto with wear £498 (45 kWh solar lost, 61 cycles). Cost = imports − exports − 100p × net export in VPP events; charge left at the end is
   worth what using it would save at the cheapest import price, less ¼p (`TerminalPencePerKwh`: valuing it at the last slot's
@@ -644,9 +644,14 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   while the house imported at full price, and bought a little from the grid to hold at full; at 25.6p import it valued a kWh at 26.7p
   against the 24.3p it saves when used; `FlatPriceTests`). **The DP reads the cost ahead by interpolating between the two 0.1 kWh
   steps either side of a slot's end charge** (it used to round to the nearer): rounding gave or took up to 0.05 kWh (~1.2p) with
-  the action, more than the quarter penny between using and keeping charge, and more than the loss of a grid charge, so each fix
-  alone still left grid charging (rounding alone) or holding (the end value alone); both are needed. It also removed a plan
-  that "exported" at the floor all day. A side effect: a usage boost on a day with one price all day no longer makes the plan
+  the action, more than the quarter penny between using and keeping charge, and more than the loss of a grid charge. Measured on a
+  sunny flat day from the floor (`FlatPriceTests`): unchanged, 1.6 kWh bought at 16:30 and 14 holds; end value alone, no grid charge
+  but still 14 holds; interpolation alone, the same (no grid charge, 14 holds); both, no charge and no hold. A use factor of 1.0
+  in place of 1.1 also removed the grid charge but not the holds, so the margin is not the cause. **The top step was wrong too:**
+  `levels` was `floor(20.4 / 0.1) + 1` and 20.4 / 0.1 is 203.99999999999997, so a full battery was clamped to 20.3 kWh and its last
+  0.1 kWh was invisible (a hold looked the same as self-use there); it now has an epsilon, like `floorLevel`. The change also removed a plan
+  that "exported" at the floor all day. On Intelligent Go the end value alone changes the replay by £0.03 (685.24 against 685.21),
+  so the replay gain, £669.15 to £685.21 (and 99.7 to 72.4 kWh of solar lost), is the interpolation and the top step. A side effect: a usage boost on a day with one price all day no longer makes the plan
   hold (keeping charge for it is a tie there; it holds or charges only when power costs more at the boost, `UsageBoostTests`). Plans with
   use × 1.1 and solar as forecast (solar × 0.9 lost ~50 kWh more solar in the replay; owner chose none, 2026-12-01), a 0.3p cost per change of action. Slots outside the Auto zone follow their zone (none:
   the outside-zones default: Auto unless the owner chose self-use, see "Outside zones" below). [AutoPlanService](Backend/App/Services/Energy/Auto/AutoPlanService.cs) re-plans every pass, at most once a
@@ -769,8 +774,11 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   a charge that would have happened anyway can still cite a boost the next evening. **At the real Intelligent Octopus Go
   prices the boost rarely changes what is bought**: the plan fills the battery overnight with or without it (to sell in the
   evening at 12p, as the owner's rules do), and it did not export at midday even without one; what changes is the battery
-  covering the boost instead of a later export, and, when the battery is the limit (about 35% at noon), a Hold to keep charge
-  for it (`AtTheRealPrices_ABoostMakesThePlanKeepCharge_AndSaysSo`). `VppEventPlanner` takes the boosts in `VppBatteryFacts.Boosts`: one inside
+  covering the boost instead of a later export. **On Intelligent Go's one day rate it does not hold charge for a boost** (changed
+  2026-12-03: before, a hold at about 35% at noon was a rounding tie; keeping a kWh for 16:00 saves what using it at noon does when
+  power costs 35.6p either way, `AtTheRealPrices_ABoostWhenPowerCostsTheSameAllDay_*`). It holds, or charges, only when power costs
+  more at the boost than before it: `BeforeADearerPeak_ABoostMakesThePlanKeepCharge_AndSaysSo` (33p then 35.6p: a hold) and the
+  7.6p-night charge tests. `VppEventPlanner` takes the boosts in `VppBatteryFacts.Boosts`: one inside
   an event adds its energy there to what the event needs (`EventEnergyKwh`, so `RequiredAtStartPercent` and the reserve and
   hold levels rise), one in the lead-up adds to what the house draws from the battery before it (the reserve, not the hold
   level, since a stopped battery feeds the house nothing); the chart's reserve line follows. `BatteryControlService`
