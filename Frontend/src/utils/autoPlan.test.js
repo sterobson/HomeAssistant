@@ -10,8 +10,10 @@ import {
   plannedActionLabel,
   plannedBatteryLineForDay,
   plannedSegmentsForDay,
-  plannedTooltipLines
+  plannedTooltipLines,
+  slotBatteryKwh
 } from './autoPlan.js'
+import { normaliseProjection } from './projection.js'
 
 // A raw slot as the API sends it
 const slot = (at, action, socPercent, extra = {}) => ({
@@ -218,17 +220,63 @@ describe('forecastEnergyByHour', () => {
       slot('2026-12-02T09:00:00Z', 'selfUse', 50, { solarKwh: 1, loadKwh: 0.3 })
     )
     expect(forecastEnergyByHour(p, '2026-12-01', now)).toEqual([
-      { hour: 14, solarKwh: 0.4, loadKwh: 0.4 },
-      { hour: 15, solarKwh: 0.5, loadKwh: 0.1 }
+      { hour: 14, solarKwh: 0.4, loadKwh: 0.4, carKwh: 0, boostKwh: 0, importKwh: 0, exportKwh: 0, chargeKwh: 0, dischargeKwh: 0 },
+      { hour: 15, solarKwh: 0.5, loadKwh: 0.1, carKwh: 0, boostKwh: 0, importKwh: 0, exportKwh: 0, chargeKwh: 0.4, dischargeKwh: 0 }
     ])
-    expect(forecastEnergyByHour(p, '2026-12-02', now)).toEqual([{ hour: 9, solarKwh: 1, loadKwh: 0.3 }])
+    expect(forecastEnergyByHour(p, '2026-12-02', now)).toEqual([
+      { hour: 9, solarKwh: 1, loadKwh: 0.3, carKwh: 0, boostKwh: 0, importKwh: 0, exportKwh: 0, chargeKwh: 0.7, dischargeKwh: 0 }
+    ])
   })
 
   it('puts a summer slot in its local hour', () => {
     const p = plan(slot('2026-07-02T13:30:00Z', 'selfUse', 50, { solarKwh: 1.2, loadKwh: 0.4 }))
     expect(forecastEnergyByHour(p, '2026-07-02', new Date('2026-07-02T12:00:00Z'))).toEqual([
-      { hour: 14, solarKwh: 1.2, loadKwh: 0.4 }
+      { hour: 14, solarKwh: 1.2, loadKwh: 0.4, carKwh: 0, boostKwh: 0, importKwh: 0, exportKwh: 0, chargeKwh: 0.8, dischargeKwh: 0 }
     ])
+  })
+
+  // "Kevin's future hourly use is not showing the planned export or imports" (owner, 2026-12-03): the hourly chart was
+  // given only solar and use, though every projection point carries the planned grid energy.
+  it('carries the planned import and export of each hour, added up over its slots', () => {
+    const p = plan(
+      slot('2026-12-02T02:00:00Z', 'charge', 60, { loadKwh: 0.2, importKwh: 2.2 }),
+      slot('2026-12-02T02:30:00Z', 'charge', 70, { loadKwh: 0.2, importKwh: 2.2 }),
+      slot('2026-12-02T17:00:00Z', 'export', 40, { loadKwh: 0.3, exportKwh: 1.5 }),
+      slot('2026-12-02T17:30:00Z', 'selfUse', 38, { loadKwh: 0.3, importKwh: 0.1 })
+    )
+    const hours = forecastEnergyByHour(p, '2026-12-02', now)
+    expect(hours[0]).toMatchObject({ hour: 2, importKwh: 4.4, exportKwh: 0, chargeKwh: 4, dischargeKwh: 0 })
+    expect(hours[1]).toMatchObject({ hour: 17, importKwh: 0.1, exportKwh: 1.5, chargeKwh: 0, dischargeKwh: 2 })
+  })
+
+  it('nets the battery over the hour: an hour that charges then discharges shows the difference', () => {
+    const p = plan(
+      slot('2026-12-02T12:00:00Z', 'selfUse', 50, { solarKwh: 1, loadKwh: 0.2 }),
+      slot('2026-12-02T12:30:00Z', 'selfUse', 50, { solarKwh: 0, loadKwh: 0.5 })
+    )
+    expect(forecastEnergyByHour(p, '2026-12-02', now)[0]).toMatchObject({ hour: 12, chargeKwh: 0.3, dischargeKwh: 0 })
+  })
+
+  it('counts solar that is lost as neither charge nor discharge', () => {
+    const p = plan(slot('2026-12-02T12:00:00Z', 'selfUse', 100, { solarKwh: 3, loadKwh: 0.5, exportKwh: 1, clippedKwh: 1.5 }))
+    expect(forecastEnergyByHour(p, '2026-12-02', now)[0]).toMatchObject({ chargeKwh: 0, dischargeKwh: 0, exportKwh: 1 })
+  })
+
+  it('says how much of the use is the car and the usage boosts, which the projection counts inside the use', () => {
+    // A projection's hourly points (an Auto plan's slots carry neither); two points in one wall hour, as a clock change makes
+    const p = normaliseProjection({ projection: [
+      { at: '2026-12-02T20:00:00Z', loadKwh: 3.9, carKwh: 3.5 },
+      { at: '2026-12-02T20:00:00Z', loadKwh: 2.4, carKwh: 1.5, boostKwh: 0.5 }
+    ] })
+    expect(forecastEnergyByHour(p, '2026-12-02', now)[0]).toMatchObject({ hour: 20, loadKwh: 6.3, carKwh: 5, boostKwh: 0.5 })
+  })
+
+  it('counts only what is left of the hour in progress', () => {
+    const p = plan(
+      { ...slot('2026-12-01T14:10:00Z', 'charge', 50, { loadKwh: 0.1, importKwh: 1 }), hours: 1 / 3 },
+      slot('2026-12-01T14:30:00Z', 'charge', 55, { loadKwh: 0.2, importKwh: 2 })
+    )
+    expect(forecastEnergyByHour(p, '2026-12-01', now)[0]).toMatchObject({ hour: 14, importKwh: 3, chargeKwh: 2.7 })
   })
 
   it('is empty without a plan', () => {
@@ -317,5 +365,13 @@ describe('predictionWhyLines', () => {
     ])
     expect(predictionWhyLines([seg(0, 60, 'selfUse')], 120)).toEqual([])
     expect(predictionWhyLines([], 10)).toEqual([])
+  })
+})
+
+describe('slotBatteryKwh', () => {
+  it('is solar + import − use − export − lost, and 0 for a slot with no figures', () => {
+    expect(slotBatteryKwh({ solarKwh: 1, importKwh: 2, loadKwh: 0.5, exportKwh: 0.25, clippedKwh: 0.25 })).toBeCloseTo(2, 10)
+    expect(slotBatteryKwh({ loadKwh: 0.5 })).toBe(-0.5)
+    expect(slotBatteryKwh(null)).toBe(0)
   })
 })

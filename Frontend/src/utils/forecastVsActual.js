@@ -59,8 +59,11 @@ export function normaliseSnapshot(raw) {
  */
 export function recapBars(snapshot, dateKey, timeZone = HOUSE_TIME_ZONE) {
   if (!snapshot || !snapshot.madeAt) return { energy: [], cost: [] }
+  // Only solar and use: the recap compares them with the real hours, whose grid and battery flows are netted per hour
+  // and do not match the planner's per-slot ones (the summary beneath compares those, netted: predictedHours).
   return {
-    energy: forecastEnergyByHour(snapshot, dateKey, snapshot.madeAt, timeZone),
+    energy: forecastEnergyByHour(snapshot, dateKey, snapshot.madeAt, timeZone)
+      .map(({ hour, solarKwh, loadKwh }) => ({ hour, solarKwh, loadKwh })),
     cost: forecastCostByHour(snapshot, dateKey, snapshot.madeAt, timeZone)
   }
 }
