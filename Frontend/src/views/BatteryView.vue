@@ -105,6 +105,11 @@
       </button>
       <button class="outlook-toggle" :aria-expanded="showHealth" @click="showHealth = !showHealth">{{ showHealth ? 'Hide battery health' : 'Battery health' }}</button>
       <button class="outlook-toggle" @click="showCarModal = true">Expected car charging</button>
+      <label class="car-pause-toggle" title="While an Axle export event runs, the app turns the car charger off so the battery's export reaches the grid, then turns it back on.">
+        <input type="checkbox" :checked="pauseCarForVppEnabled" :disabled="pauseCarSaving" @change="onPauseCarChange($event.target)" />
+        Pause car charging during VPP events
+      </label>
+      <span v-if="pauseCarError" class="car-pause-error" role="alert">{{ pauseCarError }}</span>
       <button class="outlook-toggle" :class="{ 'whatif-on': whatIf.active }" :aria-expanded="whatIf.panelOpen" @click="whatIf.panelOpen = !whatIf.panelOpen">
         What if?
       </button>
@@ -928,7 +933,25 @@ const { formatTimeDisplay } = useFormatting()
 
 // The owner's usage boosts (extra use they said they'd have, see utils/usageBoosts.js): the ones not yet over, marked on the
 // shown day's chart and drawn on the 7-day overview. Read here so they show without opening the editor.
-const { usageBoosts, batteryOverrides, loadSettings: loadDeviceSettings, reloadSettings: reloadDeviceSettings } = useDeviceSettings()
+const { usageBoosts, batteryOverrides, pauseCarForVppEnabled, savePauseCarForVpp, loadSettings: loadDeviceSettings, reloadSettings: reloadDeviceSettings } = useDeviceSettings()
+
+// The car pause switch (owner, 2026-12-03): saved as soon as it is ticked, and put back if the save fails.
+const pauseCarSaving = ref(false)
+const pauseCarError = ref('')
+async function onPauseCarChange(box) {
+  pauseCarSaving.value = true
+  pauseCarError.value = ''
+  try {
+    await savePauseCarForVpp(box.checked)
+  } catch (error) {
+    pauseCarError.value = error?.message || 'Could not save this setting'
+  } finally {
+    pauseCarSaving.value = false
+    // Vue does not repaint a checkbox whose bound value did not change, so after a failed save the box would keep the
+    // tick the person just gave it while the stored setting (and the app) is as before: show the real one.
+    box.checked = pauseCarForVppEnabled.value
+  }
+}
 loadDeviceSettings()
 const liveBoosts = computed(() => currentBoosts(usageBoosts.value, now.value))
 const boostBands = computed(() => boostBandsForDay(liveBoosts.value, dateString.value))
@@ -1532,6 +1555,20 @@ function handleDelete(ruleId) {
 .outlook-toggle:hover {
   color: var(--text-primary);
   background: var(--bg-tertiary);
+}
+
+.car-pause-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.car-pause-error {
+  font-size: 0.8rem;
+  color: var(--color-error, #c0392b);
 }
 
 .outlook-toggle.whatif-on {

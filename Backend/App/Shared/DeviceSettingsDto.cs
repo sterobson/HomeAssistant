@@ -53,6 +53,20 @@ public class CarChargerSettingsDto
     /// out, as before. Keep in step with the copy in the Functions project.
     /// </summary>
     public List<ExpectedCarChargeDto>? ExpectedCharging { get; set; }
+
+    /// <summary>
+    /// The switch that starts and stops the car charger (<c>switch.hypervolt_charging</c> on the owner's Hypervolt), which the app turns
+    /// off for the length of a VPP export event so the battery's export reaches the grid instead of the car (owner, 2026-12-03). Unset
+    /// means <c>switch.hypervolt_charging</c> if Home Assistant has it, and otherwise the app has nothing to pause. Keep in step with the
+    /// copy in the Functions project.
+    /// </summary>
+    public string? ChargerSwitchId { get; set; }
+
+    /// <summary>
+    /// Whether the app pauses the car's charging during a VPP export event and puts it back after. <c>null</c> means yes. Keep in step
+    /// with the copy in the Functions project, or a save drops it.
+    /// </summary>
+    public bool? PauseForVpp { get; set; }
 }
 
 /// <summary>

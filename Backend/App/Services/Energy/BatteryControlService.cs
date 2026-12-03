@@ -122,6 +122,8 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     /// <summary>Set once the first pass after a start is done, so the plan that clears an old warning is not posted half-made.</summary>
     private bool _inverterPublishReady;
     private IDisposable? _writeGuardWake;
+    private IDisposable? _carPauseWake;
+    private readonly ICarChargerVppPause? _carPause;
     private IDisposable? _feedInWake;
 
     /// <summary>Feed-in priority is not entered again before this: the house outgrew the sun while it was on (<see cref="FeedInGate"/>).</summary>
@@ -176,8 +178,10 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                                  IBatteryDecisionApiClient decisionApi,
                                  WebSynchronisationConfiguration webConfiguration,
                                  IAutoPlanService autoPlans,
-                                 IForecastTuning? forecastTuning = null)
+                                 IForecastTuning? forecastTuning = null,
+                                 ICarChargerVppPause? carPause = null)
     {
+        _carPause = carPause;
         _autoPlans = autoPlans;
         _forecastTuning = forecastTuning;
         _vppEvents = vppEvents;
@@ -805,6 +809,10 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             desiredHomeBatteryState = applied.State;
             ScheduleOverrideWake(overrides, overrideNow);
 
+            // The car's charging is paused for an export event, and put back after it (owner, 2026-12-03). On every pass, whatever else this
+            // pass does, so a pause is always lifted; it awaits only the decision, never the switch command.
+            string? carPauseNote = await UpdateCarPauseAsync(vppPlan, homeBatteryChargePct, isCarCharging, overrideEffect);
+
             // Did the inverter keep the last command? Asked on every pass, even when nothing needs sending: a command is
             // judged only 30 s after it was sent, and nothing is sent again for the same state before then.
             DateTimeOffset passAt = _timeProvider.GetUtcNow();
@@ -829,7 +837,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                 _writeGuard.NoteSent(desiredHomeBatteryState, passAt);
                 ScheduleWriteGuardWake(passAt + BatteryWriteGuard.ReadBackAfter, passAt);
                 RecordDecision(desiredHomeBatteryState, zoneDesiredState, vppPlan, activeZone, zoneOwnTargetPercent,
-                    effectiveTargetPercent, homeBatteryChargePct, isCarCharging, autoSlot, overrideReason, feedInGateReason);
+                    effectiveTargetPercent, homeBatteryChargePct, isCarCharging, autoSlot, overrideReason, feedInGateReason, carPauseNote);
                 _overrideDecisionKey = overrideKey;
 
                 _logger.LogInformation(
@@ -867,7 +875,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                 // a hold while the car had already stopped the battery, a cancel that leaves things as they were): the strip
                 // still needs its row, so record it. Nothing is sent to the inverter.
                 RecordDecision(desiredHomeBatteryState, zoneDesiredState, vppPlan, activeZone, zoneOwnTargetPercent,
-                    effectiveTargetPercent, homeBatteryChargePct, isCarCharging, autoSlot, overrideReason, feedInGateReason);
+                    effectiveTargetPercent, homeBatteryChargePct, isCarCharging, autoSlot, overrideReason, feedInGateReason, carPauseNote);
                 _overrideDecisionKey = overrideKey;
             }
 
@@ -1057,6 +1065,55 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
         {
             PublishPlanIfDue(_lastPlanEvent, _lastPlanFacts, _lastPlanPrices);
         }
+    }
+
+    /// <summary>
+    /// Pauses or resumes the car charger for a VPP export event (<see cref="ICarChargerVppPause"/>) and returns what the decision record should
+    /// say about it. Never throws and never waits for the switch: the pause must not be able to delay or break the battery's own command, and
+    /// a failure here leaves the car charging, which is the safe way to fail.
+    /// </summary>
+    private async Task<string?> UpdateCarPauseAsync(VppPlan plan, double? soc, bool isCarCharging, BatteryOverrideEffect effect)
+    {
+        if (_carPause == null)
+        {
+            return null;
+        }
+
+        try
+        {
+            bool batteryHasEnergy = soc.HasValue && plan.Action == VppPlanAction.Discharge && soc.Value >= plan.TargetPercent + HysteresisPercent;
+            bool boostStopsExport = effect.Mode is { Kind: BatteryOverrideKind.Hold or BatteryOverrideKind.Charge } || effect.NoExport != null;
+            CarPauseOutcome outcome = await _carPause.EvaluateAsync(plan, batteryHasEnergy, isCarCharging, boostStopsExport);
+            if (outcome.CheckAgainIn is { } again)
+            {
+                ScheduleCarPauseCheck(again);
+            }
+
+            return outcome.Note;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error pausing or resuming the car charger for a VPP export event");
+            return null;
+        }
+    }
+
+    /// <summary>Another pass once a switch command has had time to land (or the switch could not be read), so the charger is judged from what it reads.</summary>
+    private void ScheduleCarPauseCheck(TimeSpan after)
+    {
+        _carPauseWake?.Dispose();
+        _carPauseWake = _scheduler.Schedule(after + TimeSpan.FromSeconds(1), async () =>
+        {
+            if (_shutdownService.ShutdownToken.IsCancellationRequested) return;
+            try
+            {
+                await SetBatteryState("checking the car charger");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error checking the car charger");
+            }
+        });
     }
 
     /// <summary>
@@ -1391,7 +1448,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     /// </summary>
     private void RecordDecision(BatteryState state, BatteryState zoneState, VppPlan plan, ResolvedZone? activeZone,
         double zoneOwnTargetPercent, double effectiveTargetPercent, double? soc, bool isCarCharging, PlannedSlot? autoSlot,
-        string? overrideReason = null, string? feedInGateReason = null)
+        string? overrideReason = null, string? feedInGateReason = null, string? carPauseNote = null)
     {
         bool vppHeldAnExportZone = activeZone?.Action == BatteryZoneAction.Export && effectiveTargetPercent > zoneOwnTargetPercent
             && soc > zoneOwnTargetPercent && state != BatteryState.ForceDischarging;
@@ -1406,7 +1463,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
         else if (state != zoneState || vppHeldAnExportZone)
         {
             cause = "vpp";
-            reason = plan.Reason;
+            reason = carPauseNote == null ? plan.Reason : $"{plan.Reason} ({carPauseNote})";
         }
         else if (autoSlot != null)
         {
@@ -1641,7 +1698,8 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
         double exportLimitW = ResolveExportLimitW();
         (IReadOnlyList<PricePoint> Prices, IReadOnlyList<PricePoint>? Published) planningPrices = BuildPlanningPrices();
         AutoPlanRequest request = new(nowUtc, soc, current, floor, planningPrices.Prices, _vppEvents.EventsBetween(nowUtc, nowUtc.AddDays(2)),
-            local => RuleAt(zones, capacity, localMidnight, local, defaultZone), isCarCharging, capacity, exportLimitW, VppMaxChargeKw, AutoDischargeKw, planningPrices.Published);
+            local => RuleAt(zones, capacity, localMidnight, local, defaultZone), isCarCharging, capacity, exportLimitW, VppMaxChargeKw, AutoDischargeKw, planningPrices.Published,
+            PauseCarForVpp: _carPause != null && await _carPause.IsActiveAsync());
         AutoPlan? plan = await _autoPlans.GetPlanAsync(request, force);
         PublishPlanIfDue(_lastPlanEvent, _lastPlanFacts, _lastPlanPrices);
         return plan?.First;
@@ -1730,7 +1788,8 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             // The events up to the end of the projection's last day, with a day to spare for the offset.
             AutoPlanRequest request = new(nowUtc, soc.Value, ToAutoAction(state), floor, planningPrices.Prices,
                 _vppEvents.EventsBetween(nowUtc, nowUtc.AddDays(AutoPlanService.ProjectionDays + 1)),
-                local => RuleAt(zones, capacity, localMidnight, local, defaultZone), isCarCharging, capacity, exportLimitW, VppMaxChargeKw, AutoDischargeKw, planningPrices.Published);
+                local => RuleAt(zones, capacity, localMidnight, local, defaultZone), isCarCharging, capacity, exportLimitW, VppMaxChargeKw, AutoDischargeKw, planningPrices.Published,
+            PauseCarForVpp: _carPause != null && await _carPause.IsActiveAsync());
             AutoProjection? projection = await _autoPlans.GetProjectionAsync(request, force);
             if (projection != null)
             {

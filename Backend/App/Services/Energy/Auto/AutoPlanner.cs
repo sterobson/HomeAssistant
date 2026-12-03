@@ -58,6 +58,10 @@ public abstract record SlotRule
 
 /// <param name="IsVppExport">Inside an Axle export event: discharge, and every net kWh exported earns the VPP rate.</param>
 /// <param name="CarCharging">The car is (or is planned to be) charging: the battery must not discharge into it.</param>
+/// <param name="CarPaused">
+/// The car would be charging here (an Octopus dispatch, a charge running now) but the app pauses it for this VPP export event
+/// (owner, 2026-12-03), so the slot is planned car-free and exports. Only for the reasons: <see cref="CarCharging"/> is false.
+/// </param>
 /// <param name="BoostKwh">The energy the owner's usage boosts add in this slot (2026-12-02). Already inside <paramref name="LoadKwh"/>
 /// (divided by <see cref="AutoPlanner.LoadMargin"/> first, so the planned use holds exactly this much), kept apart so it can be
 /// shown and explained.</param>
@@ -65,7 +69,8 @@ public abstract record SlotRule
 /// <param name="ReserveKwh">Energy the battery must still be able to give in this slot beyond the forecast (the margin on a VPP event,
 /// <see cref="AutoPlanner.WithVppMargin"/>, 2026-12-03): planned as extra use, never shown as use.</param>
 public record AutoSlot(DateTimeOffset Start, double Hours, double ImportPence, double ExportPence, double SolarKwh, double LoadKwh,
-    bool IsVppExport, bool CarCharging, SlotRule Rule, double BoostKwh = 0, double BoostTotalKwh = 0, double ReserveKwh = 0);
+    bool IsVppExport, bool CarCharging, SlotRule Rule, double BoostKwh = 0, double BoostTotalKwh = 0, double ReserveKwh = 0,
+    bool CarPaused = false);
 
 /// <param name="SolarMargin">Forecast solar is planned as this share of itself.</param>
 /// <param name="LoadMargin">Forecast use is planned as this share of itself.</param>
@@ -719,13 +724,25 @@ public static class AutoPlanner
         // plan prices an event as a very high export price, but it is still an event on the page.
         if (slot.IsVppExport && actions[t] != AutoAction.Export)
         {
+            // The car comes first in the plan: a charging car (an Octopus dispatch, or one already running) may never be fed from the
+            // battery, so the plan holds here however full the battery is. Said plainly, since "nothing above its floor" read as the
+            // battery being empty while it sat at 100% (2026-12-03, an Octopus dispatch 12:30-16:00 covering a 15:00-16:00 event).
+            // The controller still discharges in an event whatever the car says (VppPlanAction.Discharge), so the car takes most of
+            // that and little reaches the grid.
+            if (slot.CarCharging)
+            {
+                return "VPP export event, but the car is charging: the plan will not feed the car from the battery, and if the battery does discharge the car takes most of it, so little reaches the grid";
+            }
+
             return "VPP export event, but the battery holds nothing above its floor to export";
         }
 
         switch (actions[t])
         {
             case AutoAction.Export when slot.IsVppExport:
-                return $"VPP export event: exporting at {VppPencePerKwh:F0}p + {slot.ExportPence:F1}p a kWh";
+                return slot.CarPaused
+                    ? $"VPP export event: exporting at {VppPencePerKwh:F0}p + {slot.ExportPence:F1}p a kWh, with the car's charging paused for it"
+                    : $"VPP export event: exporting at {VppPencePerKwh:F0}p + {slot.ExportPence:F1}p a kWh";
 
             case AutoAction.Export when arbitrageOk[t] && slot.ImportPence < slot.ExportPence:
                 return $"Exporting at {slot.ExportPence:F1}p: worth buying the power for, it makes a profit of at least {b.MinArbitrageProfitPence:F0}p a kWh after losses";

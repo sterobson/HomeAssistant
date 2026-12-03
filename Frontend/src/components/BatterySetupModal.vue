@@ -190,6 +190,15 @@
                 placeholder="Select sensor..."
               />
             </div>
+            <div class="form-group">
+              <label>Charger on/off switch</label>
+              <SearchableSelect
+                v-model="form.chargerSwitchId"
+                :options="switchEntities"
+                placeholder="Select switch (optional)..."
+              />
+              <small class="hint">The app turns this off during a VPP export event and back on after. Left empty it uses switch.hypervolt_charging if Home Assistant has it, and otherwise does nothing.</small>
+            </div>
           </template>
 
           <!-- Realtime power tab -->
@@ -447,6 +456,7 @@ onUnmounted(() => {
 
 const sensorEntities = entitiesByDomain('sensor')
 const selectEntities = entitiesByDomain('select')
+const switchEntities = entitiesByDomain('switch')
 const numberEntities = entitiesByDomain('number')
 const powerSensorEntities = computed(() =>
   sensorEntities.value.filter(e => {
@@ -466,6 +476,7 @@ const form = reactive({
   electricityRateSensorId: '',
   exportRateSensorId: '',
   chargerCurrentSensorId: '',
+  chargerSwitchId: '',
   batteryCapacityKwh: null,
   batteryUsableCapacityKwh: null,
   batteryWarrantyThroughputKwh: null,
@@ -546,6 +557,7 @@ onMounted(async () => {
     if (settings.value?.carCharger) {
       const c = settings.value.carCharger
       form.chargerCurrentSensorId = c.chargerCurrentSensorId || ''
+      form.chargerSwitchId = c.chargerSwitchId || ''
     }
 
     if (settings.value?.realtimePower) {
@@ -601,7 +613,8 @@ async function handleSave() {
       },
       carCharger: {
         ...(settings.value?.carCharger || {}),
-        chargerCurrentSensorId: form.chargerCurrentSensorId || null
+        chargerCurrentSensorId: form.chargerCurrentSensorId || null,
+        chargerSwitchId: form.chargerSwitchId || null
       },
       realtimePower: {
         ...(settings.value?.realtimePower || {}),

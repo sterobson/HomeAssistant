@@ -23,7 +23,7 @@ public record OverridePlan(IReadOnlyList<BatteryOverride> Overrides, double Defa
 public record AutoPlanRequest(DateTimeOffset Now, double SocPercent, AutoAction? CurrentAction, double FloorPercent,
     IReadOnlyList<PricePoint> Prices, IReadOnlyList<VppEvent> Events, Func<DateTime, SlotRule> RuleAt, bool CarChargingNow,
     double CapacityKwh, double ExportLimitW, double ChargeKw, double DischargeKw,
-    IReadOnlyList<PricePoint>? PublishedPrices = null);
+    IReadOnlyList<PricePoint>? PublishedPrices = null, bool PauseCarForVpp = false);
 
 /// <summary>
 /// The 7-day projection (owner, 2026-12-02): the planner run over every half hour from now to the end of the seventh day
@@ -661,9 +661,20 @@ internal class AutoPlanService : IAutoPlanService
                 }
             }
 
+            // The app pauses the car's charging for the length of an export event (owner, 2026-12-03), so there the car is not charging:
+            // the battery may export, and the expected-charging energy is not drawn (it comes later, which the plan does not model).
+            // The price stays the dispatch's cheap one: Octopus bills a dispatch window at the cheap rate whether or not the car draws.
+            bool carPaused = vpp && car && request.PauseCarForVpp;
+            if (carPaused)
+            {
+                car = false;
+                slotLoad -= expectedKwh / loadMargin;
+                expectedKwh = 0;
+            }
+
             slots.Add(new AutoSlot(start, slotHours, import, export,
                 solar.GetValueOrDefault(hourKey) * solarFactor * slotHours, slotLoad,
-                vpp, car, rule, boostKwh, boostTotalKwh));
+                vpp, car, rule, boostKwh, boostTotalKwh, CarPaused: carPaused));
             carKwhBySlot.Add(expectedKwh);
             start = next;
         }
@@ -725,44 +736,8 @@ internal class AutoPlanService : IAutoPlanService
     }
 
     /// <summary>Octopus's planned car-charging windows, from any intelligent dispatching sensor that is available.</summary>
-    private List<(DateTimeOffset, DateTimeOffset)> ReadPlannedDispatches()
-    {
-        List<(DateTimeOffset, DateTimeOffset)> windows = [];
-        try
-        {
-            foreach (Entity entity in _ha.GetAllEntities())
-            {
-                if (!entity.EntityId.StartsWith("binary_sensor.octopus_energy_", StringComparison.Ordinal)
-                    || !entity.EntityId.EndsWith("_intelligent_dispatching", StringComparison.Ordinal)
-                    || entity.EntityState?.State is null or "unavailable")
-                {
-                    continue;
-                }
-
-                JsonElement? attributes = entity.EntityState?.AttributesJson;
-                if (attributes is not { ValueKind: JsonValueKind.Object } a || !a.TryGetProperty("planned_dispatches", out JsonElement planned)
-                    || planned.ValueKind != JsonValueKind.Array)
-                {
-                    continue;
-                }
-
-                foreach (JsonElement d in planned.EnumerateArray())
-                {
-                    if (d.TryGetProperty("start", out JsonElement s) && d.TryGetProperty("end", out JsonElement e)
-                        && DateTimeOffset.TryParse(s.GetString(), out DateTimeOffset start) && DateTimeOffset.TryParse(e.GetString(), out DateTimeOffset end))
-                    {
-                        windows.Add((start, end));
-                    }
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "Could not read Octopus's planned dispatches");
-        }
-
-        return windows;
-    }
+    private List<(DateTimeOffset, DateTimeOffset)> ReadPlannedDispatches() =>
+        [.. OctopusDispatches.ReadPlanned(_ha, _logger).Select(w => (w.Start, w.End))];
 
     /// <summary>The past 8 days' solar and use per local hour from the stored energy history, use without the car.</summary>
     private async Task ReadHistoryAsync(DateTimeOffset now, TimeZoneInfo zone)
