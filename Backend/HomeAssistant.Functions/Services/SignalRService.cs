@@ -81,10 +81,19 @@ public class SignalRService
 
     public async Task SendMessageToGroupAsync(string groupName, string message, object data)
     {
+        await TrySendMessageToGroupAsync(groupName, message, data);
+    }
+
+    /// <summary>
+    /// Like <see cref="SendMessageToGroupAsync"/>, which swallows every failure, but says whether the messaging service
+    /// accepted the message. Accepted is not the same as received: the house app may be offline or unable to act on it.
+    /// </summary>
+    public async Task<(bool Sent, string? Error)> TrySendMessageToGroupAsync(string groupName, string message, object data)
+    {
         if (!_isEnabled)
         {
             _logger.LogDebug("SignalR disabled - skipping message {Message} to group {GroupName}", message, groupName);
-            return;
+            return (false, "SignalR is not configured on the Functions app");
         }
 
         try
@@ -96,17 +105,19 @@ public class SignalRService
             if (serviceManager == null)
             {
                 _logger.LogWarning("SignalR service manager not available - cannot send message");
-                return;
+                return (false, "The SignalR service manager is not available");
             }
 
             Microsoft.Azure.SignalR.Management.IServiceHubContext hubContext = await serviceManager.CreateHubContextAsync("homeassistant", default);
             await hubContext.Clients.Group(groupName).SendCoreAsync(message, new object[] { data });
             _logger.LogInformation("Successfully sent SignalR message '{Message}' to group '{GroupName}'", message, groupName);
+            return (true, null);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to send SignalR message '{Message}' to group '{GroupName}'", message, groupName);
             // Don't throw - just log the error
+            return (false, ex.Message);
         }
     }
 }

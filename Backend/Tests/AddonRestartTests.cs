@@ -195,7 +195,7 @@ public sealed class AddonRestartTests
 
         await Service(api, supervisor).ReportRunningStatusAsync();
 
-        await api.Received(1).ReportRunningVersionAsync("house", "20261202120000", Arg.Is<AddonInfo?>(a => a != null && a.Watchdog == false && a.Boot == "auto"));
+        await api.Received(1).ReportRunningVersionAsync("house", "20261202120000", Arg.Is<AddonInfo?>(a => a != null && a.Watchdog == false && a.Boot == "auto"), null);
 
         IAppUpdateApiClient plainApi = Substitute.For<IAppUpdateApiClient>();
         IAddonSupervisor notAnAddOn = Substitute.For<IAddonSupervisor>();
@@ -203,7 +203,7 @@ public sealed class AddonRestartTests
 
         await Service(plainApi, notAnAddOn).ReportRunningStatusAsync();
 
-        await plainApi.Received(1).ReportRunningVersionAsync("house", "20261202120000", null);
+        await plainApi.Received(1).ReportRunningVersionAsync("house", "20261202120000", null, null);
         await notAnAddOn.DidNotReceive().GetInfoAsync(Arg.Any<CancellationToken>());
     }
 

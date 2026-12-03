@@ -3,6 +3,7 @@ using Azure.Data.Tables;
 using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
 using Azure.Storage.Sas;
+using HomeAssistant.Shared;
 using System.IO;
 using System.Text;
 using System.Text.Json;
@@ -88,8 +89,138 @@ public class AppReleaseStorageService
         }
     }
 
-    /// <summary>What the NetDaemon app last reported about itself. Watchdog and Boot are null when it did not say (an older app).</summary>
-    public record RunningAppState(string? Version, DateTimeOffset? ReportedAt, bool? Watchdog, string? Boot);
+    /// <summary>
+    /// What the NetDaemon app last reported about itself. Watchdog and Boot are null when it did not say (an older app).
+    /// <paramref name="FilesReplaced"/> is true when the app noticed that the files it runs from were replaced while it was
+    /// running (a deploy that copies over a running add-on), with the version now on disk in <paramref name="DiskVersion"/>
+    /// when it could read it; false or null otherwise.
+    /// </summary>
+    public record RunningAppState(string? Version, DateTimeOffset? ReportedAt, bool? Watchdog, string? Boot, bool? FilesReplaced = null, string? DiskVersion = null);
+
+    /// <summary>
+    /// One website-requested update, kept apart from the desired-version row because the app clears that row just before
+    /// it restarts, and the page must still be able to say how the update went. Replaced by each new request.
+    /// </summary>
+    public record AppUpdateRecord(
+        string Version,
+        DateTimeOffset RequestedAt,
+        bool? SignalSent,
+        string? SignalError,
+        string Stage,
+        DateTimeOffset StageAt,
+        string? Detail);
+
+    private const string UpdatePartition = "update";
+
+    /// <summary>Writes the record for a new request, stage "requested". The signal's outcome is added by <see cref="RecordSignalOutcomeAsync"/>.</summary>
+    public async Task BeginUpdateAsync(string houseId, string version, DateTimeOffset now)
+    {
+        await _tableClient.CreateIfNotExistsAsync();
+
+        TableEntity entity = new(UpdatePartition, houseId)
+        {
+            { "Value", version },
+            { "RequestedAt", now },
+            { "Stage", AppUpdateStages.Requested },
+            { "StageAt", now }
+        };
+
+        await _tableClient.UpsertEntityAsync(entity, TableUpdateMode.Replace);
+    }
+
+    /// <summary>
+    /// Records whether the messaging service accepted the "update-available" signal. A merge, so a stage the app has
+    /// already reported in the meantime is kept. Only for the request it belongs to.
+    /// </summary>
+    public async Task RecordSignalOutcomeAsync(string houseId, string version, bool signalSent, string? error)
+    {
+        AppUpdateRecord? current = await GetUpdateAsync(houseId);
+        if (current == null || current.Version != version)
+        {
+            return;
+        }
+
+        TableEntity patch = new(UpdatePartition, houseId) { { "SignalSent", signalSent } };
+        if (!string.IsNullOrEmpty(error))
+        {
+            patch["SignalError"] = error.Length > 300 ? error[..300] : error;
+        }
+
+        await _tableClient.UpdateEntityAsync(patch, ETag.All, TableUpdateMode.Merge);
+    }
+
+    public async Task<AppUpdateRecord?> GetUpdateAsync(string houseId)
+    {
+        await _tableClient.CreateIfNotExistsAsync();
+
+        try
+        {
+            Response<TableEntity> response = await _tableClient.GetEntityAsync<TableEntity>(UpdatePartition, houseId);
+            TableEntity entity = response.Value;
+            string? version = entity.GetString("Value");
+            if (string.IsNullOrWhiteSpace(version))
+            {
+                return null;
+            }
+
+            DateTimeOffset requestedAt = entity.GetDateTimeOffset("RequestedAt") ?? entity.Timestamp ?? DateTimeOffset.UtcNow;
+            return new AppUpdateRecord(
+                version,
+                requestedAt,
+                entity.GetBoolean("SignalSent"),
+                entity.GetString("SignalError"),
+                entity.GetString("Stage") ?? AppUpdateStages.Requested,
+                entity.GetDateTimeOffset("StageAt") ?? requestedAt,
+                entity.GetString("Detail"));
+        }
+        catch (RequestFailedException ex) when (ex.Status == 404)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Stores a stage the app reported for the update it is working on. Ignored (false) when there is no such request,
+    /// or when the update has already been seen running: a late report must never move a finished update backwards.
+    /// </summary>
+    public async Task<AppUpdateRecord?> RecordUpdateProgressAsync(string houseId, string version, string stage, string? detail, DateTimeOffset now)
+    {
+        AppUpdateRecord? current = await GetUpdateAsync(houseId);
+        if (current == null || current.Version != version || current.Stage == AppUpdateStages.Running)
+        {
+            return null;
+        }
+
+        TableEntity patch = new(UpdatePartition, houseId)
+        {
+            { "Stage", stage },
+            { "StageAt", now },
+            { "Detail", detail ?? string.Empty }
+        };
+
+        await _tableClient.UpdateEntityAsync(patch, ETag.All, TableUpdateMode.Merge);
+        return current with { Stage = stage, StageAt = now, Detail = detail };
+    }
+
+    /// <summary>The app reported running exactly the requested version: the update is done.</summary>
+    public async Task<AppUpdateRecord?> MarkUpdateRunningAsync(string houseId, string version, DateTimeOffset now)
+    {
+        AppUpdateRecord? current = await GetUpdateAsync(houseId);
+        if (current == null || current.Version != version || current.Stage == AppUpdateStages.Running)
+        {
+            return null;
+        }
+
+        TableEntity patch = new(UpdatePartition, houseId)
+        {
+            { "Stage", AppUpdateStages.Running },
+            { "StageAt", now },
+            { "Detail", string.Empty }
+        };
+
+        await _tableClient.UpdateEntityAsync(patch, ETag.All, TableUpdateMode.Merge);
+        return current with { Stage = AppUpdateStages.Running, StageAt = now, Detail = null };
+    }
 
     public async Task<RunningAppState> GetRunningVersionAsync(string houseId)
     {
@@ -103,7 +234,9 @@ public class AppReleaseStorageService
                 entity.GetString("Value"),
                 entity.GetDateTimeOffset("ReportedAt"),
                 entity.GetBoolean("Watchdog"),
-                entity.GetString("Boot"));
+                entity.GetString("Boot"),
+                entity.GetBoolean("FilesReplaced"),
+                entity.GetString("DiskVersion"));
         }
         catch (RequestFailedException ex) when (ex.Status == 404)
         {
@@ -115,7 +248,7 @@ public class AppReleaseStorageService
     /// Stores the report. The row is replaced, so a report that leaves the add-on's watchdog or boot out (an app from
     /// before they were reported) clears what an earlier report said.
     /// </summary>
-    public async Task SetRunningVersionAsync(string houseId, string version, bool? watchdog = null, string? boot = null)
+    public async Task SetRunningVersionAsync(string houseId, string version, bool? watchdog = null, string? boot = null, bool? filesReplaced = null, string? diskVersion = null)
     {
         await _tableClient.CreateIfNotExistsAsync();
 
@@ -124,6 +257,15 @@ public class AppReleaseStorageService
             { "Value", version },
             { "ReportedAt", DateTimeOffset.UtcNow }
         };
+
+        if (filesReplaced == true)
+        {
+            entity["FilesReplaced"] = true;
+            if (!string.IsNullOrEmpty(diskVersion))
+            {
+                entity["DiskVersion"] = diskVersion;
+            }
+        }
 
         if (watchdog.HasValue)
         {

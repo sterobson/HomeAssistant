@@ -10,8 +10,15 @@ public interface IAppUpdateApiClient
     Task<string?> GetDesiredVersionAsync(string houseId);
     Task<string?> GetDownloadUrlAsync(string version);
     /// <param name="addon">What the Supervisor says about the add-on (watchdog, boot); null reports neither.</param>
-    Task ReportRunningVersionAsync(string houseId, string version, AddonInfo? addon = null);
+    /// <param name="filesReplacedDiskVersion">
+    /// Null while the files the app runs from are as they were at start-up. Otherwise the version now on disk, or
+    /// <see cref="InstalledFiles.UnknownDiskVersion"/>: the files were replaced under the running app (see <see cref="InstalledFiles"/>).
+    /// </param>
+    Task ReportRunningVersionAsync(string houseId, string version, AddonInfo? addon, string? filesReplacedDiskVersion);
     Task AcknowledgeUpdateAsync(string houseId);
+
+    /// <summary>Tells the website how far an update it asked for has got. <paramref name="stage"/> is one of <see cref="HomeAssistant.Shared.AppUpdateStages"/>.</summary>
+    Task ReportUpdateProgressAsync(string houseId, string version, string stage, string? detail);
 }
 
 public class AppUpdateApiClient : IAppUpdateApiClient
@@ -79,12 +86,38 @@ public class AppUpdateApiClient : IAppUpdateApiClient
         }
     }
 
-    public async Task ReportRunningVersionAsync(string houseId, string version, AddonInfo? addon = null)
+    public async Task ReportUpdateProgressAsync(string houseId, string version, string stage, string? detail)
     {
         try
         {
-            // The watchdog and boot parameters are optional on the Functions side: an older app sends neither.
+            string query = $"houseId={Uri.EscapeDataString(houseId)}&version={Uri.EscapeDataString(version)}&stage={Uri.EscapeDataString(stage)}";
+            if (!string.IsNullOrWhiteSpace(detail))
+            {
+                string trimmed = detail.Length > 300 ? detail[..300] : detail;
+                query += $"&detail={Uri.EscapeDataString(trimmed)}";
+            }
+
+            HttpResponseMessage response = await _httpClient.PostAsync($"/api/app-release/progress?{query}", null);
+            response.EnsureSuccessStatusCode();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Error reporting update progress {Stage} for version {Version}", stage, version);
+            throw;
+        }
+    }
+
+    public async Task ReportRunningVersionAsync(string houseId, string version, AddonInfo? addon, string? filesReplacedDiskVersion)
+    {
+        try
+        {
+            // The watchdog, boot and filesReplaced parameters are optional on the Functions side: an older app sends none.
             string query = $"houseId={houseId}&version={version}";
+            if (!string.IsNullOrEmpty(filesReplacedDiskVersion))
+            {
+                query += $"&filesReplaced={Uri.EscapeDataString(filesReplacedDiskVersion)}";
+            }
+
             if (addon?.Watchdog is bool watchdog)
             {
                 query += $"&watchdog={(watchdog ? "true" : "false")}";
