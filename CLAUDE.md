@@ -321,6 +321,24 @@ More heating notes:
   the temperature. Tests: the silent-thermometer cases in `DeviceRulesHeatingTests` and `HeatingBoilerControlTests`,
   and `ThermometerReportsTests`. Live since 18:48 GMT on 2026-10-31 (NetDaemon `20261031184734`, Functions
   `2026.10.31.18.45-d4bfa74`, commit `d4bfa74`).
+- **A thermometer's snowflake means "below target" (owner, 2026-12-03; live since 09:14 GMT that day, NetDaemon `20261203091357`,
+  uncommitted on top of `801c04b`).** Each SNZB-02D
+  shows a snowflake on its screen below its ZHA "Comfort temperature min". Every heating pass,
+  `UpdateThermometerFrostSettings` ([HeatingControlService.FrostIcon.cs](Backend/App/Services/Climate/HeatingControlService.FrostIcon.cs))
+  works out what each one should be: the target of the zone that reads the thermometer (the room state's, so a pre-heat or
+  a boost counts) less `HysteresisOffset` (0.2 °C), and where zones share one (Ruth's desk and the dining room) the highest
+  of them. A thermometer no zone has a target for that pass (the hallway, a silent one) is left as it is; the hallway's
+  stays at the factory 19 °C. **The value is sent when that thermometer next reports**, not from the pass: the thermometers
+  sleep and hear a write only in the moment after they report (HOME-ASSISTANT.md gotcha 50). `SubscribeToThermometerReports`
+  watches each one's temperature and humidity, and on a change `OnThermometerReportedAsync` sends the setting once, through
+  `IConfirmedServiceCaller` (no retry layer: the next report is the retry; a report within 20 s of a send, the humidity
+  arriving with the temperature, sends nothing). A value not taken 30 minutes after it was wanted or last sent is sent from a
+  pass instead, at most one per pass (`number` is not a paced domain: the SolaX inverter's settings are numbers too). A value
+  HA already shows is never sent. The first version (`20261203082947`, 08:42–09:14) sent from the pass through the retry
+  layer, and its writes mostly failed after 16 s each while keeping ZHA busy. The thermometer → setting map is
+  `ThermometerFrostSettings` (real entity IDs; tests swap in their own via `FrostSettings`), so a re-paired thermometer with
+  new entity IDs needs it updated. A success logs "… set to N°C (sent on report)"; a failure only at Debug. Nothing here can
+  stop the heating. Tests: the frost cases in `HeatingBoilerControlTests`.
 - **The boiler is switched by a relay, and the app keeps the relay where it wants it (since 2026-10-31).**
   `switch.den_boiler_relay` ("Den - Boiler relay", a SONOFF MINI-ZBD dry-contact relay on the boiler's control
   input; owner: nothing else can fire the boiler) is `NamedEntities.BoilerRelay`. `_boilerOn` is what the app wants

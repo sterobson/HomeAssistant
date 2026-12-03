@@ -1316,8 +1316,154 @@ public sealed class HeatingBoilerControlTests
         store.Saved.ShouldBeEmpty();
     }
 
+    // The thermometers' frost icon means "below target" (owner, 2026-12-03): each SNZB-02D's comfort temperature min
+    // is set to its zone's target less the hysteresis, the highest of the zones that share a thermometer.
+
+    [TestMethod]
+    public void AFrostThreshold_IsTheHighestTargetOfTheZonesReadingTheThermometer_LessTheHysteresis()
+    {
+        Dictionary<string, double> thresholds = HeatingControlService.FrostThresholds(
+        [
+            ("sensor.diningroom_temperature", 17),   // the dining room radiator
+            ("sensor.diningroom_temperature", 19.5), // Ruth's desk heater, same thermometer
+            ("sensor.bedroom_2_climate_temperature", 18.05),
+        ]);
+
+        thresholds["sensor.diningroom_temperature"].ShouldBe(19.3);
+        thresholds["sensor.bedroom_2_climate_temperature"].ShouldBe(17.9, "rounded to the 0.1 °C the setting takes");
+    }
+
+    [TestMethod]
+    public void EveryRoomThermometerWithAScreen_HasAFrostSetting_AndIsWatchedForReports()
+    {
+        HeatingControlService.ThermometerFrostSettings.Count.ShouldBe(9, "the nine SNZB-02D room thermometers; the bathroom's SNZB-02P has no screen");
+        foreach ((string thermometer, HeatingControlService.FrostSetting setting) in HeatingControlService.ThermometerFrostSettings)
+        {
+            setting.SettingEntityId.ShouldStartWith("number.");
+            setting.SettingEntityId.ShouldContain("comfort_temperature_min");
+            setting.ReportEntityIds.ShouldContain(thermometer, "its own reading changing shows it has just reported");
+            setting.ReportEntityIds.ShouldContain(id => id.EndsWith("_humidity"), "so does its humidity, which changes more often");
+        }
+    }
+
+    [TestMethod]
+    public async Task AFrostSetting_IsSentWhenItsThermometerReports_NotFromThePass()
+    {
+        BoilerTestContext context = BoilerTestContext.CreateWithTargets(BoilerControlPath.Relay, livingRoomTarget: 19, bedroom2Target: 18);
+        context.UseFrostSettings();
+
+        await context.Service.EvaluateAllSchedules("first pass");
+        context.FrostWrites().ShouldBeEmpty("a sleeping thermometer only hears a write in the moment after it reports");
+
+        await context.Service.OnThermometerReportedAsync(context.Bedroom2Temperature.EntityId);
+        context.FrostWrites().ShouldBe([("number.bedroom_2_frost", 17.8)]);
+
+        context.AdvanceSeconds(5);
+        await context.Service.OnThermometerReportedAsync(context.Bedroom2Temperature.EntityId);
+        context.FrostWrites().Count.ShouldBe(1, "its humidity arriving a moment later does not send it twice");
+
+        context.AdvanceSeconds(60);
+        await context.Service.OnThermometerReportedAsync(context.Bedroom2Temperature.EntityId);
+        context.FrostWrites().Count.ShouldBe(2, "the next report is the retry while Home Assistant does not show the value");
+
+        context.SetNumberState("number.bedroom_2_frost", "17.8");
+        context.AdvanceSeconds(60);
+        await context.Service.OnThermometerReportedAsync(context.Bedroom2Temperature.EntityId);
+        context.FrostWrites().Count.ShouldBe(2, "once it shows the value nothing more is sent");
+    }
+
+    [TestMethod]
+    public async Task AFrostSettingNotTakenFor30Minutes_IsSentFromAPass_OnePerPass()
+    {
+        BoilerTestContext context = BoilerTestContext.CreateWithTargets(BoilerControlPath.Relay, livingRoomTarget: 19, bedroom2Target: 18);
+        context.UseFrostSettings();
+        await context.Service.EvaluateAllSchedules("first pass");
+
+        context.AdvanceMinutes(29);
+        await context.Service.EvaluateAllSchedules("still waiting for a report");
+        context.FrostWrites().ShouldBeEmpty();
+
+        context.AdvanceMinutes(1);
+        await context.Service.EvaluateAllSchedules("30 minutes on");
+        context.FrostWrites().ShouldBe([("number.bedroom_2_frost", 17.8)], "one per pass, so they do not all go out together");
+
+        await context.Service.EvaluateAllSchedules("next pass");
+        context.FrostWrites().ShouldBe([("number.bedroom_2_frost", 17.8), ("number.living_room_frost", 18.8)]);
+
+        await context.Service.EvaluateAllSchedules("and the next");
+        context.FrostWrites().Count.ShouldBe(2, "each waits another 30 minutes from when it was sent");
+    }
+
+    [TestMethod]
+    public async Task ABoost_MovesTheFrostThreshold_AndASettingAlreadyRightIsLeftAlone()
+    {
+        BoilerTestContext context = BoilerTestContext.CreateWithTargets(BoilerControlPath.Relay, livingRoomTarget: 19, bedroom2Target: 18);
+        context.UseFrostSettings();
+        context.SetNumberState("number.living_room_frost", "18.8");
+        context.SetNumberState("number.bedroom_2_frost", "17.8");
+        await context.Service.EvaluateAllSchedules("before the boost");
+        await context.Service.OnThermometerReportedAsync(context.LivingRoomTemperature.EntityId);
+        await context.Service.OnThermometerReportedAsync(context.Bedroom2Temperature.EntityId);
+        context.FrostWrites().ShouldBeEmpty("both already show their thresholds");
+
+        context.BoostLivingRoom(21);
+        await context.Service.EvaluateAllSchedules("boosted");
+        await context.Service.OnThermometerReportedAsync(context.LivingRoomTemperature.EntityId);
+
+        context.FrostWrites().ShouldBe([("number.living_room_frost", 20.8)]);
+    }
+
+    [TestMethod]
+    public async Task AFailingFrostSetting_NeverStopsTheHeating()
+    {
+        BoilerTestContext context = BoilerTestContext.CreateWithTargets(BoilerControlPath.Relay, livingRoomTarget: 20, bedroom2Target: 20);
+        context.UseFrostSettings();
+        context.Ha.GetState("number.living_room_frost").Returns(_ => throw new InvalidOperationException("Home Assistant went away"));
+
+        await context.Service.EvaluateAllSchedules("cold");
+
+        context.BoilerRelay.IsOn().ShouldBeTrue();
+        context.Logger.CountMessagesContaining("Could not update the thermometers' frost icon thresholds").ShouldBe(1);
+    }
+
+    [TestMethod]
+    public async Task AFrostSettingThatCannotBeSent_IsLogged_AndNothingThrows()
+    {
+        BoilerTestContext context = BoilerTestContext.CreateWithTargets(BoilerControlPath.Relay, livingRoomTarget: 20, bedroom2Target: 20);
+        context.UseFrostSettings();
+        context.Ha.When(ha => ha.CallService("number", Arg.Any<string>(), Arg.Any<ServiceTarget?>(), Arg.Any<object?>()))
+            .Do(_ => throw new InvalidOperationException("Home Assistant went away"));
+        await context.Service.EvaluateAllSchedules("cold");
+
+        await context.Service.OnThermometerReportedAsync(context.LivingRoomTemperature.EntityId);
+
+        context.Logger.CountMessagesContaining("Could not send number.living_room_frost its frost icon threshold").ShouldBe(1);
+    }
+
     private sealed class BoilerTestContext
     {
+        /// <summary>Gives the two test thermometers frost settings of their own (the real ones are keyed by real entity IDs).</summary>
+        public void UseFrostSettings()
+        {
+            Service.FrostSettings = new Dictionary<string, HeatingControlService.FrostSetting>
+            {
+                [LivingRoomTemperature.EntityId] = new("number.living_room_frost", [LivingRoomTemperature.EntityId]),
+                [Bedroom2Temperature.EntityId] = new("number.bedroom_2_frost", [Bedroom2Temperature.EntityId]),
+            };
+        }
+
+        public void SetNumberState(string entityId, string state)
+        {
+            Ha.GetState(entityId).Returns(new NetDaemon.HassModel.Entities.EntityState { EntityId = entityId, State = state });
+        }
+
+        /// <summary>Every frost setting written, in order.</summary>
+        public List<(string EntityId, double Value)> FrostWrites() => [.. Ha.ReceivedCalls()
+            .Where(call => call.GetMethodInfo().Name == nameof(NetDaemon.HassModel.IHaContext.CallService) && (string)call.GetArguments()[0]! == "number")
+            .Select(call => (
+                ((ServiceTarget)call.GetArguments()[2]!).EntityIds!.Single(),
+                (double)call.GetArguments()[3]!.GetType().GetProperty("value")!.GetValue(call.GetArguments()[3])!))];
+
         public required HeatingControlService Service { get; init; }
         public required FakeTimeProvider TimeProvider { get; init; }
         public required FakeCustomSwitchEntity BoilerRelay { get; init; }

@@ -391,6 +391,28 @@ homeassistant-prod-functions` (never printed). `app-release/running` reported th
 add-on log showed 11 apps running, no errors, and the app carrying on from the relay (on). The Functions app and the
 frontend were not redeployed: nothing they use changed.
 
+The 2026-12-03 08:30 GMT NetDaemon-only deploy (uncommitted working tree on `battery-auto-mode` on top of `801c04b`, which was
+live as `20261203081344`; version `20261203082947`: the thermometers' frost icon follows each zone's target) used the same order as one
+script (publish to a scratch folder, `addon.cjs ... stop`, recursive copy without `appsettings.*.json`, 34 files, both hashes checked,
+`addon.cjs ... start`, OTA zip with the key from `az functionapp keys list`, never printed). It added these:
+
+- **A share-copy deploy can be rolled back by the app's own updater.** The morning's release was still the house's *desired*
+  version (`app-release/desired`), never acknowledged: the app clears it only when a check finds it running exactly that version.
+  Five minutes after the new copy started, `AppUpdateService` saw desired `20261203081344` ≠ current `20261203082947`, logged
+  "Update available", downloaded the older zip and swapped back to it (08:35). Fixed by POSTing `app-release/desired?houseId=…&version=20261203082947`
+  (Function key), after which the app updated itself to the new version (08:41) and acknowledged it, leaving desired `null`.
+  **After a share-copy deploy, set the desired version to the new one** (or check `GET app-release/desired` is `null` first),
+  or it may revert at the next check.
+- **The add-on restart after an OTA update works** (first seen on a real update, both times that morning): "Asking the Supervisor
+  to restart this add-on" at 08:35:31, NetDaemon starting again at 08:35:37; and 08:41:38 to 08:41:46.
+- The old process logged `System.BadImageFormatException: Index not found` while it was stopping (08:29:48), before the copy; the
+  new one started cleanly (11 apps). Not looked into further.
+
+The 09:14 GMT redeploy the same morning (version `20261203091357`: frost settings sent when each thermometer reports, not from the
+pass) went the same way, followed straight away by `POST app-release/desired` with the new version. Desired was already `null`
+(cleared at 08:41), so there was nothing to roll back to; the POST's "update-available" signal reached the app at 09:14:38, it found
+itself on that version and cleared desired again (it read `null` straight after). No rollback.
+
 ### The Samba share, and restarting add-ons
 
 - Use the IP, `\\192.168.1.188\config`. `\\homeassistant.local` did not resolve for SMB from this

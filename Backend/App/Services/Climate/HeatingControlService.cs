@@ -238,6 +238,9 @@ internal partial class HeatingControlService
 
         ScheduleValveExercise();
 
+        // The thermometers' frost icons are set the moment each thermometer reports, when it listens (owner, 2026-12-03).
+        SubscribeToThermometerReports();
+
         // Schedule periodic evaluation of all schedules
         _scheduler.SchedulePeriodic(TimeSpan.FromMinutes(_recheckEveryXMinutes), async () => await EvaluateAllSchedules($"{_recheckEveryXMinutes} minute period recheck"));
 
@@ -441,6 +444,9 @@ internal partial class HeatingControlService
                     hasStateChanged |= await StopHeatingWithoutAReadingAsync(schedule, trigger);
                 }
             }
+
+            // The thermometers' frost icons show "below target" (owner, 2026-12-03).
+            UpdateThermometerFrostSettings(schedules, targets);
 
             // Which tracks are due but held back by their room-occupancy condition, for the UI to explain on the track.
             foreach (RoomSchedule schedule in schedules.Rooms)
