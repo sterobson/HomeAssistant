@@ -21,8 +21,17 @@ public enum BatteryState
     Unknown
 }
 
+/// <summary>
+/// The inverter's live power flows in watts, as Home Assistant last read them (null: a sensor is not configured or has no number).
+/// <paramref name="BatteryChargeW"/> is positive while charging and negative while discharging.
+/// </summary>
+public record LivePowerReading(double? SolarW, double? BatteryChargeW, double? GridImportW, double? GridExportW);
+
 public interface IHomeBattery
 {
+    /// <summary>The live solar, battery and grid power, or null when the device cannot say. Used to keep feed-in priority from importing at the peak rate.</summary>
+    LivePowerReading? LivePower { get; }
+
     double? CurrentChargePercent { get; }
     double BatteryCapacitykWh { get; }
     double MaximumExportRateW { get; }

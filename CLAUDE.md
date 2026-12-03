@@ -635,7 +635,8 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   export limit, and only the excess to the battery), with the inverter's real limits (export limit read live, 5 kW
   charge, 8 kW discharge, 0.95 each way, solar beyond house + export + battery room lost). Self-use charges the battery
   *first*, so on a sunny day it fills by late morning and the afternoon's solar is lost; feed-in first is what stopped
-  that (July 2026 replay: 77 → 7 kWh lost; with perfect forecasts 48 → 0). **No import-then-export** (owner, 2026-12-01:
+  that (July 2026 replay: 77 → 7 kWh lost; with perfect forecasts 48 → 0; **made with a feed-in model the inverter does not
+  follow, see "Feed-in priority" below**). **No import-then-export** (owner, 2026-12-01:
   "don't import then export during cheap periods just for a few pence, it's pointless"): battery energy sent to the grid
   is weighed at a little under what it costs to buy back (cheapest import ahead, after losses), at any time of day, so
   only a VPP event or solar that would otherwise be lost makes it worth exporting; the plan's decision cost therefore
@@ -684,6 +685,30 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   writes from `analysis/battery/history.json`, not that cache itself). The planner allocates its working buffers once per
   plan: a `stackalloc` inside the slot loop is never freed until return and would overflow NetDaemon's 1 MB thread stack on a
   long plan (CA2014; `ALongPlan_DoesNotOverflowAOneMegabyteStack` plans 360 slots on such a thread).
+- **Feed-in priority imports at the peak rate, so the plan models that and the controller gates it** (owner, 2026-12-03: "we
+  ordinarily NEVER need to import during expensive times"; built, committed on `claude/feedin-vpp-late`, **not deployed**). Measured
+  from the recorder on 2026-12-03 (HOME-ASSISTANT.md gotcha 51): in SolaX "Feedin Priority" the inverter **grid-charges the battery
+  below its upper limit even with no sun** (4.84 kWh at up to 8.3 kW in three windows, ~£1.72 at 35.6p) and **does not discharge it
+  for the house** (0 W at 99-100% while the house imported 0.59 kWh in 80 minutes), so the Auto plan, which modelled the mode as
+  "sun first, battery covers the rest", chose it for free and the day's import cost 239p against 42p of export. The cause
+  (the all-day charge period 00:00-23:59 plus `feedin_nightcharge_upper_soc` 100) is **not verified**; the owner declined an
+  inverter settings change, so nothing was written to Home Assistant. Two defences, both kept:
+  - **The planner tells the truth** (`AutoPlanner.Simulate`, `AutoAction.FeedIn`): no discharge, a deficit is imported, and the battery
+    charges at full rate below full from the sun's excess and then the grid. It therefore chooses feed-in only when that pays, which
+    in practice is when the battery is full (where it equals self-use, and ties go to self-use). **Chosen over forbidding it where
+    solar < use** because that would not have stopped the 08:47 grid charge (the sun was close to the house then) and a model
+    that is true stays true if the inverter's setting is changed later. The cost: the sunny-day benefit the replay found
+    (77 → 7 kWh of solar lost) is gone until the inverter stops grid-charging in that mode; `WithWear_TheNightBeforeABigSolarDay_…`
+    no longer asserts "no solar lost" (the plan prefers to export it at 12p), and the replay's feed-in figures in this file were
+    made with the old model.
+  - **The controller gates it** (`FeedInGate`, `BatteryControlService.ApplyFeedInGate`, tests `FeedInPriorityTests` and the
+    `FeedIn_*` cases in `BatteryOverrideTests`): `FeedInPriority` is sent only while the battery is at 99% or more **and** the live
+    readings (`IHomeBattery.LivePower`: solar, battery, grid import and export; the house is solar + import - export - battery
+    charge) show the sun 300 W above the house and no import; while it is on, a look every 30 s, and import over 150 W sends it back
+    to self-use and blocks re-entry for 5 minutes. Unknown readings mean no. The decision record says why ("Self-use instead of feed-in
+    first: the house is importing 1000 W"). The published plan can still show a "Sending solar to the grid first" slot the gate
+    then declines; the chart shows the plan, the decision strip shows what was done.
+  - A decision stored as `"2"` (08:20:36, gotcha 52) is fixed by writing the names explicitly (`StateName`); its cause was not found.
 - **Outside zones: what the battery does where no zone covers** (owner, 2026-12-02: "Auto will be the default"; built,
   not deployed). `BatteryZoneRules.DefaultBehaviour` (`SelfUse` | `Auto`) and `DefaultAutoMinPercent` (0–100, 20) ride
   in the battery rules blob (`defaultBehaviour: "auto" | "selfUse"`, `defaultAutoMinPercent`; `BatteryZoneRulesDto`, the

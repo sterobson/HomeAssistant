@@ -861,6 +861,9 @@ public sealed class BatteryOverrideTests
         h.Zone(BatteryZoneAction.Auto, 20, "auto");
         h.Plans.GetPlanAsync(Arg.Any<AutoPlanRequest>(), Arg.Any<bool>())
             .Returns(new AutoPlan([new PlannedSlot(Noon, 0.5, AutoAction.FeedIn, 10, 10, 0, 0.5, 0, 1, 0, 0, "x")], 0));
+        // Feed-in priority is only sent while the battery is full and the sun is well above the house (FeedInGate).
+        h.Soc = 100;
+        h.Battery.LivePower.Returns(new LivePowerReading(3000, 0, 0, 1000));
         h.Sut.Start();
 
         (await h.PassAtAsync(Noon)).ShouldBe(BatteryState.FeedInPriority);
@@ -873,6 +876,76 @@ public sealed class BatteryOverrideTests
         }
 
         h.Current.ShouldBe(BatteryState.NormalTOU);
+    }
+
+    // ----- Feed-in priority is only sent while it cannot import (owner, 2026-12-03) -----
+
+    private static Harness HarnessWhereThePlanWantsFeedIn(double soc, LivePowerReading? live)
+    {
+        Harness h = new(Noon);
+        h.Zone(BatteryZoneAction.Auto, 20, "auto");
+        h.Plans.GetPlanAsync(Arg.Any<AutoPlanRequest>(), Arg.Any<bool>())
+            .Returns(new AutoPlan([new PlannedSlot(Noon, 0.5, AutoAction.FeedIn, 10, 10, 0, 0.5, 0, 1, 0, 0, "Sending solar to the grid first")], 0));
+        h.Soc = soc;
+        h.Battery.LivePower.Returns(live);
+        h.Sut.Start();
+        return h;
+    }
+
+    [TestMethod]
+    public async Task FeedIn_IsNotSentBelowTheBatterysUpperLimit_WhereTheInverterGridCharges()
+    {
+        // 2026-12-03, 08:47: the plan asked for it at 86% and the inverter bought 3.3 kWh at 35.6p.
+        Harness h = HarnessWhereThePlanWantsFeedIn(86, new LivePowerReading(3000, 0, 0, 1000));
+
+        (await h.PassAtAsync(Noon)).ShouldBe(BatteryState.NormalTOU);
+    }
+
+    [TestMethod]
+    public async Task FeedIn_IsNotSentWhenTheLiveReadingsAreUnknown()
+    {
+        Harness h = HarnessWhereThePlanWantsFeedIn(100, null);
+
+        (await h.PassAtAsync(Noon)).ShouldBe(BatteryState.NormalTOU);
+    }
+
+    [TestMethod]
+    public async Task FeedIn_IsNotSentWhenTheSunIsNotWellAboveTheHouse()
+    {
+        // Sun 1,100 W, house 1,100 + 1,300 import - 0 = 2,400 W: the shape of 10:40 on 2026-12-03.
+        Harness h = HarnessWhereThePlanWantsFeedIn(99, new LivePowerReading(1100, 0, 1300, 0));
+
+        (await h.PassAtAsync(Noon)).ShouldBe(BatteryState.NormalTOU);
+    }
+
+    [TestMethod]
+    public async Task FeedIn_IsLeftForSelfUseWhenTheHouseStartsImporting_AndNotEnteredAgainForAWhile()
+    {
+        Harness h = HarnessWhereThePlanWantsFeedIn(100, new LivePowerReading(3000, 0, 0, 1000));
+        (await h.PassAtAsync(Noon)).ShouldBe(BatteryState.FeedInPriority);
+
+        // A load the sun cannot cover: 3,000 W of sun, 4,000 W of house, 1,000 W imported.
+        h.Battery.LivePower.Returns(new LivePowerReading(3000, 0, 1000, 0));
+        (await h.PassAtAsync(Noon.AddMinutes(1))).ShouldBe(BatteryState.NormalTOU);
+
+        // The sun is well above the house again, but it was only just left: wait.
+        h.Battery.LivePower.Returns(new LivePowerReading(3000, 0, 0, 1000));
+        (await h.PassAtAsync(Noon.AddMinutes(3))).ShouldBe(BatteryState.NormalTOU);
+        (await h.PassAtAsync(Noon.AddMinutes(7))).ShouldBe(BatteryState.FeedInPriority);
+    }
+
+    [TestMethod]
+    public async Task FeedIn_ARefusalIsRecordedWithItsReason_WhenItChangesTheState()
+    {
+        Harness h = HarnessWhereThePlanWantsFeedIn(100, new LivePowerReading(3000, 0, 0, 1000));
+        await h.PassAtAsync(Noon);
+        h.Battery.LivePower.Returns(new LivePowerReading(3000, 0, 1000, 0));
+        await h.PassAtAsync(Noon.AddMinutes(1));
+
+        List<BatteryDecisionDto> decisions = await h.WaitForDecisionsAsync(2);
+        decisions[^1].State.ShouldBe("NormalTOU");
+        decisions[^1].Reason.ShouldStartWith("Self-use instead of feed-in first: the house is importing 1000 W");
+        decisions[0].State.ShouldBe("FeedInPriority");
     }
 
     // ----- An override during a VPP event -----

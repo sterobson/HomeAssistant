@@ -395,6 +395,8 @@ public sealed class InverterObedienceTests
         public double? CurrentChargePercent { get; set; }
         public double BatteryCapacitykWh => 20.4;
         public double MaximumExportRateW => 3680;
+
+        public LivePowerReading? LivePower => null;
         public string? LockState { get; set; }
 
         public BatteryState GetHomeBatteryState()

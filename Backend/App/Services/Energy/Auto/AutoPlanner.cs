@@ -19,9 +19,15 @@ public enum AutoAction
 
     /// <summary>
     /// Feed-in first (SolaX "Feedin Priority"): solar serves the house, then the grid up to the export limit, and only
-    /// the excess charges the battery. On a big solar day this keeps the battery from filling by noon, which self-use
-    /// (battery first, grid with what's left) can't: found replaying 12 July 2026, when self-use filled the battery by
-    /// 11:00 and the afternoon's solar was lost.
+    /// the excess charges the battery. On a big solar day this was meant to keep the battery from filling by noon, which
+    /// self-use (battery first, grid with what's left) can't: found replaying 12 July 2026, when self-use filled the
+    /// battery by 11:00 and the afternoon's solar was lost.
+    /// <para>
+    /// <b>That is not what the inverter does</b> (measured 2026-12-03): the battery does not discharge for the house, and below
+    /// its upper charge limit it grid-charges, so the planner now models both and only picks it when that pays (in practice
+    /// when the battery is full, where it is the same as self-use). The replay figures that favoured it were made with the
+    /// old model and do not hold.
+    /// </para>
     /// </summary>
     FeedIn
 }
@@ -384,20 +390,29 @@ public static class AutoPlanner
                 break;
 
             case AutoAction.FeedIn:
+            {
+                // As the inverter really behaves (measured from the recorder, 2026-12-03, HOME-ASSISTANT.md gotcha 51): the battery
+                // never discharges in this mode, so a house that uses more than the sun gives imports the difference; and below its
+                // upper charge limit (100%) it charges at full rate from whatever is available, the grid included, with no sun at all.
+                // Until 2026-12-03 this modelled the deficit as self-use and the charge as the sun's excess alone, so the plan saw no
+                // import and chose it: 4.8 kWh were bought at 35.6p that morning.
+                double excess = 0;
                 if (net >= 0)
                 {
                     export = Math.Min(net, exportCap);
-                    double excess = net - export;
-                    toBattery = Math.Min(excess, Math.Min(chargeMax, room));
-                    clipped = excess - toBattery;
+                    excess = net - export;
                 }
                 else
                 {
-                    fromBattery = Math.Min(-net, Math.Min(dischargeMax, available));
-                    import = -net - fromBattery;
+                    import = -net;
                 }
 
+                toBattery = Math.Min(chargeMax, room);
+                double fromSun = Math.Min(excess, toBattery);
+                import += toBattery - fromSun;
+                clipped = excess - fromSun;
                 break;
+            }
 
             case AutoAction.Export:
                 // Discharge as hard as the export limit allows once the house is covered.

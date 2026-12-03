@@ -34,6 +34,8 @@ public class SolaxInverter : IHomeBattery, ISolarPanels
     private NumericSensorEntity? _totalPvPowerSensor;
     private NumberEntity? _exportLimitW;
     private SelectEntity? _lockState;
+    private NumericSensorEntity? _gridImportPower;
+    private NumericSensorEntity? _gridExportPower;
 
     private readonly List<Func<ValueChange<double?, NumericSensorEntity>, Task>> _batteryChargePercentCallbacks = [];
     private readonly List<Func<Task>> _batteryUseModeCallbacks = [];
@@ -49,6 +51,10 @@ public class SolaxInverter : IHomeBattery, ISolarPanels
     public int MaxChargeCurrentAmps { get; private set; }
 
     public double MaximumExportRateW => _exportLimitW?.State ?? 0;
+
+    public LivePowerReading? LivePower => _totalPvPowerSensor == null || _gridImportPower == null || _gridExportPower == null
+        ? null
+        : new LivePowerReading(_totalPvPowerSensor.State, _totalBatteryPowerCharge?.State, _gridImportPower.State, _gridExportPower.State);
 
     public SolaxInverter(IHaContext ha, HistoryService historyService, IDeviceSettingsPersistenceService settingsPersistence, ILogger<SolaxInverter> logger)
     {
@@ -85,6 +91,8 @@ public class SolaxInverter : IHomeBattery, ISolarPanels
         _totalPvPowerSensor = BindSensor(battery?.TotalPvPowerSensorId, "Total PV power sensor");
         _exportLimitW = BindNumber(battery?.ExportLimitNumberId, "Export control limit");
         _lockState = new SelectEntity(_ha, LockStateEntityId);
+        _gridImportPower = BindSensor(settings.RealtimePower?.GridImportPowerSensorId, "Grid import power sensor");
+        _gridExportPower = BindSensor(settings.RealtimePower?.GridExportPowerSensorId, "Grid export power sensor");
 
         BatteryCapacitykWh = battery?.BatteryCapacityKwh ?? 0;
         if (BatteryCapacitykWh == 0)

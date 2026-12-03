@@ -119,6 +119,10 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     /// <summary>Set once the first pass after a start is done, so the plan that clears an old warning is not posted half-made.</summary>
     private bool _inverterPublishReady;
     private IDisposable? _writeGuardWake;
+    private IDisposable? _feedInWake;
+
+    /// <summary>Feed-in priority is not entered again before this: the house outgrew the sun while it was on (<see cref="FeedInGate"/>).</summary>
+    private DateTimeOffset _feedInBlockedUntil = DateTimeOffset.MinValue;
 
     private BatteryZoneRules _currentRules = new();
     private List<EnergyRate> _cachedImportRates = [];
@@ -769,6 +773,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
 
             // An Auto zone: the plan for now decides.
             PlannedSlot? autoSlot = null;
+            string? feedInGateReason = null;
             if (isAuto && homeBatteryChargePct.HasValue)
             {
                 autoSlot = await GetAutoSlotAsync(activeZone!, resolvedZones, defaultZone, homeBatteryChargePct.Value, currentHomeBatteryState,
@@ -776,6 +781,8 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                 if (autoSlot != null)
                 {
                     desiredHomeBatteryState = ToBatteryState(autoSlot.Action, isCarCharging);
+                    desiredHomeBatteryState = ApplyFeedInGate(desiredHomeBatteryState, currentHomeBatteryState, homeBatteryChargePct,
+                        isCarCharging, out feedInGateReason);
                 }
             }
 
@@ -819,7 +826,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                 _writeGuard.NoteSent(desiredHomeBatteryState, passAt);
                 ScheduleWriteGuardWake(passAt + BatteryWriteGuard.ReadBackAfter, passAt);
                 RecordDecision(desiredHomeBatteryState, zoneDesiredState, vppPlan, activeZone, zoneOwnTargetPercent,
-                    effectiveTargetPercent, homeBatteryChargePct, isCarCharging, autoSlot, overrideReason);
+                    effectiveTargetPercent, homeBatteryChargePct, isCarCharging, autoSlot, overrideReason, feedInGateReason);
                 _overrideDecisionKey = overrideKey;
 
                 _logger.LogInformation(
@@ -857,7 +864,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                 // a hold while the car had already stopped the battery, a cancel that leaves things as they were): the strip
                 // still needs its row, so record it. Nothing is sent to the inverter.
                 RecordDecision(desiredHomeBatteryState, zoneDesiredState, vppPlan, activeZone, zoneOwnTargetPercent,
-                    effectiveTargetPercent, homeBatteryChargePct, isCarCharging, autoSlot, overrideReason);
+                    effectiveTargetPercent, homeBatteryChargePct, isCarCharging, autoSlot, overrideReason, feedInGateReason);
                 _overrideDecisionKey = overrideKey;
             }
 
@@ -1332,7 +1339,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     /// </summary>
     private void RecordDecision(BatteryState state, BatteryState zoneState, VppPlan plan, ResolvedZone? activeZone,
         double zoneOwnTargetPercent, double effectiveTargetPercent, double? soc, bool isCarCharging, PlannedSlot? autoSlot,
-        string? overrideReason = null)
+        string? overrideReason = null, string? feedInGateReason = null)
     {
         bool vppHeldAnExportZone = activeZone?.Action == BatteryZoneAction.Export && effectiveTargetPercent > zoneOwnTargetPercent
             && soc > zoneOwnTargetPercent && state != BatteryState.ForceDischarging;
@@ -1352,9 +1359,11 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
         else if (autoSlot != null)
         {
             cause = "auto";
-            reason = isCarCharging && autoSlot.Action is AutoAction.SelfUse or AutoAction.Export
-                ? "Battery paused while the car charges"
-                : autoSlot.Reason;
+            reason = feedInGateReason != null
+                ? $"Self-use instead of feed-in first: {feedInGateReason}"
+                : isCarCharging && autoSlot.Action is AutoAction.SelfUse or AutoAction.Export
+                    ? "Battery paused while the car charges"
+                    : autoSlot.Reason;
         }
         else if (activeZone is { IsDefault: false })
         {
@@ -1765,6 +1774,67 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
         {
             _forecastSnapshotUploading = false;
         }
+    }
+
+    /// <summary>
+    /// Keeps the inverter out of "Feedin Priority" unless it is safe (owner, 2026-12-03: never import at an expensive time): in that
+    /// mode it grid-charges below its upper limit and does not cover the house from the battery, so the plan's wish is only
+    /// carried out while the live readings say it would not import (<see cref="FeedInGate"/>). Otherwise self-use, which is
+    /// always safe, and after leaving because the house outgrew the sun, not again for <see cref="FeedInGate.ReentryDelay"/>.
+    /// While it is on, a look every <see cref="FeedInGate.RecheckEvery"/>, since an import only shows to someone looking.
+    /// </summary>
+    private BatteryState ApplyFeedInGate(BatteryState wanted, BatteryState current, double? soc, bool isCarCharging, out string? reason)
+    {
+        reason = null;
+        if (wanted != BatteryState.FeedInPriority)
+        {
+            return wanted;
+        }
+
+        DateTimeOffset now = _timeProvider.GetUtcNow();
+        bool wasOn = current == BatteryState.FeedInPriority;
+        FeedInVerdict verdict = FeedInGate.Check(_homeBattery.LivePower, soc, wasOn);
+        if (verdict.Allowed && now >= _feedInBlockedUntil)
+        {
+            ScheduleFeedInWake();
+            return wanted;
+        }
+
+        if (wasOn && !verdict.Allowed)
+        {
+            _feedInBlockedUntil = now + FeedInGate.ReentryDelay;
+        }
+
+        reason = verdict.Allowed
+            ? $"feed-in first is paused until {TimeZoneInfo.ConvertTime(_feedInBlockedUntil, _timeProvider.LocalTimeZone):HH:mm}, after the house outgrew the sun"
+            : verdict.Reason;
+        if (!wasOn)
+        {
+            _logger.LogDebug("Not putting the inverter in feed-in priority: {Reason}", reason);
+        }
+        else
+        {
+            _logger.LogInformation("Leaving feed-in priority for self-use: {Reason}", reason);
+        }
+
+        return isCarCharging ? BatteryState.Stopped : BatteryState.NormalTOU;
+    }
+
+    private void ScheduleFeedInWake()
+    {
+        _feedInWake?.Dispose();
+        _feedInWake = _scheduler.Schedule(FeedInGate.RecheckEvery, async () =>
+        {
+            if (_shutdownService.ShutdownToken.IsCancellationRequested) return;
+            try
+            {
+                await SetBatteryState("checking feed-in priority");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error checking feed-in priority");
+            }
+        });
     }
 
     /// <summary>

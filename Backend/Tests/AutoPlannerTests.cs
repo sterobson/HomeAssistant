@@ -120,10 +120,10 @@ public sealed class AutoPlannerTests
         AutoPlan plan = AutoPlanner.Plan(slots, BatteryWithWear, 4.08);
 
         // At most a half hour's charge (a charge runs at full rate) for the 05:30 start at 35.6p rather than filling up
-        // (it filled to 100% before), and no solar lost.
+        // (it filled to 100% before). It also used to assert that no solar was lost, which only feeding in first achieved; the inverter
+        // cannot do that without grid-charging (2026-12-03), so that assertion went with it.
         plan.Slots.Take(11).Sum(s => s.ImportKwh).ShouldBeLessThan(3.5);
         plan.Slots[10].SocEndKwh.ShouldBeLessThan(Battery.CapacityKwh * 0.4);
-        plan.Slots.Sum(s => s.ClippedKwh).ShouldBeLessThan(0.5);
     }
 
     [TestMethod]
@@ -146,18 +146,18 @@ public sealed class AutoPlannerTests
     }
 
     [TestMethod]
-    public void OnABigSolarDay_SolarGoesToTheGridFirstSoTheBatteryDoesNotFillByNoon()
+    public void OnABigSolarDay_TheBatteryIsNotSentToFeedInFirst_BecauseThatModeGridChargesIt()
     {
-        // Half full at 07:00, 5.6 kW of sun from 08:00 to 16:00, little use, 35.6p all day: self-use would fill the
-        // battery by late morning and lose the afternoon; feeding in first spreads the battery's charging over the day.
+        // Half full at 07:00, 5.6 kW of sun from 08:00 to 16:00, little use, 35.6p all day. Feeding in first was meant to spread the
+        // battery's charging over the day so it was not full by noon, but the inverter in that mode charges the battery from the grid
+        // below its upper limit (measured 2026-12-03, 4.8 kWh at 35.6p in a morning), so the plan must not choose it, and must not
+        // import at the peak rate for it either.
         List<AutoSlot> slots = Enumerable.Range(0, 34)
             .Select(i => Slot(i, 35.6, solar: (7 + (i / 2.0)) is >= 8 and < 16 ? 2.8 : 0, load: 0.05)).ToList();
         AutoPlan plan = AutoPlanner.Plan(slots, Battery, 10);
-        AutoPlan selfUseOnly = AutoPlanner.Plan(slots.Select(s => s with { Rule = new SlotRule.SelfUseOnly() }).ToList(), Battery, 10);
 
-        plan.Slots.Count(s => s.Action == AutoAction.FeedIn).ShouldBeGreaterThan(0);
-        plan.Slots.Sum(s => s.ClippedKwh).ShouldBeLessThan(selfUseOnly.Slots.Sum(s => s.ClippedKwh) - 3);
-        plan.Slots.First(s => s.Action == AutoAction.FeedIn).Reason.ShouldBe("Sending solar to the grid first, so the battery keeps room for the sun later");
+        plan.Slots.ShouldAllBe(s => s.Action != AutoAction.FeedIn);
+        plan.Slots.Where(s => s.Action != AutoAction.Charge).Sum(s => s.ImportKwh).ShouldBe(0, 0.01);
     }
 
     [TestMethod]
