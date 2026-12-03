@@ -847,6 +847,13 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   `EnergyRateHistory.IsPricedThroughout`; otherwise the stored day stays as it is, and the rate reader is asked for that day ±24 h only. Pinned by `PricingBackfillTests`.
   **The flat days already in production are not repaired by the app**: `tools/ha/pricing-repair.cjs` rebuilds them (dry run first), `--clear` empties the flat future days;
   dispatch dips on repaired days are gone for good. **Deploy the app to each house before running it**, or a restart flattens another day. Unproven: not run on a real house.
+  **Rule (owner, 2026-12-03: "historic data that's verified to be good shouldn't be wiped"): a backfill never replaces a stored day with less**
+  ([StoredHistoryRules](Backend/App/Services/Energy/StoredHistoryRules.cs), pinned by `PricingBackfillTests`). Before posting a day's prices the
+  backfill GETs what is stored and replaces it only if it is empty, holds a price of 0, or the rebuilt day has at least as many points (extra stored
+  points are dispatch dips or cheap windows a rebuild cannot see); before `battery-history-replace` (which deletes every point of the day first) it reads
+  the stored times and replaces only if the recorder-built day reaches back to the stored day's start; a failed read replaces nothing. Energy history
+  needs no rule (its replace is a per-hour upsert). Audit 2026-12-03: only `energypricehistory` was ever damaged; hourly energy and battery history for
+  31 Oct to 23 Nov are complete on both houses. Any new backfill or re-push of stored history must go through the same kind of check. **Deploy: the app only.**
 - **Outside zones: what the battery does where no zone covers** (owner, 2026-12-02: "Auto will be the default"; built,
   not deployed). `BatteryZoneRules.DefaultBehaviour` (`SelfUse` | `Auto`) and `DefaultAutoMinPercent` (0–100, 20) ride
   in the battery rules blob (`defaultBehaviour: "auto" | "selfUse"`, `defaultAutoMinPercent`; `BatteryZoneRulesDto`, the

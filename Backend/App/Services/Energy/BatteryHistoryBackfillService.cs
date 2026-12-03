@@ -143,7 +143,7 @@ internal class BatteryHistoryBackfillService
         }
     }
 
-    private async Task BackfillDateAsync(string houseId, string date, bool simplify = true)
+    internal async Task BackfillDateAsync(string houseId, string date, bool simplify = true)
     {
         _logger.LogInformation("Processing backfill for house {HouseId} on {Date}", houseId, date);
 
@@ -255,6 +255,15 @@ internal class BatteryHistoryBackfillService
                 .ToList();
         }
 
+        // The Functions app deletes every stored point of the day before it saves these, so a day the recorder has lost the start of
+        // (it keeps about ten days) must not replace a fuller one with its tail (StoredHistoryRules).
+        List<DateTimeOffset>? storedTimes = await _historyApiClient.GetStoredBatteryHistoryTimesAsync(houseId, date);
+        if (!StoredHistoryRules.BatteryHistoryMayReplace(storedTimes, [.. backfillPoints.Select(p => p.RecordedAtUtc)], out string historyReason))
+        {
+            _logger.LogInformation("Left the stored battery history for {Date} as it is: {Reason}", date, historyReason);
+            return;
+        }
+
         await _historyApiClient.ReplaceBatteryHistoryAsync(houseId, date, backfillPoints);
 
         _logger.LogInformation("Successfully backfilled battery history for house {HouseId} on {Date} ({Count} points)",
@@ -349,7 +358,18 @@ internal class BatteryHistoryBackfillService
             return (importHistory, exportHistory);
         }
 
-        await _pricingApiClient.PostPricingAsync(houseId, requestedDate.ToString("yyyy-MM-dd"), slots);
+        string dateKey = requestedDate.ToString("yyyy-MM-dd");
+
+        // Never replace stored history with less (StoredHistoryRules): what is stored may hold price changes (a dispatch, a cheap window)
+        // that a rebuilt day could not see, and the Functions app deletes the day before it saves the new one.
+        List<PricingSlot>? stored = await _pricingApiClient.GetPricingAsync(houseId, dateKey);
+        if (!StoredHistoryRules.PricingMayReplace(stored, slots, out string pricingReason))
+        {
+            _logger.LogInformation("Left the stored prices for {Date} as they are: {Reason}", requestedDate, pricingReason);
+            return (importHistory, exportHistory);
+        }
+
+        await _pricingApiClient.PostPricingAsync(houseId, dateKey, slots);
 
         _logger.LogInformation("Successfully backfilled pricing for house {HouseId} on {Date}", houseId, requestedDate);
 

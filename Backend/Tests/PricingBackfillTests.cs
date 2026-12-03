@@ -90,6 +90,134 @@ public sealed class PricingBackfillTests
         await rig.Rates.DidNotReceive().GetElectricityExportRatesAsync(Arg.Is<DateTime>(from => from < earliest), Arg.Any<DateTime>());
     }
 
+    // ---- Stored history that was already good is never replaced with less (owner, 2026-12-03) ----
+
+    private static PricingSlot Slot(int minute, double import, double export = 12) =>
+        new() { TimeMinutes = minute, ImportPrice = import, ExportPrice = export };
+
+    private static readonly List<PricingSlot> FiveDispatchPoints =
+        [Slot(0, 7.6), Slot(330, 35.6164), Slot(943, 7.6), Slot(960, 35.6164), Slot(1140, 7.6)];
+
+    [TestMethod]
+    public async Task AStoredDayWithMorePoints_IsNotReplacedByARebuiltDayWithFewer()
+    {
+        Rig rig = Rig.Build();
+
+        // 29 Nov as stored: the dispatches at 15:43 and 19:00 are in it. The rebuilt day (the sensor history is plain there) has three points.
+        rig.Stored["2026-11-29"] = FiveDispatchPoints;
+        await rig.Sut.BackfillPricingAsync("h", new DateOnly(2026, 11, 29), rig.Settings);
+
+        rig.Posted.ShouldNotContainKey("2026-11-29");
+    }
+
+    [TestMethod]
+    public async Task AStoredFlatDay_IsReplacedByTheRebuiltDay()
+    {
+        Rig rig = Rig.Build();
+
+        rig.Stored["2026-11-29"] = [Slot(0, 35.62)];
+        await rig.Sut.BackfillPricingAsync("h", new DateOnly(2026, 11, 29), rig.Settings);
+
+        rig.Posted["2026-11-29"].Count.ShouldBe(3);
+    }
+
+    [TestMethod]
+    public async Task AStoredDayWithAZeroPrice_IsCorrectedEvenWhenItHasMorePoints()
+    {
+        Rig rig = Rig.Build();
+
+        // HOME-ASSISTANT.md gotcha 36: a 0p slot written while the sensor was unavailable.
+        rig.Stored["2026-11-29"] = [Slot(0, 7.6), Slot(330, 35.6164), Slot(1050, 0), Slot(1410, 7.6)];
+        await rig.Sut.BackfillPricingAsync("h", new DateOnly(2026, 11, 29), rig.Settings);
+
+        rig.Posted["2026-11-29"].ShouldAllBe(s => s.ImportPrice > 0);
+    }
+
+    [TestMethod]
+    public async Task WhenWhatIsStoredCannotBeRead_NothingIsReplaced()
+    {
+        Rig rig = Rig.Build();
+
+        rig.Stored["2026-11-29"] = null;
+        await rig.Sut.BackfillPricingAsync("h", new DateOnly(2026, 11, 29), rig.Settings);
+
+        rig.Posted.ShouldBeEmpty();
+    }
+
+    [TestMethod]
+    public void ThePricingRule_FillsGapsAndCorrects_ButNeverDropsPoints()
+    {
+        List<PricingSlot> three = [Slot(0, 7.6), Slot(330, 35.6), Slot(1410, 7.6)];
+
+        StoredHistoryRules.PricingMayReplace([], three, out _).ShouldBeTrue("a gap is filled");
+        StoredHistoryRules.PricingMayReplace([Slot(0, 35.6)], three, out _).ShouldBeTrue("a flat day is corrected");
+        StoredHistoryRules.PricingMayReplace(three, three, out _).ShouldBeTrue("the same detail may correct values");
+        StoredHistoryRules.PricingMayReplace(FiveDispatchPoints, three, out string reason).ShouldBeFalse("fewer points than stored");
+        reason.ShouldContain("5 points");
+        StoredHistoryRules.PricingMayReplace(three, [], out _).ShouldBeFalse("a blank day never replaces a stored one");
+        StoredHistoryRules.PricingMayReplace(null, three, out _).ShouldBeFalse("unreadable");
+    }
+
+    [TestMethod]
+    public void TheBatteryHistoryRule_KeepsADayWhoseStartTheReplacementHasLost()
+    {
+        DateTimeOffset midnight = new(2026, 11, 20, 0, 0, 0, TimeSpan.Zero);
+        List<DateTimeOffset> stored = [midnight.AddMinutes(5), midnight.AddHours(6), midnight.AddHours(23)];
+
+        StoredHistoryRules.BatteryHistoryMayReplace([], [midnight.AddHours(18)], out _).ShouldBeTrue("nothing stored");
+        StoredHistoryRules.BatteryHistoryMayReplace(stored, [midnight, midnight.AddHours(12)], out _).ShouldBeTrue("starts with the day");
+        StoredHistoryRules.BatteryHistoryMayReplace(stored, [midnight.AddHours(18), midnight.AddHours(20)], out _).ShouldBeFalse("only the tail of the day");
+        StoredHistoryRules.BatteryHistoryMayReplace(stored, [], out _).ShouldBeFalse("no points");
+        StoredHistoryRules.BatteryHistoryMayReplace(null, [midnight], out _).ShouldBeFalse("unreadable");
+    }
+
+    [TestMethod]
+    public async Task ADayTheRecorderHasOnlyTheTailOf_DoesNotReplaceTheStoredBatteryHistory()
+    {
+        Rig rig = Rig.Build();
+
+        // The recorder lost the start of 28 Nov; the app stored the whole day when it was live.
+        DateTimeOffset midnight = new(2026, 11, 28, 0, 0, 0, TimeSpan.Zero);
+        rig.HistoryApi.GetStoredBatteryHistoryTimesAsync(Arg.Any<string>(), "2026-11-28")
+            .Returns(Task.FromResult<List<DateTimeOffset>?>([midnight.AddMinutes(10), midnight.AddHours(8), midnight.AddHours(23)]));
+        rig.BatteryStates.Add(new HistoryTextEntry { LastChanged = midnight.AddHours(18).UtcDateTime, State = "55" });
+        rig.BatteryStates.Add(new HistoryTextEntry { LastChanged = midnight.AddHours(20).UtcDateTime, State = "48" });
+
+        await rig.Sut.BackfillDateAsync("h", "2026-11-28", simplify: false);
+
+        await rig.HistoryApi.DidNotReceive().ReplaceBatteryHistoryAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<List<BackfillPoint>>());
+    }
+
+    [TestMethod]
+    public async Task ADayTheRecorderCoversFromItsStart_ReplacesTheStoredBatteryHistory()
+    {
+        Rig rig = Rig.Build();
+
+        DateTimeOffset midnight = new(2026, 11, 28, 0, 0, 0, TimeSpan.Zero);
+        rig.HistoryApi.GetStoredBatteryHistoryTimesAsync(Arg.Any<string>(), "2026-11-28")
+            .Returns(Task.FromResult<List<DateTimeOffset>?>([midnight.AddMinutes(10), midnight.AddHours(8)]));
+        rig.BatteryStates.Add(new HistoryTextEntry { LastChanged = midnight.UtcDateTime.AddHours(-1), State = "40" });
+        rig.BatteryStates.Add(new HistoryTextEntry { LastChanged = midnight.AddHours(3).UtcDateTime, State = "55" });
+
+        await rig.Sut.BackfillDateAsync("h", "2026-11-28", simplify: false);
+
+        await rig.HistoryApi.Received(1).ReplaceBatteryHistoryAsync(Arg.Any<string>(), "2026-11-28", Arg.Any<List<BackfillPoint>>());
+    }
+
+    [TestMethod]
+    public async Task WhenTheStoredBatteryHistoryCannotBeRead_NothingIsReplaced()
+    {
+        Rig rig = Rig.Build();
+
+        DateTimeOffset midnight = new(2026, 11, 28, 0, 0, 0, TimeSpan.Zero);
+        rig.HistoryApi.GetStoredBatteryHistoryTimesAsync(Arg.Any<string>(), Arg.Any<string>()).Returns(Task.FromResult<List<DateTimeOffset>?>(null));
+        rig.BatteryStates.Add(new HistoryTextEntry { LastChanged = midnight.UtcDateTime.AddHours(-1), State = "40" });
+
+        await rig.Sut.BackfillDateAsync("h", "2026-11-28", simplify: false);
+
+        await rig.HistoryApi.DidNotReceive().ReplaceBatteryHistoryAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<List<BackfillPoint>>());
+    }
+
     /// <summary>The rate sensors' recorder history as production's was on 2026-12-03: import from 23 Nov 05:30:04, export only from 2 Dec.</summary>
     private sealed class ScriptedHistory : HistoryService
     {
@@ -124,6 +252,9 @@ public sealed class PricingBackfillTests
         public required DeviceSettingsDto Settings { get; init; }
         public required IElectricityRatesReader Rates { get; init; }
         public required Dictionary<string, List<PricingSlot>> Posted { get; init; }
+        public required Dictionary<string, List<PricingSlot>?> Stored { get; init; }
+        public required IBatteryHistoryApiClient HistoryApi { get; init; }
+        public required List<HistoryTextEntry> BatteryStates { get; init; }
 
         public static Rig Build()
         {
@@ -137,12 +268,14 @@ public sealed class PricingBackfillTests
             // Nothing after "now" can have happened yet.
             import.RemoveAll(e => e.LastChanged > Now);
 
+            List<HistoryTextEntry> batteryStates = [];
             List<HistoryTextEntry> export = [new() { LastChanged = new DateTime(2026, 12, 2, 0, 0, 0, DateTimeKind.Utc), State = "0.12" }];
 
             ScriptedHistory history = new(new Dictionary<string, List<HistoryTextEntry>>
             {
                 ["sensor.import_rate"] = import,
                 ["sensor.export_rate"] = export,
+                ["sensor.battery"] = batteryStates,
             });
 
             // Octopus: import has nothing for the old weeks (the reader's cache is a week long), export is one open-ended record.
@@ -154,6 +287,7 @@ public sealed class PricingBackfillTests
             ]);
 
             Dictionary<string, List<PricingSlot>> posted = [];
+            Dictionary<string, List<PricingSlot>?> stored = [];
             IBatteryPricingApiClient client = Substitute.For<IBatteryPricingApiClient>();
             client.PostPricingAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Do<List<PricingSlot>>(_ => { }))
                 .Returns(call =>
@@ -161,17 +295,30 @@ public sealed class PricingBackfillTests
                     posted[(string)call[1]] = PricingSlot.CopyOf((List<PricingSlot>)call[2]);
                     return Task.CompletedTask;
                 });
+            // A day with nothing scripted reads as nothing stored.
+            client.GetPricingAsync(Arg.Any<string>(), Arg.Any<string>())
+                .Returns(call => Task.FromResult(stored.TryGetValue((string)call[1], out List<PricingSlot>? slots) ? slots : []));
+
+            IBatteryHistoryApiClient historyApi = Substitute.For<IBatteryHistoryApiClient>();
+            historyApi.GetStoredBatteryHistoryTimesAsync(Arg.Any<string>(), Arg.Any<string>()).Returns(Task.FromResult<List<DateTimeOffset>?>([]));
 
             FakeTimeProvider time = new();
             time.SetSpecificDateTime(new DateTimeOffset(Now, TimeSpan.Zero));
+
+            DeviceSettingsDto settings = new()
+            {
+                Battery = new BatterySettingsDto { ElectricityRateSensorId = "sensor.import_rate", ExportRateSensorId = "sensor.export_rate", BatteryChargePercentSensorId = "sensor.battery" }
+            };
+            IDeviceSettingsPersistenceService deviceSettings = Substitute.For<IDeviceSettingsPersistenceService>();
+            deviceSettings.GetSettingsAsync().Returns(settings);
 
             BatteryHistoryBackfillService sut = new(
                 Substitute.For<ISignalRConnectionService>(),
                 history,
                 new EnergyRateHistoryReader(history, rates, NullLogger<EnergyRateHistoryReader>.Instance),
-                Substitute.For<IDeviceSettingsPersistenceService>(),
+                deviceSettings,
                 Substitute.For<IBatteryRulesPersistenceService>(),
-                Substitute.For<IBatteryHistoryApiClient>(),
+                historyApi,
                 client,
                 new WebSynchronisationConfiguration { HouseId = "test-house" },
                 time,
@@ -182,10 +329,10 @@ public sealed class PricingBackfillTests
                 Sut = sut,
                 Rates = rates,
                 Posted = posted,
-                Settings = new DeviceSettingsDto
-                {
-                    Battery = new BatterySettingsDto { ElectricityRateSensorId = "sensor.import_rate", ExportRateSensorId = "sensor.export_rate" }
-                }
+                Stored = stored,
+                HistoryApi = historyApi,
+                BatteryStates = batteryStates,
+                Settings = settings
             };
         }
     }
