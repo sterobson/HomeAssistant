@@ -11,8 +11,8 @@
       >Table</button>
     </div>
     <div class="preview-body">
-      <div v-if="viewMode === 'chart'" class="chart-wrap">
-        <Line :data="chartData" :options="chartOptions" />
+      <div v-if="viewMode === 'chart'" class="chart-wrap" @chart-recreate="onChartRecreate">
+        <Line :key="chartKey" :data="chartData" :options="chartOptions" />
       </div>
       <EnergyTable
         v-else
@@ -26,6 +26,7 @@
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
+import { useChartRecreation } from '../composables/useChartRecreation.js'
 import { Line } from 'vue-chartjs'
 import {
   Chart as ChartJS,
@@ -46,6 +47,9 @@ import { registerChartTooltip, sharedTooltip } from '../utils/chartTooltip.js'
 // Idempotent: safe to call again if BatteryChart already registered these.
 ChartJS.register(LinearScale, PointElement, LineElement, BarElement, BarController, Title, Tooltip, Legend, chartSizeDiagnostics, chartPixelRatioGuard)
 registerChartTooltip()
+
+// A chart whose canvas died is remounted on a new canvas (see chartPixelRatioGuard)
+const { chartKey, onChartRecreate } = useChartRecreation()
 
 const props = defineProps({
   points: {

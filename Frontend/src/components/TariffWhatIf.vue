@@ -157,9 +157,9 @@
               </div>
             </dl>
 
-            <div v-if="hasDailyFigures(row)" class="chart-box">
+            <div v-if="hasDailyFigures(row)" class="chart-box" @chart-recreate="onChartRecreate">
               <p class="chart-title">Cost each day, with the standing charge</p>
-              <Line :data="chartData(row)" :options="chartOptions" :plugins="[chartPixelRatioGuard]" />
+              <Line :key="chartKey" :data="chartData(row)" :options="chartOptions" :plugins="[chartPixelRatioGuard]" />
             </div>
 
             <ul v-if="row.rules.length" class="rules">
@@ -188,6 +188,7 @@
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
+import { useChartRecreation } from '../composables/useChartRecreation.js'
 import { Line } from 'vue-chartjs'
 import { CategoryScale, Chart as ChartJS, Legend, LineElement, LinearScale, PointElement, Tooltip } from 'chart.js'
 import { chartPixelRatioGuard } from '../utils/chartPixelRatioGuard.js'
@@ -210,6 +211,9 @@ import {
 // The battery page's "Tariff what-if" panel (owner, 2026-12-02). Presentational: it shows the choices, what the app is doing and the
 // table; the page owns the state (composables/useTariffWhatIf.js) and the SignalR connection. It is inline in the page, not a sheet,
 // because a table needs the width. Tap a tariff for its daily chart and the rules that are listed rather than modelled.
+// A chart whose canvas died is remounted on a new canvas (see chartPixelRatioGuard)
+const { chartKey, onChartRecreate } = useChartRecreation()
+
 const props = defineProps({
   // The state from useTariffWhatIf, as a reactive object.
   model: { type: Object, required: true }

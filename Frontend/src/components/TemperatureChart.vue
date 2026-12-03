@@ -1,11 +1,12 @@
 <template>
-  <div class="chart-container">
-    <Line :data="chartData" :options="chartOptions" :plugins="plugins" />
+  <div class="chart-container" @chart-recreate="onChartRecreate">
+    <Line :key="chartKey" :data="chartData" :options="chartOptions" :plugins="plugins" />
   </div>
 </template>
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
+import { useChartRecreation } from '../composables/useChartRecreation.js'
 import { Line } from 'vue-chartjs'
 import {
   Chart as ChartJS,
@@ -66,6 +67,9 @@ onMounted(() => {
       : 'rgba(128, 128, 128, 0.1)'
   }
 })
+
+// A chart whose canvas died is remounted on a new canvas (see chartPixelRatioGuard)
+const { chartKey, onChartRecreate } = useChartRecreation()
 
 const props = defineProps({
   historyData: {
