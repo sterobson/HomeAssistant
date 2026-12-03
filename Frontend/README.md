@@ -588,6 +588,21 @@ itself, today or tomorrow, still shows its own prices with the dispatch. Unit-te
 browser. Seen only against a stub API (rates for today and tomorrow, empty beyond) at 375x812 and
 desktop width. `GET vpp-events` is now always asked for 31 days back
 to 9 ahead (`vppEventsPageRange`; the API's default stops 2 days ahead), so a future day's bands show.
+**Planned smart charges on the price line** (owner, 2026-12-03: why the import line had no dip for the car charge the plan already priced at
+7.6p; built, committed, **not deployed**; checked in the browser against a stub API at 375x812 and desktop width, never against a real house).
+On Intelligent Octopus Go the whole house is billed at the night rate while the car charges, and the app's plan prices every planned dispatch
+so, but the stored prices the import line is drawn from gain the dip only when the live rate sensor flips. The app now publishes
+`dispatchPrices: [{ start, end, importPence }]` on `GET battery-plan` (the stretches a planned dispatch overlaps whose plan price is below the
+published one, so none for a dispatch inside the night window; from the projection, so with or without an Auto zone). [utils/dispatchPrices.js](src/utils/dispatchPrices.js)
+(tested): `dispatchRunsForDay` cuts them at *now* (what has happened stays as stored) and at the day's ends, and **leaves out a run the stored
+prices already hold**, so a dip the live sensor has put in is never drawn twice; the day chart (`BatteryChart`'s `plannedImportRuns`)
+overlays what is left as a **teal dashed dip labelled "Import, planned car charge (p/kWh)"** leaving the stored price and returning to it,
+with its own tooltip ("Planned car charge price: 7.6p (not in the published rates yet)") and the "why" tooltip on the predicted line quoting
+the planned price inside a run (`withDispatchPrices`). It is a separate dataset and prop: it is **never merged into `pricingData`**, which the
+zones, the price analysis and the cache read, so price-relative zones do not move. The "Next 7 days" overview draws the same stretches as
+teal bands with a dashed top ("Planned car charge (cheap rate)", `plannedDispatchBands`), minus any part a published cheap band already
+shows. Absent from an older app: nothing extra is drawn. The hourly and daily cost predictions already read the plan's slot prices, so
+they carry the dip with no change. A new dispatch can take up to 15 minutes to show (the projection is re-made at most that often).
 **Battery boosts: one control for every kind** (owner, 2026-12-02: "these should be merged with the boosts"; the action kinds are built, not yet deployed or tried on a
 real inverter, checked in the browser against a stub API at 375x812 and desktop size). The usage boost described below and four **action boosts**, *charge now*
 (optionally to a %), *hold*, *discharge now* (optionally to a %) and *don't export*, are one list in the device settings, `battery.usageBoosts`, each entry with an

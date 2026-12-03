@@ -79,6 +79,7 @@
         :date-key="dateString"
         :planned-segments="plannedSegments"
         :planned-battery-line="plannedBatteryLine"
+        :planned-import-runs="plannedImportRuns"
         :forecast-energy="forecastEnergy"
         :forecast-cost="forecastCost"
         :recap-energy="forecastRecap.recapEnergy.value"
@@ -121,7 +122,7 @@
       @retry="whatIf.retry()"
       @close="whatIf.panelOpen = false"
     />
-    <BatteryOutlook v-if="showOutlook && outlook && !isYearlyMode && !isMonthlyMode" :model="outlook" :mode="outlookMode" :days="outlookDays" :date-key="dateString" :price-bands="outlookPriceBands" @select-day="showDay" />
+    <BatteryOutlook v-if="showOutlook && outlook && !isYearlyMode && !isMonthlyMode" :model="outlook" :mode="outlookMode" :days="outlookDays" :date-key="dateString" :price-bands="outlookPriceBands" :planned-charges="outlookPlannedCharges" @select-day="showDay" />
     <BatteryHealth v-if="showHealth && !isYearlyMode && !isMonthlyMode" @close="showHealth = false" />
 
     <div v-if="overlapError" class="overlap-toast">
@@ -175,6 +176,7 @@
 <script setup>
 import { ref, computed, reactive, watch, onMounted, onUnmounted } from 'vue'
 import { pricingEventIsForDay, reconnectDetector } from '../utils/liveRefresh.js'
+import { dispatchRunsForDay, normaliseDispatchPrices, plannedDispatchBands } from '../utils/dispatchPrices.js'
 import { assumedPricingNote, hasUsablePrices, priceBandsForDays, pricingForDay, publishedKey } from '../utils/assumedPricing.js'
 import ScenarioPanel from '../components/ScenarioPanel.vue'
 import ScenarioBanner from '../components/ScenarioBanner.vue'
@@ -983,6 +985,12 @@ const inverterProblem = ref(null)
 // How the planner's forecasts are tuned from how wrong they have been (the same response's `tuning`), or null: shown under the recap.
 const forecastTuning = ref(null)
 
+// The stretches Octopus has planned a smart charge for (the same response's `dispatchPrices`), which the plan prices at the night
+// rate. The day chart draws the part still to come on the day shown as a dashed dip on the import line, unless the stored prices
+// have it already (utils/dispatchPrices.js). Never merged into `pricingData`, which the zones and the price analysis read.
+const dispatchStretches = ref([])
+const plannedImportRuns = computed(() => dispatchRunsForDay(dispatchStretches.value, pricingData.value, dateString.value, now.value))
+
 async function loadBatteryPlan() {
   if (!houseId) return
   const sequence = ++planLoadSequence
@@ -994,6 +1002,7 @@ async function loadBatteryPlan() {
     projection.value = normaliseProjection(response)
     inverterProblem.value = inverterWarning(response)
     forecastTuning.value = normaliseTuning(response)
+    dispatchStretches.value = normaliseDispatchPrices(response)
   } catch {
     // Keep the plan already shown
   }
@@ -1063,6 +1072,12 @@ const outlook = computed(() =>
 // The cheap-rate window of every day of the overview: the published days' own, the later days a repeat of the latest of them
 const outlookPriceBands = computed(() =>
   outlook.value ? priceBandsForDays(outlook.value.days, pricePattern.value, { startMs: outlook.value.startMs, endMs: outlook.value.endMs }, undefined, publishedPricePattern.value) : []
+)
+// The smart charges Octopus has planned that the stored prices do not hold yet, as bands over the same axis (utils/dispatchPrices.js)
+const outlookPlannedCharges = computed(() =>
+  outlook.value
+    ? plannedDispatchBands(dispatchStretches.value, { startMs: outlook.value.startMs, endMs: outlook.value.endMs }, outlookPriceBands.value, now.value)
+    : []
 )
 
 // The days after the one shown can be opened while the prediction reaches them, up to today + 7. Days before today

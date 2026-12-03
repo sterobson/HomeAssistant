@@ -13,6 +13,7 @@
       <li><span class="swatch swatch-solar" aria-hidden="true"></span>Forecast solar</li>
       <li v-if="hasPublishedCheap"><span class="swatch-box swatch-cheap" aria-hidden="true"></span>Cheap rate</li>
       <li v-if="hasAssumedCheap"><span class="swatch-box swatch-cheap swatch-cheap-assumed" aria-hidden="true"></span>Cheap rate, assumed (repeats the last published day)</li>
+      <li v-if="plannedCharges.length > 0"><span class="swatch-box swatch-planned-charge" aria-hidden="true"></span>Planned car charge (cheap rate)</li>
       <li v-if="model.bands.length > 0"><span class="swatch swatch-vpp" aria-hidden="true"></span>VPP event</li>
       <li v-if="model.boostBands.length > 0"><span class="swatch swatch-boost" aria-hidden="true"></span>Usage {{ BOOST_WORD }}</li>
     </ul>
@@ -66,7 +67,10 @@ const props = defineProps({
   dateKey: { type: String, default: '' },
   // The cheap-rate stretches of every day (utils/assumedPricing.js → priceBandsForDays); `assumed` ones repeat the last
   // published day's pattern, as the planner does, because Octopus has not published rates that far ahead.
-  priceBands: { type: Array, default: () => [] }
+  priceBands: { type: Array, default: () => [] },
+  // Octopus's planned smart charges still to come that the cheap-rate bands do not hold (utils/dispatchPrices.js
+  // plannedDispatchBands: [{ startMs, endMs, importPence }]): billed at the cheap rate, so drawn like a cheap band but dashed and teal.
+  plannedCharges: { type: Array, default: () => [] }
 })
 
 const { formatTimeDisplay, currentTimeFormat } = useFormatting()
@@ -97,6 +101,8 @@ onMounted(() => {
 const BOOST_COLOUR = '#e84393'
 // The cheap-rate window: the green of the export price line on the day chart.
 const CHEAP_COLOUR = '#27ae60'
+// Octopus's planned smart charge: the teal of the day chart's planned car charge price line
+const PLANNED_CHARGE_COLOUR = '#1abc9c'
 
 // Same blue as the battery % line on the day chart, dashed and lighter; the solar yellow of its energy bars.
 const BATTERY_COLOUR = 'rgba(52, 152, 219, 0.85)'
@@ -183,6 +189,25 @@ const outlookBackdropPlugin = {
         ctx.stroke()
         ctx.restore()
       }
+    }
+
+    // Octopus's planned smart charges: the house is billed at the cheap rate while the car charges, but the published rates do
+    // not show it, so these are teal with a dashed top, apart from the green published bands
+    for (const band of props.plannedCharges) {
+      const left = clampX(band.startMs)
+      // A charge is often an hour on a week-wide axis: never narrower than a few pixels
+      const right = Math.max(left + 3, clampX(band.endMs))
+      ctx.fillStyle = withAlpha(PLANNED_CHARGE_COLOUR, 0.35)
+      ctx.fillRect(left, chartArea.top, right - left, chartArea.bottom - chartArea.top)
+      ctx.save()
+      ctx.strokeStyle = withAlpha(PLANNED_CHARGE_COLOUR, 0.85)
+      ctx.lineWidth = 2
+      ctx.setLineDash([5, 3])
+      ctx.beginPath()
+      ctx.moveTo(left, chartArea.top + 1)
+      ctx.lineTo(right, chartArea.top + 1)
+      ctx.stroke()
+      ctx.restore()
     }
 
     for (const band of props.model.boostBands || []) {
@@ -507,6 +532,11 @@ const chartOptions = computed(() => {
 .swatch-cheap-assumed {
   border-style: dashed;
   background: rgba(39, 174, 96, 0.08);
+}
+
+.swatch-planned-charge {
+  border: 1px dashed #1abc9c;
+  background: rgba(26, 188, 156, 0.22);
 }
 
 .swatch-boost {

@@ -672,6 +672,21 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
     margin, time margin, taper and forecast draw added on 2026-12-03 (see the bullet above), a reserve/hold/charge overlay on the zone rules rather than a
     price. Unifying them would mean making the Auto planner decide inside zones whose rules it must obey, and replacing the reserve and hold lines on the
     chart and the decision records; proposed to the owner rather than done.
+- **The page draws a planned smart charge's price before the stored prices have it** (owner, 2026-12-03: "why no dip for the car charge
+  the plan already prices at 7.6p?"; built, committed, **not deployed**). `AutoPlanService.BuildSlotsWithCar` already prices a slot a
+  planned dispatch overlaps at the cheapest import (`import = Math.Min(import, cheapest)`), but the stored prices the page's import line
+  comes from gain the dip only when the live rate sensor flips. [DispatchPriceStretches](Backend/App/Services/Energy/Auto/DispatchPriceStretches.cs)
+  (pure, `DispatchPriceStretchTests`) lists, from the built slots, the stretches a dispatch overlaps **and whose price the dispatch actually
+  lowered** (compared with `PriceAt` for the slot, so a dispatch inside the night window, a charge already running with no dispatch, and the owner's
+  expected-car windows, which keep the slot's own price, are not stretches), touching ones at one price joined. `AutoProjection.DispatchPrices`
+  carries them (built with the projection, so with or without an Auto zone, to today + 7, and at most ~15 minutes after a dispatch is announced),
+  and `BatteryControlService` publishes them as `BatteryPlanDto.DispatchPrices` (`dispatchPrices` on `battery-plan`). **The record `AutoSlot` and
+  `AutoPlanner` are untouched** (another session works there); the decision and the plan's own cost are unchanged: `CostPence` already comes from
+  the dispatch-priced slot, so the hourly and daily cost predictions carry the dip with no change. The page: see [Frontend/README.md](Frontend/README.md)
+  ("Planned smart charges on the price line"). **Deploy order: Functions first** (the linked `BatteryPlanDto` must know the field or it drops it on
+  the next POST), then the app on the house, then the website; the website alone, or the app before Functions, shows nothing new and breaks
+  nothing. **Unproven:** not seen with a real planned dispatch (the page was driven against a stub API; the C# against fakes through the real
+  `BuildSlotsWithCar`), and a dispatch Octopus extends or cancels shows only at the next projection.
 - **The chart's reserve and hold lines only describe what the overlay does (2026-12-02, built, not deployed).** A house with a
   15 kWh battery in an Auto zone saw the reserve flat at 100% all day and took it for the planner's aim. It was the cap:
   `VppHouseLoadKw` (a fixed 1.0 kW for every house) × the hours until the event, added to the event's energy, passes a 15 kWh

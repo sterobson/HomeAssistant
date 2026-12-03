@@ -115,6 +115,7 @@ import { drawAutoZoneArea, drawAutoZoneFloor } from '../utils/batteryZonesCanvas
 import { netCostPence, vppEarningsPence, vppEventLabel, VPP_ESTIMATE_NOTE } from '../utils/vppEvents.js'
 import { decisionTooltipLines, segmentAtMinute } from '../utils/batteryDecisions.js'
 import { plannedTooltipLines, predictionWhyLines } from '../utils/autoPlan.js'
+import { dispatchOverlayPoints, dispatchPriceAtMinute, withDispatchPrices } from '../utils/dispatchPrices.js'
 import { BOOST_WORD } from '../utils/boostWord.js'
 import {
   DECISION_STRIP_SPACE,
@@ -277,6 +278,13 @@ const props = defineProps({
     default: () => []
   },
   plannedBatteryLine: {
+    type: Array,
+    default: () => []
+  },
+  // The part of Octopus's planned smart charges still to come on this day that the stored prices do not hold yet
+  // (utils/dispatchPrices.js dispatchRunsForDay: [{ startMinutes, endMinutes, importPence }]). Drawn as a dashed dip on the
+  // import line, named in the legend. Empty on past days and from an older app. Never merged into pricingData.
+  plannedImportRuns: {
     type: Array,
     default: () => []
   },
@@ -809,6 +817,14 @@ const planSwatches = computed(() => {
 
 // The planned battery % line's legend swatch (usePointStyle would otherwise hide its dash).
 const plannedBatterySwatch = computed(() => lineSwatch(PLANNED_BATTERY_COLOUR, PLANNED_BATTERY_DASH) || 'line')
+
+// The planned car charge price: teal like the car's forecast bar, with its own dash, so it reads apart from the red import line
+// (also dashed, fainter, on a day whose prices are assumed) and from the blue predicted battery %.
+const PLANNED_IMPORT_COLOUR = '#1abc9c'
+const PLANNED_IMPORT_DASH = [7, 3]
+const PLANNED_IMPORT_LABEL = 'Import, planned car charge (p/kWh)'
+const plannedImportSwatch = computed(() => lineSwatch(PLANNED_IMPORT_COLOUR, PLANNED_IMPORT_DASH) || 'line')
+const plannedImportPoints = computed(() => dispatchOverlayPoints(props.plannedImportRuns, props.pricingData))
 
 // The forecast hours drawn on the hourly energy chart: those of the prediction with no real data for the hour yet. The
 // current hour, until its real data arrives, shows the forecast for the rest of it.
@@ -2528,6 +2544,27 @@ const chartData = computed(() => {
         order: 11
       }
     )
+    if (plannedImportPoints.value.length > 0) {
+      // Octopus's planned smart charge, billed at the night rate: laid over the import line (which has the dip only once the live
+      // rate flips). spanGaps is off so the runs are not joined.
+      datasets.push({
+        label: PLANNED_IMPORT_LABEL,
+        data: plannedImportPoints.value,
+        borderColor: PLANNED_IMPORT_COLOUR,
+        backgroundColor: PLANNED_IMPORT_COLOUR,
+        borderWidth: 2.5,
+        borderDash: PLANNED_IMPORT_DASH,
+        pointRadius: 0,
+        pointHoverRadius: 0,
+        pointHitRadius: 10,
+        pointStyle: plannedImportSwatch.value,
+        fill: false,
+        tension: 0,
+        spanGaps: false,
+        yAxisID: 'yCost',
+        order: 9
+      })
+    }
     if (hasPlanLines.value) {
       // No points: they exist so the legend names the plan's lines, which batteryDecisionsPlugin draws.
       const colour = themeColors.value.vppExport
@@ -2856,11 +2893,17 @@ const chartOptions = computed(() => {
           // "Why?": on the predicted line the tooltip also says what the battery does there and why (tap on a phone)
           if (context.dataset.label === 'Predicted battery %') {
             const why = predictionWhyLines(props.plannedSegments, context.parsed.x, {
-              prices: props.pricingData,
+              // The planned car charge's price inside a dispatch, not the published one the stored line still shows
+              prices: withDispatchPrices(props.pricingData, props.plannedImportRuns),
               forecast: forecastHours.value,
               formatTime: formatTimeDisplay
             })
             return [label + Math.round(context.parsed.y) + '%', ...why]
+          }
+          if (context.dataset.label === PLANNED_IMPORT_LABEL) {
+            // Only the planned stretch itself says so: the dashed line's edges rejoin the stored price, which is not planned
+            const planned = dispatchPriceAtMinute(props.plannedImportRuns, context.parsed.x)
+            return planned == null ? null : `Planned car charge price: ${planned.toFixed(1)}p (not in the published rates yet)`
           }
           if (context.dataset.yAxisID === 'yCharge') {
             label += Math.round(context.parsed.y) + '%'
