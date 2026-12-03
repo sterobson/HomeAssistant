@@ -162,10 +162,10 @@ internal class BatteryHistoryBackfillService
         DateTime fromUtc = TimeZoneInfo.ConvertTimeToUtc(localMidnight, localTimeZone);
         DateTime toUtc = TimeZoneInfo.ConvertTimeToUtc(localNextMidnight, localTimeZone);
 
-        // Backfill pricing for the entire month (single HA query, then upload each day)
+        // Backfill the stored prices of the requested day, when the rate history prices all of it
         // Returns the rate history so we can use it to protect battery points near price changes
         (IReadOnlyList<NumericHistoryEntry> importHistory, IReadOnlyList<NumericHistoryEntry> exportHistory) =
-            await BackfillMonthPricingAsync(houseId, localDate, settings);
+            await BackfillPricingAsync(houseId, localDate, settings);
 
         // Collect protected minutes: price change times + zone rule boundaries
         HashSet<int> protectedMinutes = CollectProtectedMinutes(
@@ -261,7 +261,23 @@ internal class BatteryHistoryBackfillService
             houseId, date, backfillPoints.Count);
     }
 
-    private async Task<(IReadOnlyList<NumericHistoryEntry> ImportHistory, IReadOnlyList<NumericHistoryEntry> ExportHistory)> BackfillMonthPricingAsync(
+    /// <summary>
+    /// Rewrites the stored prices of the one requested day from the rate sensors' history, when that history can price the whole of it.
+    ///
+    /// This used to rewrite the **whole month** of the requested date from one query, and the startup backfill asks for each of the last
+    /// seven days, so every restart re-posted the month seven times. The recorder keeps about ten days and the Octopus reader only reaches a
+    /// week back, so for every day of the month before that, and for every day not yet begun, there was no history, and the day was built
+    /// anyway: <see cref="FindRateAtTime"/> answers "the first rate I have" when nothing is older, so the whole stretch was stamped with one
+    /// flat price. Read from production 2026-12-03: every month back to February 2026 was a single point outside its last days (the owner's
+    /// 1-22 November at 35.62p all day, with no 7.6p night; Kevin's at 25.63p, with no Flux windows), and 4-31 December carried the rate
+    /// the sensor had at the moment of the restart (7.6p, a dispatch). HOME-ASSISTANT.md gotcha 55.
+    ///
+    /// Now a day is posted only when it has ended (today is the push service's, a later day is nobody's yet) and **both** sides are priced
+    /// throughout it, whether by the sensor's own numeric states or by the gaps Octopus filled (<see cref="EnergyRateHistory.IsPricedThroughout"/>).
+    /// Anything else is left alone, so what is stored stays as it was. The history asked for is the day with a day either side (the rate at the
+    /// day's start may have begun the day before), which also stops the rate reader being asked to fill weeks it can never price.
+    /// </summary>
+    internal async Task<(IReadOnlyList<NumericHistoryEntry> ImportHistory, IReadOnlyList<NumericHistoryEntry> ExportHistory)> BackfillPricingAsync(
         string houseId, DateOnly requestedDate, Shared.DeviceSettingsDto settings)
     {
         IReadOnlyList<NumericHistoryEntry> emptyList = [];
@@ -276,81 +292,66 @@ internal class BatteryHistoryBackfillService
 
         TimeZoneInfo localTimeZone = _timeProvider.LocalTimeZone;
 
-        // Determine month boundaries
-        DateOnly monthStart = new(requestedDate.Year, requestedDate.Month, 1);
-        int daysInMonth = DateTime.DaysInMonth(requestedDate.Year, requestedDate.Month);
-        DateOnly monthEnd = monthStart.AddMonths(1);
+        DateTime dayLocalMidnight = requestedDate.ToDateTime(TimeOnly.MinValue);
+        DateTime dayFromUtc = TimeZoneInfo.ConvertTimeToUtc(dayLocalMidnight, localTimeZone);
+        DateTime dayToUtc = TimeZoneInfo.ConvertTimeToUtc(dayLocalMidnight.AddDays(1), localTimeZone);
 
-        DateTime localMonthStart = monthStart.ToDateTime(TimeOnly.MinValue);
-        DateTime localMonthEnd = monthEnd.ToDateTime(TimeOnly.MinValue);
+        // A day either side, so the rate at midnight, which may have begun the day before, is known.
+        DateTime paddedFromUtc = dayFromUtc.AddHours(-24);
+        DateTime paddedToUtc = dayToUtc.AddHours(24);
 
-        DateTime monthStartUtc = TimeZoneInfo.ConvertTimeToUtc(localMonthStart, localTimeZone);
-        DateTime monthEndUtc = TimeZoneInfo.ConvertTimeToUtc(localMonthEnd, localTimeZone);
-
-        // Query with 24-hour padding to capture rates at midnight boundaries
-        DateTime paddedFromUtc = monthStartUtc.AddHours(-24);
-        DateTime paddedToUtc = monthEndUtc.AddHours(24);
-
-        _logger.LogInformation("Querying HA rate history for month {Month}/{Year} ({Days} days)",
-            requestedDate.Month, requestedDate.Year, daysInMonth);
-
-        IReadOnlyList<NumericHistoryEntry> importHistory = [];
-        IReadOnlyList<NumericHistoryEntry> exportHistory = [];
+        _logger.LogInformation("Querying HA rate history for {Date}", requestedDate);
 
         // Read through the rate-history reader, not as plain numbers: "unavailable" would otherwise become a
         // price of 0 (HOME-ASSISTANT.md gotcha 36, which wrote a 0p slot into 2026-11-10's stored prices).
-        // Stretches Octopus cannot price either are left out, so the previous price carries over.
+        EnergyRateHistory? importRates = null;
+        EnergyRateHistory? exportRates = null;
+        IReadOnlyList<NumericHistoryEntry> importHistory = [];
+        IReadOnlyList<NumericHistoryEntry> exportHistory = [];
+
         if (!string.IsNullOrEmpty(importRateEntityId))
         {
-            importHistory = (await _rateHistory.GetAsync(importRateEntityId, isExport: false, paddedFromUtc, paddedToUtc)).Entries;
-            _logger.LogInformation("Retrieved {Count} HA import rate history points for month {Month}/{Year}",
-                importHistory.Count, requestedDate.Month, requestedDate.Year);
+            importRates = await _rateHistory.GetAsync(importRateEntityId, isExport: false, paddedFromUtc, paddedToUtc);
+            importHistory = importRates.Entries;
+            _logger.LogInformation("Retrieved {Count} HA import rate history points for {Date}", importHistory.Count, requestedDate);
         }
 
         if (!string.IsNullOrEmpty(exportRateEntityId))
         {
-            exportHistory = (await _rateHistory.GetAsync(exportRateEntityId, isExport: true, paddedFromUtc, paddedToUtc)).Entries;
-            _logger.LogInformation("Retrieved {Count} HA export rate history points for month {Month}/{Year}",
-                exportHistory.Count, requestedDate.Month, requestedDate.Year);
+            exportRates = await _rateHistory.GetAsync(exportRateEntityId, isExport: true, paddedFromUtc, paddedToUtc);
+            exportHistory = exportRates.Entries;
+            _logger.LogInformation("Retrieved {Count} HA export rate history points for {Date}", exportHistory.Count, requestedDate);
         }
 
-        if (importHistory.Count == 0 && exportHistory.Count == 0)
-        {
-            _logger.LogInformation("No HA rate history found for month {Month}/{Year}", requestedDate.Month, requestedDate.Year);
-            return (emptyList, emptyList);
-        }
-
-        // Process each day in the month (skip today — ElectricityRatePushService handles today
-        // with Octopus API forecasts for future slots, which sensor history doesn't have)
+        // Today is ElectricityRatePushService's (it has Octopus's forecast for the slots still to come, which sensor history does
+        // not), and a later day has no history at all: a request for either must not post anything.
         DateOnly today = DateOnly.FromDateTime(_timeProvider.GetLocalNow().DateTime);
-        int uploadedDays = 0;
-        for (int day = 1; day <= daysInMonth; day++)
+        if (requestedDate >= today)
         {
-            DateOnly date = new(requestedDate.Year, requestedDate.Month, day);
-            if (date == today)
-                continue;
-
-            string dateStr = date.ToString("yyyy-MM-dd");
-
-            DateTime dayLocalMidnight = date.ToDateTime(TimeOnly.MinValue);
-            DateTime dayFromUtc = TimeZoneInfo.ConvertTimeToUtc(dayLocalMidnight, localTimeZone);
-            DateTime dayToUtc = TimeZoneInfo.ConvertTimeToUtc(dayLocalMidnight.AddDays(1), localTimeZone);
-
-            List<PricingSlot> slots = BuildPricingSlotsFromHistory(
-                importHistory, exportHistory, dayLocalMidnight, dayFromUtc, dayToUtc, localTimeZone);
-
-            if (slots.Count == 0)
-            {
-                _logger.LogDebug("No pricing slots for {Date}, skipping", dateStr);
-                continue;
-            }
-
-            await _pricingApiClient.PostPricingAsync(houseId, dateStr, slots);
-            uploadedDays++;
+            return (importHistory, exportHistory);
         }
 
-        _logger.LogInformation("Successfully backfilled month pricing for house {HouseId} for {Month}/{Year} ({Days} days uploaded)",
-            houseId, requestedDate.Month, requestedDate.Year, uploadedDays);
+        if (importRates == null || exportRates == null
+            || !importRates.IsPricedThroughout(dayFromUtc, dayToUtc)
+            || !exportRates.IsPricedThroughout(dayFromUtc, dayToUtc))
+        {
+            _logger.LogInformation(
+                "Left the stored prices for {Date} as they are: the rate history does not price the whole day", requestedDate);
+            return (importHistory, exportHistory);
+        }
+
+        List<PricingSlot> slots = BuildPricingSlotsFromHistory(
+            importHistory, exportHistory, dayLocalMidnight, dayFromUtc, dayToUtc, localTimeZone);
+
+        if (slots.Count == 0)
+        {
+            _logger.LogDebug("No pricing slots for {Date}, skipping", requestedDate);
+            return (importHistory, exportHistory);
+        }
+
+        await _pricingApiClient.PostPricingAsync(houseId, requestedDate.ToString("yyyy-MM-dd"), slots);
+
+        _logger.LogInformation("Successfully backfilled pricing for house {HouseId} on {Date}", houseId, requestedDate);
 
         return (importHistory, exportHistory);
     }

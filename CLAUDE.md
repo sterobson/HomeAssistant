@@ -132,8 +132,9 @@ finding entities by friendly name (`find-entities.cjs`),
 the device/area registry (`list-devices.cjs`), pairing a Zigbee device with house-style names
 (`pair-zigbee.cjs`) and creating HA automations from version-controlled JSON
 (`put-automation.cjs`, with the files in `tools/ha/automations/`) and updating a Zigbee device's firmware (`ota-update.cjs`,
-whose `--install` is the third that writes; the entity keeps showing the old version afterwards, so it asks the device). Only those
-three write. They read the token without printing it and already
+whose `--install` is the third that writes; the entity keeps showing the old version afterwards, so it asks the device), and rebuilding stored
+battery price days from Octopus's public rates (`pricing-repair.cjs`, a dry run unless `--apply --i-mean-production`: a fourth, and it writes the
+**production Functions app**, not Home Assistant). Only those four write. They read the token without printing it and already
 dodge the history and timestamp traps. When you write a new query you'd want again, add it there
 and list it in that README.
 
@@ -839,6 +840,13 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
     first: the house is importing 1000 W"). The published plan can still show a "Sending solar to the grid first" slot the gate
     then declines; the chart shows the plan, the decision strip shows what was done.
   - A decision stored as `"2"` (08:20:36, gotcha 52) is fixed by writing the names explicitly (`StateName`); its cause was not found.
+- **The stored prices of a past day are written by `BatteryHistoryBackfillService.BackfillPricingAsync` only when the sensors' history prices the whole day** (2026-12-03, HOME-ASSISTANT.md
+  gotcha 55; built, committed, **not deployed**). It used to rewrite the **whole month** of the requested date on every start-up (7 times), and for any day the
+  recorder (about 10 days) and `OctopusReader` (a week) could not see it posted one flat price (the first rate it had), so every month back to February 2026 is flat
+  outside its last days on both houses and the days still to come held the rate at the restart. Now: one day, only if it has ended, only if both sides pass
+  `EnergyRateHistory.IsPricedThroughout`; otherwise the stored day stays as it is, and the rate reader is asked for that day ±24 h only. Pinned by `PricingBackfillTests`.
+  **The flat days already in production are not repaired by the app**: `tools/ha/pricing-repair.cjs` rebuilds them (dry run first), `--clear` empties the flat future days;
+  dispatch dips on repaired days are gone for good. **Deploy the app to each house before running it**, or a restart flattens another day. Unproven: not run on a real house.
 - **Outside zones: what the battery does where no zone covers** (owner, 2026-12-02: "Auto will be the default"; built,
   not deployed). `BatteryZoneRules.DefaultBehaviour` (`SelfUse` | `Auto`) and `DefaultAutoMinPercent` (0–100, 20) ride
   in the battery rules blob (`defaultBehaviour: "auto" | "selfUse"`, `defaultAutoMinPercent`; `BatteryZoneRulesDto`, the
