@@ -264,24 +264,44 @@ public sealed class UsageBoostTests
 
     // ----- At the owner's real prices (12p export, 7.6p night, 35.6p day) -----
 
-    /// <summary>Midday on the 2nd with 35% charge in a quiet house: what the plan does before 16:00, with and without a 6 kWh boost from 16:00 to 18:00.</summary>
-    private static AutoPlan PlanFromMiddayAtRealPrices(IReadOnlyList<UsageBoost>? boosts)
+    /// <summary>A day with a dearer peak: 7.6p from 23:30 to 05:30, 33p, then 35.6p from 16:00 to 19:00, export 12p. (The peak is only a little dearer, so keeping charge for it pays but charging for it from the grid, at 33p over the round trip, does not.)</summary>
+    private static List<PricePoint> PeakAfternoonPrices(DateTimeOffset from, int days)
+    {
+        List<PricePoint> prices = [];
+        for (int d = 0; d < days; d++)
+        {
+            DateTimeOffset day = new DateTimeOffset(from.Year, from.Month, from.Day, 0, 0, 0, TimeSpan.Zero).AddDays(d);
+            prices.Add(new PricePoint(day, 7.6, 12));
+            prices.Add(new PricePoint(day.AddHours(5.5), 33, 12));
+            prices.Add(new PricePoint(day.AddHours(16), 35.6, 12));
+            prices.Add(new PricePoint(day.AddHours(19), 33, 12));
+            prices.Add(new PricePoint(day.AddHours(23.5), 7.6, 12));
+        }
+
+        return prices;
+    }
+
+    /// <summary>Midday on the 2nd with 35% charge in a quiet house: what the plan does before 16:00, with and without a 6 kWh boost from 16:00 to 18:00, when power costs more than before.</summary>
+    private static AutoPlan PlanFromMiddayBeforeADearPeak(IReadOnlyList<UsageBoost>? boosts)
     {
         DateTimeOffset now = new(2026, 12, 2, 12, 0, 0, TimeSpan.Zero);
-        List<AutoSlot> slots = Build(now, boosts, soc: 35, pastUse: QuietWeek);
+        AutoPlanRequest request = new(now, 35, AutoAction.SelfUse, 20, PeakAfternoonPrices(now, 2), [], _ => new SlotRule.Free(), false, 20.4, 3680, 5, 8);
+        List<AutoSlot> slots = AutoPlanService.BuildSlots(request, TimeZoneInfo.Utc, 2, NoPast, QuietWeek, NoHours, NoHours, [], null, boosts);
         return AutoPlanner.Plan(slots, new AutoBattery(20.4, 4.08, 5, 8, 3.68), 20.4 * 0.35, AutoAction.SelfUse, TimeZoneInfo.Utc);
     }
 
     [TestMethod]
-    public void AtTheRealPrices_ABoostMakesThePlanKeepCharge_AndSaysSo()
+    public void BeforeADearerPeak_ABoostMakesThePlanKeepCharge_AndSaysSo()
     {
         UsageBoost boost = new(new DateTimeOffset(2026, 12, 2, 16, 0, 0, TimeSpan.Zero), new DateTimeOffset(2026, 12, 2, 18, 0, 0, TimeSpan.Zero), 6);
 
-        AutoPlan plain = PlanFromMiddayAtRealPrices(null);
-        AutoPlan boosted = PlanFromMiddayAtRealPrices([boost]);
+        AutoPlan plain = PlanFromMiddayBeforeADearPeak(null);
+        AutoPlan boosted = PlanFromMiddayBeforeADearPeak([boost]);
 
         // Without it the battery just covers the house until 16:00. With it the plan stops using the battery for the house
-        // (the house imports at 35.6p instead) so more is left for the boost, the same price either way.
+        // (it imports at 33p instead) so more is left for the boost, when power costs 35.6p. (On Intelligent Go's own prices
+        // the price is 35.6p all day, so keeping charge for a boost gains nothing there and the plan simply self-uses: the
+        // test that expected a hold there was catching a rounding tie, until 2026-12-03.)
         double plainSoc = plain.Slots.Last(s => s.Start < boost.Start).SocEndKwh;
         double boostedSoc = boosted.Slots.Last(s => s.Start < boost.Start).SocEndKwh;
         boostedSoc.ShouldBeGreaterThan(plainSoc + 0.5);
@@ -290,6 +310,20 @@ public sealed class UsageBoostTests
         // And it says why where it did it
         holds.ShouldAllBe(s => s.Reason == "Keeping charge for your 6 kWh boost at 16:00, when power costs 35.6p");
         plain.Slots.ShouldAllBe(s => !s.Reason.Contains("boost"));
+    }
+
+    [TestMethod]
+    public void AtTheRealPrices_ABoostWhenPowerCostsTheSameAllDay_DoesNotChangeWhenTheBatteryIsUsed()
+    {
+        // Intelligent Go's day rate is one price from 05:30 to 23:30, so a kWh the battery gives the house now saves what it would save
+        // at 16:00: keeping it for the boost is a tie, never a gain, and the plan must not invent a reason to hold.
+        UsageBoost boost = new(new DateTimeOffset(2026, 12, 2, 16, 0, 0, TimeSpan.Zero), new DateTimeOffset(2026, 12, 2, 18, 0, 0, TimeSpan.Zero), 6);
+        DateTimeOffset now = new(2026, 12, 2, 12, 0, 0, TimeSpan.Zero);
+        List<AutoSlot> slots = Build(now, [boost], soc: 35, pastUse: QuietWeek);
+
+        AutoPlan plan = AutoPlanner.Plan(slots, new AutoBattery(20.4, 4.08, 5, 8, 3.68), 20.4 * 0.35, AutoAction.SelfUse, TimeZoneInfo.Utc);
+
+        plan.Slots.Where(s => s.Start < boost.Start).ShouldAllBe(s => s.Action == AutoAction.SelfUse);
     }
 
     [TestMethod]
