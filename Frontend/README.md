@@ -376,8 +376,8 @@ the phone at 13:05 that day had nothing but `repaired (noticed by beforeDraw)` l
 draw scale 1 of 2.6. The cause: the guard cancelled `contextlost` (`preventDefault`). That is how WebGL asks for its
 context back, but for a **2D** canvas it does the opposite and tells the browser never to restore it. What is proven
 from the source code (Chromium main, read 2026-12-03; not run on the phone):
-- `DispatchContextLostEvent` sets `context_restorable_ = false` when the event is cancelled. The HTML standard says the
-  same: "If shouldRestore is false, then abort these steps".
+- `DispatchContextLostEvent` sets `context_restorable_ = false` when the event is cancelled. MDN says the same: "User
+  code can prevent the context from being restored by calling Event.preventDefault()".
 - `HTMLCanvasElement::Paint` fills a lost context's canvas white and draws `IDR_BROKENCANVAS`. That is the owner's screenshot.
 - While the context is lost, `resetTransform` and `transform` return early, so `setTransform` changes nothing, and
   `getTransform` reads the reset state. So every draw found scale 1 and "repaired" it in vain.
@@ -402,7 +402,14 @@ The fix, in `chartPixelRatioGuard.js` (tests in `chartPixelRatioGuard.test.js`, 
   destroys the chart and mounts a new one on a **new canvas element**, which gets a new context, the one thing a dead
   canvas cannot get back.
 - **At most once a minute per chart box** (`RECREATE_COOLDOWN_MS`, keyed by the canvas's parent, which survives the
-  remount), so a canvas that keeps dying cannot loop.
+  remount), so a canvas that keeps dying cannot loop. A dead replacement refused for that reason is asked for again
+  when the minute is up (`gave up (still dead after the wait)`), so it is never left blank. A refused chart that is
+  drawing again is left alone.
+
+**Probably the same cause as the small chart** (inferred). Before the guard existed, `contextlost` was not cancelled,
+so Chrome restored the context, with its state reset to an identity transform. Chart.js does not set the scale again,
+which is exactly the quarter-size drawing of 2026-12-02. Cancelling the event then turned that small chart into a dead
+one. A `repaired (noticed by contextrestored)` line in the log would prove it.
 
 All five Chart.js components are wired: the battery chart, the 7-day outlook (line and bars), the temperature chart,
 the manual import preview and the tariff what-if rows. A new one needs `@chart-recreate="onChartRecreate"` on the element

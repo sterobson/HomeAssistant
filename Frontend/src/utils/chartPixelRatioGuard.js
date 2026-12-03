@@ -9,15 +9,17 @@
 // unchanged size repairs nothing.
 //
 // Observed on the owner's phone (2026-12-02, screenshot): the canvas element was full size
-// and the drawing filled only its top-left ~38% by ~40%, 1 / 2.6. What takes the transform
-// away is still not known, so every repair is written to the chart size diagnostic with the
-// reason it was noticed.
+// and the drawing filled only its top-left ~38% by ~40%, 1 / 2.6. Probably (inferred, from what
+// follows) a context that was lost and restored while the app sat in the background: a restored context's state is
+// reset to an identity transform, and Chart.js does not set it again. Every repair is written to the chart size
+// diagnostic with the reason it was noticed, so `repaired (noticed by contextrestored)` would prove it.
 //
 // A LOST context (2026-12-03): the owner saw a white box with Chrome's broken-canvas icon in its corner instead of
 // the chart, and the diagnostic full of "repaired" lines every few milliseconds. That was this guard's own doing.
 // It cancelled `contextlost` (preventDefault), which is how WebGL asks for its context back, but for a 2D canvas it
 // does the opposite: Chromium's `DispatchContextLostEvent` sets `context_restorable_ = false` when the event is
-// cancelled, and the HTML standard says the same ("If shouldRestore is false, then abort these steps"). So the canvas
+// cancelled, and MDN says the same ("User code can prevent the context from being restored by calling
+// Event.preventDefault()"). So the canvas
 // stayed lost for good, `HTMLCanvasElement::Paint` filled it white and drew IDR_BROKENCANVAS, and every draw after
 // that found an identity transform (the lost context's state was reset) and could not change it (`setTransform` is a
 // no-op while the context is lost), so each draw "repaired" again, until the flood pushed every earlier line,
@@ -28,9 +30,10 @@
 // - While the context is lost nothing is drawn or repaired (`beforeDraw` returns false).
 // - If it is still lost RECOVERY_WAIT_MS after it went, or a repair does not hold (MAX_REPAIRS_IN_A_ROW draws in a
 //   row each needing one, or a transform that reads back wrong straight after it was set), the guard stops logging
-//   repairs (it still makes them, silently), logs once, and asks for the chart to be recreated: it fires a bubbling `chart-recreate` event at the canvas, and
-//   the component (useChartRecreation) remounts the chart on a NEW canvas element, which has a new context. At most
-//   once a minute per chart box, so a canvas that keeps failing cannot loop.
+//   repairs (it still makes them, silently), logs once, and asks for the chart to be recreated: it fires a bubbling
+//   `chart-recreate` event at the canvas, and the component (useChartRecreation) remounts the chart on a NEW canvas
+//   element, which has a new context. At most once a minute per chart box, so a canvas that keeps failing cannot
+//   loop; a dead canvas refused for that reason is asked for again when the minute is up, so it is never left blank.
 //
 // Chart.js's own drawing does not fight this guard: `chart.clear()` saves, resets the
 // transform to identity, clears and restores, so the transform is the one set by
@@ -90,6 +93,14 @@ export function restorePixelRatioTransform(chart, reason, log = true) {
 // When each chart box (the canvas's parent, which survives the chart being remounted) was last recreated.
 const lastRecreatedByBox = new WeakMap()
 
+/** How long, in ms, before this chart's box may be recreated again (0: now). */
+export function recreateCooldownLeft(chart, now = Date.now()) {
+  const canvas = chart.canvas
+  if (!canvas) return 0
+  const last = lastRecreatedByBox.get(canvas.parentNode || canvas)
+  return last === undefined ? 0 : Math.max(0, RECREATE_COOLDOWN_MS - (now - last))
+}
+
 /**
  * Asks the chart's component for a new chart on a new canvas, unless this box had one less than
  * RECREATE_COOLDOWN_MS ago. Returns what happened: 'asked', 'unhandled' (nobody listens), 'cooldown' or 'no canvas'.
@@ -98,8 +109,7 @@ export function requestRecreate(chart, now = Date.now()) {
   const canvas = chart.canvas
   if (!canvas || typeof canvas.dispatchEvent !== 'function') return 'no canvas'
   const box = canvas.parentNode || canvas
-  const last = lastRecreatedByBox.get(box)
-  if (last !== undefined && now - last < RECREATE_COOLDOWN_MS) return 'cooldown'
+  if (recreateCooldownLeft(chart, now) > 0) return 'cooldown'
   lastRecreatedByBox.set(box, now)
   const event = new CustomEvent(RECREATE_EVENT, { bubbles: true, cancelable: true })
   const notCancelled = canvas.dispatchEvent(event)
@@ -111,10 +121,23 @@ const stateByChart = new WeakMap()
 function stateFor(chart) {
   let state = stateByChart.get(chart)
   if (!state) {
-    state = { repairsInARow: 0, gaveUp: false, lost: false, recoveryTimer: null, listeners: null }
+    state = {
+      repairsInARow: 0,
+      gaveUp: false,
+      lost: false,
+      repairFailed: false,
+      recoveryTimer: null,
+      retryTimer: null,
+      listeners: null
+    }
     stateByChart.set(chart, state)
   }
   return state
+}
+
+// The canvas cannot draw: its context is lost, or a repair would not take.
+function isDead(chart, state) {
+  return state.lost || state.repairFailed || isContextLost(chart.ctx)
 }
 
 // Stop repairing this chart and ask for a new one. Never from inside a draw: the recreation happens a task later.
@@ -125,14 +148,29 @@ function giveUp(chart, state, why) {
     if (!chart.canvas) return // destroyed meanwhile
     const recreate = requestRecreate(chart)
     recordGiveUp(chart, why, { repairs: state.repairsInARow, recreate })
+    if (recreate === 'cooldown') scheduleRetry(chart, state)
   }, 0)
 }
 
-function clearRecoveryTimer(state) {
-  if (state.recoveryTimer !== null) {
-    clearTimeout(state.recoveryTimer)
-    state.recoveryTimer = null
-  }
+// A new chart was refused because this box had one less than a minute ago (the replacement died too). A dead canvas
+// would stay blank until a reload, so ask again once the minute is up, if it is still dead then. A chart that is
+// drawing again (its silent repairs hold) is left alone.
+function scheduleRetry(chart, state) {
+  if (state.retryTimer !== null) return
+  state.retryTimer = setTimeout(() => {
+    state.retryTimer = null
+    if (!chart.canvas || !isDead(chart, state)) return
+    const recreate = requestRecreate(chart)
+    if (recreate === 'cooldown') scheduleRetry(chart, state)
+    else recordGiveUp(chart, 'still dead after the wait', { repairs: state.repairsInARow, recreate })
+  }, recreateCooldownLeft(chart) + 1)
+}
+
+function clearTimers(state) {
+  if (state.recoveryTimer !== null) clearTimeout(state.recoveryTimer)
+  if (state.retryTimer !== null) clearTimeout(state.retryTimer)
+  state.recoveryTimer = null
+  state.retryTimer = null
 }
 
 // The context is gone. Give the browser RECOVERY_WAIT_MS to restore it; if it has not by then, recreate the chart.
@@ -171,7 +209,8 @@ export const chartPixelRatioGuard = {
       state.lost = false
       state.gaveUp = false
       state.repairsInARow = 0
-      clearRecoveryTimer(state)
+      state.repairFailed = false
+      clearTimers(state)
       repaint('contextrestored')
     }
     // Never cancelled: for a 2D canvas, cancelling contextlost stops the browser restoring the context.
@@ -207,8 +246,10 @@ export const chartPixelRatioGuard = {
       return undefined
     }
     state.repairsInARow += 1
-    if (outcome === 'failed') giveUp(chart, state, 'repair did not hold')
-    else if (state.repairsInARow >= MAX_REPAIRS_IN_A_ROW) giveUp(chart, state, 'repaired on every draw')
+    if (outcome === 'failed') {
+      state.repairFailed = true
+      giveUp(chart, state, 'repair did not hold')
+    } else if (state.repairsInARow >= MAX_REPAIRS_IN_A_ROW) giveUp(chart, state, 'repaired on every draw')
     return undefined
   },
 
@@ -216,7 +257,7 @@ export const chartPixelRatioGuard = {
     const state = stateByChart.get(chart)
     if (!state) return
     stateByChart.delete(chart)
-    clearRecoveryTimer(state)
+    clearTimers(state)
     const listeners = state.listeners
     if (!listeners) return
     listeners.canvas.removeEventListener('contextlost', listeners.onContextLost)

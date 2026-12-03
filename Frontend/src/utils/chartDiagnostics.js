@@ -207,7 +207,7 @@ export function recordContextEvent(event, chart, extra = {}) {
 
 /**
  * The pixel-ratio guard stopped repairing a chart: `reason` is why ('repair did not hold', 'repaired on every draw',
- * 'context still lost'), `detail.repairs` how many repairs in a row it had made, `detail.recreate` what came of asking
+ * 'context still lost', or 'still dead after the wait' when asking again after a refusal), `detail.repairs` how many repairs in a row it had made, `detail.recreate` what came of asking
  * for a new chart ('asked', 'unhandled', 'cooldown', 'no canvas').
  */
 export function recordGiveUp(chart, reason, detail) {

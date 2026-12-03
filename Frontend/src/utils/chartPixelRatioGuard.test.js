@@ -440,6 +440,7 @@ describe('giving up on repairs that do not hold', () => {
     expect(recordGiveUp.mock.calls[1][2]).toMatchObject({ recreate: 'cooldown' })
 
     // A minute later a third may try again.
+    chartPixelRatioGuard.afterDestroy(second)
     vi.advanceTimersByTime(RECREATE_COOLDOWN_MS)
     const third = fakeChart(2, { box, canSayLost: false })
     chartPixelRatioGuard.afterInit(third)
@@ -447,6 +448,59 @@ describe('giving up on repairs that do not hold', () => {
     chartPixelRatioGuard.beforeDraw(third)
     vi.advanceTimersByTime(1) // the guard asks for a new chart a task later
     expect(recreateEvents(third.canvas)).toHaveLength(1)
+  })
+
+  it('asks again when the minute is up for a replacement that died too, so it is never left blank', () => {
+    vi.useFakeTimers()
+    const box = {}
+    const first = fakeChart(2, { box })
+    chartPixelRatioGuard.afterInit(first)
+    first.ctx.lose()
+    first.canvas.fire('contextlost', { preventDefault: vi.fn() })
+    vi.advanceTimersByTime(RECOVERY_WAIT_MS + 1)
+    expect(recreateEvents(first.canvas)).toHaveLength(1)
+    chartPixelRatioGuard.afterDestroy(first)
+
+    // Its replacement loses its context a few seconds later and Chrome never restores it.
+    const second = fakeChart(2, { box })
+    chartPixelRatioGuard.afterInit(second)
+    vi.advanceTimersByTime(5000)
+    second.ctx.lose()
+    second.canvas.fire('contextlost', { preventDefault: vi.fn() })
+    vi.advanceTimersByTime(RECOVERY_WAIT_MS + 1)
+    expect(recreateEvents(second.canvas)).toHaveLength(0) // refused: the box was recreated under a minute ago
+    expect(recordGiveUp.mock.calls.at(-1)[2]).toMatchObject({ recreate: 'cooldown' })
+
+    vi.advanceTimersByTime(RECREATE_COOLDOWN_MS)
+
+    expect(recreateEvents(second.canvas)).toHaveLength(1)
+    expect(recordGiveUp.mock.calls.at(-1)).toEqual([second, 'still dead after the wait', expect.objectContaining({ recreate: 'asked' })])
+  })
+
+  it('does not ask again for a refused chart that is drawing again', () => {
+    vi.useFakeTimers()
+    const box = {}
+    const first = fakeChart(2, { box })
+    chartPixelRatioGuard.afterInit(first)
+    for (let i = 0; i < MAX_REPAIRS_IN_A_ROW; i++) {
+      first.ctx.reset()
+      chartPixelRatioGuard.beforeDraw(first)
+    }
+    vi.advanceTimersByTime(1)
+    chartPixelRatioGuard.afterDestroy(first)
+
+    const second = fakeChart(2, { box })
+    chartPixelRatioGuard.afterInit(second)
+    for (let i = 0; i < MAX_REPAIRS_IN_A_ROW; i++) {
+      second.ctx.reset()
+      chartPixelRatioGuard.beforeDraw(second)
+    }
+    vi.advanceTimersByTime(1)
+    expect(recordGiveUp.mock.calls.at(-1)[2]).toMatchObject({ recreate: 'cooldown' })
+
+    vi.advanceTimersByTime(RECREATE_COOLDOWN_MS * 3)
+
+    expect(recreateEvents(second.canvas)).toHaveLength(0)
   })
 
   it('says so when no component handles the request for a new chart', () => {
