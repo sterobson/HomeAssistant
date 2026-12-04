@@ -64,7 +64,8 @@ public static class BatteryRuleMapper
         BatteryZoneRules result = new()
         {
             DefaultBehaviour = MapDefaultBehaviourFromDto(dto.DefaultBehaviour),
-            DefaultAutoMinPercent = Math.Clamp(dto.DefaultAutoMinPercent ?? BatteryZoneRules.DefaultAutoMinPercentFallback, 0, 100)
+            DefaultAutoMinPercent = Math.Clamp(dto.DefaultAutoMinPercent ?? BatteryZoneRules.DefaultAutoMinPercentFallback, 0, 100),
+            DefaultAutoNeverBelowPercent = Math.Clamp(dto.DefaultAutoNeverBelowPercent ?? BatteryZoneRules.DefaultAutoNeverBelowPercentFallback, 0, 100)
         };
 
         foreach (BatteryZoneRuleDto ruleDto in dto.Rules)
@@ -76,6 +77,7 @@ public static class BatteryRuleMapper
                 EndTime = MapTimeDefinitionFromDto(ruleDto.EndTime),
                 Action = _actionMap.GetValueOrDefault(ruleDto.Action, BatteryZoneAction.Import),
                 TargetPercent = ruleDto.TargetPercent,
+                NeverBelowPercent = Math.Clamp(ruleDto.NeverBelowPercent ?? BatteryZoneRules.DefaultAutoNeverBelowPercentFallback, 0, 100),
                 GraduatedTarget = !string.Equals(ruleDto.RateMode, "fixed", StringComparison.OrdinalIgnoreCase)
             };
 
@@ -92,7 +94,8 @@ public static class BatteryRuleMapper
         BatteryZoneRulesDto result = new()
         {
             DefaultBehaviour = rules.DefaultBehaviour == BatteryDefaultBehaviour.SelfUse ? SelfUseName : AutoName,
-            DefaultAutoMinPercent = rules.DefaultAutoMinPercent
+            DefaultAutoMinPercent = rules.DefaultAutoMinPercent,
+            DefaultAutoNeverBelowPercent = rules.DefaultAutoNeverBelowPercent
         };
 
         foreach (BatteryZoneRule rule in rules.Rules)
@@ -104,6 +107,7 @@ public static class BatteryRuleMapper
                 EndTime = MapTimeDefinitionToDto(rule.EndTime),
                 Action = _reverseActionMap.GetValueOrDefault(rule.Action, "import"),
                 TargetPercent = rule.TargetPercent,
+                NeverBelowPercent = rule.NeverBelowPercent,
                 RateMode = rule.GraduatedTarget ? "by-end" : "fixed"
             };
 

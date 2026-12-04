@@ -203,9 +203,9 @@
           </span>
         </div>
 
-        <!-- Target (for Auto, the floor the plan keeps) -->
+        <!-- Target (for Auto, the charge the plan keeps, and what a "never below" charge goes back up to) -->
         <div class="form-group">
-          <label for="target-slider">{{ isAuto ? 'Keep at least' : 'Target' }}</label>
+          <label for="target-slider">Target</label>
           <div class="charge-selector">
             <input
               id="target-slider"
@@ -221,6 +221,32 @@
               <span class="charge-unit">%</span>
             </div>
           </div>
+        </div>
+
+        <!-- Never below (Auto only, owner 2026-12-04): under this charge the battery is charged from the grid, back up to the target -->
+        <div v-if="isAuto" class="form-group">
+          <label for="never-below-slider">Never below</label>
+          <div class="charge-selector">
+            <input
+              id="never-below-slider"
+              type="range"
+              min="0"
+              :max="targetPercent"
+              step="5"
+              v-model.number="neverBelowPercent"
+              class="charge-slider"
+              data-testid="never-below-slider"
+            />
+            <div class="charge-display">
+              <span class="charge-value">{{ neverBelowPercent }}</span>
+              <span class="charge-unit">%</span>
+            </div>
+          </div>
+          <span class="rule-description">
+            {{ neverBelowPercent > 0
+              ? `If the battery falls below ${neverBelowPercent}%, it imports from the grid to charge it back up to ${neverBelowRecoverPercent}%, whatever the plan says.`
+              : 'Off: the battery is never charged from the grid just to keep it above a level.' }}
+          </span>
         </div>
 
         <!-- Rate: means nothing for Auto, so hidden (the rule keeps whatever it had) -->
@@ -266,9 +292,9 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { getAllRuleTypes, findExportExceedsImportCrossovers, findImportExceedsExportCrossovers } from '../utils/priceAnalysis.js'
-import { AUTO_DEFAULT_TARGET_PERCENT } from '../utils/batteryZones.js'
+import { AUTO_DEFAULT_TARGET_PERCENT, AUTO_DEFAULT_NEVER_BELOW_PERCENT, clampNeverBelowPercent } from '../utils/batteryZones.js'
 
 const props = defineProps({
   startMinutes: {
@@ -316,11 +342,21 @@ const isEditing = computed(() => props.editingRule !== null)
 // Form state
 const action = ref('import')
 const targetPercent = ref(50)
+const neverBelowPercent = ref(AUTO_DEFAULT_NEVER_BELOW_PERCENT)
 const rateMode = ref('by-end')
+
+// What a "never below" charge goes back up to: the target, but at least 2% above the level (as in the app, NeverBelowGuard).
+const neverBelowRecoverPercent = computed(() => Math.min(100, Math.max(targetPercent.value, neverBelowPercent.value + 2)))
+
+// "Never below" can be no higher than the target (the slider stops there), so lowering the target takes it down too.
+watch(targetPercent, value => {
+  if (neverBelowPercent.value > value) neverBelowPercent.value = value
+})
 const startRuleTypeKey = ref('fixed-time')
 const endRuleTypeKey = ref('fixed-time')
 
-// "auto": the app plans the battery inside the zone, and the target is the floor it keeps ("Keep at least").
+// "auto": the app plans the battery inside the zone, and the target is the charge it keeps ("Target"); "Never below" is
+// the charge under which it charges from the grid.
 const isAuto = computed(() => action.value === 'auto')
 
 // Switching between Auto and a manual action keeps each side's percentage, since a floor is not a target. Auto
@@ -427,6 +463,7 @@ onMounted(() => {
   if (props.editingRule) {
     action.value = props.editingRule.action || 'import'
     targetPercent.value = props.editingRule.targetPercent ?? 50
+    neverBelowPercent.value = Math.min(clampNeverBelowPercent(props.editingRule.neverBelowPercent), targetPercent.value)
     rateMode.value = props.editingRule.rateMode || 'by-end'
 
     if (props.editingRule.startTime) {
@@ -524,6 +561,8 @@ function handleSave() {
     endTime: buildTimeDef(endRuleTypeKey.value, editedEndMinutes.value, allRuleTypes.value, endThreshold),
     action: action.value,
     targetPercent: targetPercent.value,
+    // Only an Auto zone has a "never below" level; a manual zone saves none (the app reads a missing one as 15 and ignores it there)
+    ...(isAuto.value ? { neverBelowPercent: Math.min(neverBelowPercent.value, targetPercent.value) } : {}),
     rateMode: rateMode.value
   }
 

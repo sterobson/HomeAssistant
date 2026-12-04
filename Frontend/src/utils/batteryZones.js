@@ -3,13 +3,17 @@
 //
 // A zone's action is "import" (charge to the target), "export" (discharge to the target) or, since 2026-12-01,
 // "auto": the NetDaemon app plans the battery itself inside the zone, and `targetPercent` is the floor it keeps
-// ("Keep at least N%"). A manual import or export zone that overlaps an Auto zone wins over it, so Auto zones may
+// ("Target N%"); `neverBelowPercent` ("Never below N%", since 2026-12-04) is the charge under which the app charges
+// the battery from the grid, back up to the target, whatever the plan says. A manual import or export zone that overlaps an Auto zone wins over it, so Auto zones may
 // overlap manual ones; two manual zones still may not overlap.
 
 export const ZONE_ACTIONS = ['import', 'export', 'auto']
 
-/** The floor a new Auto zone starts with. */
+/** The target a new Auto zone starts with. */
 export const AUTO_DEFAULT_TARGET_PERCENT = 20
+
+/** The "never below" level a new Auto zone starts with (0 switches it off). */
+export const AUTO_DEFAULT_NEVER_BELOW_PERCENT = 15
 
 export function isAutoZone(zone) {
   return !!zone && zone.action === 'auto'
@@ -90,12 +94,19 @@ export function manualZones(zones) {
   return Array.isArray(zones) ? zones.filter(z => !isAutoZone(z)) : []
 }
 
-/** "Import to 95%", "Export to 10%", "Auto, keeps at least 20%", for the zones list. */
+/** "Auto, target 20%" and, when the zone has a level above zero, ", never below 15%". */
+function autoLabel(zone, withNeverBelow) {
+  const base = zone.isDefault ? 'Auto (default)' : 'Auto'
+  const neverBelow = Number(zone.neverBelowPercent)
+  const tail = withNeverBelow && Number.isFinite(neverBelow) && neverBelow > 0 ? `, never below ${neverBelow}%` : ''
+  return `${base}, target ${zone.targetPercent}%${tail}`
+}
+
+/** "Import to 95%", "Export to 10%", "Auto, target 20%, never below 15%", for the zones list. */
 export function zoneActionLabel(zone) {
   if (!zone) return ''
   const target = zone.targetPercent
-  if (zone.action === 'auto' && zone.isDefault) return `Auto (default), keeps at least ${target}%`
-  if (zone.action === 'auto') return `Auto, keeps at least ${target}%`
+  if (zone.action === 'auto') return autoLabel(zone, true)
   if (zone.action === 'import') return `Import to ${target}%`
   if (zone.action === 'export') return `Export to ${target}%`
   return `${zone.action} to ${target}%`
@@ -104,7 +115,7 @@ export function zoneActionLabel(zone) {
 /** The zone's label on the Battery % chart: the list's label, plus the rate for a manual zone. */
 export function zoneChartLabel(zone) {
   if (!zone) return ''
-  if (isAutoZone(zone)) return zoneActionLabel(zone)
+  if (isAutoZone(zone)) return autoLabel(zone, false)
   const rateLabel = zone.rateMode === 'fixed' ? 'at fixed rate' : 'by end of zone'
   return `${zoneActionLabel(zone)} ${rateLabel}`
 }
@@ -157,23 +168,41 @@ export function clampAutoMinPercent(value) {
   return Math.min(MIN_PERCENT_RANGE.max, Math.max(MIN_PERCENT_RANGE.min, Math.round(n)))
 }
 
-/** The setting as the page holds it. A missing value, or one not recognised, is Auto at 20% (as in the app). */
+/** A whole percentage from 0 to 100 for a "never below" level; anything that is not a number is the default 15. */
+export function clampNeverBelowPercent(value) {
+  const n = typeof value === 'string' && value.trim() === '' ? NaN : Number(value)
+  if (!Number.isFinite(n)) return AUTO_DEFAULT_NEVER_BELOW_PERCENT
+  return Math.min(MIN_PERCENT_RANGE.max, Math.max(MIN_PERCENT_RANGE.min, Math.round(n)))
+}
+
+/**
+ * The setting as the page holds it. A missing value, or one not recognised, is Auto with a target of 20% and
+ * never below 15% (as in the app).
+ */
 export function outsideZonesFromApi(response) {
   const raw = response && typeof response === 'object' ? response : {}
   const selfUse = typeof raw.defaultBehaviour === 'string' && raw.defaultBehaviour.trim().toLowerCase() === 'selfuse'
   return {
     behaviour: selfUse ? 'selfUse' : 'auto',
-    autoMinPercent: raw.defaultAutoMinPercent == null ? AUTO_DEFAULT_TARGET_PERCENT : clampAutoMinPercent(raw.defaultAutoMinPercent)
+    autoMinPercent: raw.defaultAutoMinPercent == null ? AUTO_DEFAULT_TARGET_PERCENT : clampAutoMinPercent(raw.defaultAutoMinPercent),
+    neverBelowPercent: raw.defaultAutoNeverBelowPercent == null
+      ? AUTO_DEFAULT_NEVER_BELOW_PERCENT
+      : clampNeverBelowPercent(raw.defaultAutoNeverBelowPercent)
   }
 }
 
-/** The two fields to post with the rules. */
+/** The fields to post with the rules. */
 export function outsideZonesToApi(state) {
   const normal = outsideZonesFromApi({
     defaultBehaviour: state && state.behaviour,
-    defaultAutoMinPercent: state && state.autoMinPercent
+    defaultAutoMinPercent: state && state.autoMinPercent,
+    defaultAutoNeverBelowPercent: state && state.neverBelowPercent
   })
-  return { defaultBehaviour: normal.behaviour, defaultAutoMinPercent: normal.autoMinPercent }
+  return {
+    defaultBehaviour: normal.behaviour,
+    defaultAutoMinPercent: normal.autoMinPercent,
+    defaultAutoNeverBelowPercent: normal.neverBelowPercent
+  }
 }
 
 /** True when the gaps are planned by Auto. */
@@ -181,9 +210,12 @@ export function isOutsideZonesAuto(state) {
   return !state || state.behaviour !== 'selfUse'
 }
 
-/** "Self-use" or "Auto, keep at least 20%" for the zones list's "Outside zones" choice. */
+/** "Self-use" or "Auto, target 20%, never below 15%" for the zones list's "Outside zones" choice. */
 export function outsideZonesLabel(state) {
-  return isOutsideZonesAuto(state) ? `Auto, keep at least ${clampAutoMinPercent(state ? state.autoMinPercent : undefined)}%` : 'Self-use'
+  if (!isOutsideZonesAuto(state)) return 'Self-use'
+  const target = clampAutoMinPercent(state ? state.autoMinPercent : undefined)
+  const neverBelow = clampNeverBelowPercent(state ? state.neverBelowPercent : undefined)
+  return neverBelow > 0 ? `Auto, target ${target}%, never below ${neverBelow}%` : `Auto, target ${target}%`
 }
 
 /**
@@ -224,12 +256,14 @@ export function uncoveredZones(zones, state) {
   }
 
   const target = clampAutoMinPercent(state ? state.autoMinPercent : undefined)
+  const neverBelow = clampNeverBelowPercent(state ? state.neverBelowPercent : undefined)
   return gaps.map(gap => ({
     ruleId: DEFAULT_ZONE_ID,
     startMinutes: gap.start,
     endMinutes: gap.end,
     action: 'auto',
     targetPercent: target,
+    neverBelowPercent: neverBelow,
     rateMode: 'fixed',
     isDefault: true
   }))

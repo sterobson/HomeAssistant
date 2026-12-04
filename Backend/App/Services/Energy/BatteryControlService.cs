@@ -131,6 +131,9 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
 
     /// <summary>Whether, on the last pass, a plugged-in car's charger followed surplus (so the plans were told a forced export would go into the car).</summary>
     private bool _previousCarAbsorbsExport;
+
+    /// <summary>The "Never below" charge is under way (<see cref="NeverBelowGuard"/>): it carries on until the charge is back up to the zone's target.</summary>
+    private bool _neverBelowCharging;
     private IDisposable? _feedInWake;
 
     /// <summary>Feed-in priority is not entered again before this: the house outgrew the sun while it was on (<see cref="FeedInGate"/>).</summary>
@@ -602,6 +605,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                 EndMinutes = 1440,
                 Action = BatteryZoneAction.Auto,
                 TargetPercent = rules.DefaultAutoMinPercent,
+                NeverBelowPercent = rules.DefaultAutoNeverBelowPercent,
                 IsDefault = true
             }
             : null;
@@ -844,6 +848,39 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                 }
             }
 
+            // "Never below" (owner, 2026-12-04): an Auto zone imports to charge the battery whenever its charge falls under the zone's level,
+            // back up to the zone's target, whatever the plan or the car says. Under the VPP plan and the owner's boosts, which can still
+            // override it, and kept until the charge is back so it does not stop and start at the level.
+            string? neverBelowReason = null;
+            if (isAuto && homeBatteryChargePct.HasValue)
+            {
+                bool charge = NeverBelowGuard.ShouldCharge(homeBatteryChargePct.Value, activeZone!.TargetPercent, activeZone.NeverBelowPercent,
+                    _neverBelowCharging);
+                if (charge)
+                {
+                    double recoverTo = NeverBelowGuard.RecoverToPercent(activeZone.TargetPercent, activeZone.NeverBelowPercent);
+                    neverBelowReason = _neverBelowCharging
+                        ? $"Charging back to {recoverTo:F0}%: the battery fell below its Never below {activeZone.NeverBelowPercent}%"
+                        : $"Charging to {recoverTo:F0}%: the battery is below its Never below {activeZone.NeverBelowPercent}%";
+                    desiredHomeBatteryState = BatteryState.ForceCharging;
+                    if (!_neverBelowCharging)
+                    {
+                        _logger.LogWarning("The battery is on {Charge}%, below its Never below {NeverBelow}%: charging it from the grid to {Target}%",
+                            homeBatteryChargePct.Value.ToString("F0"), activeZone.NeverBelowPercent, recoverTo.ToString("F0"));
+                    }
+                }
+                else if (_neverBelowCharging)
+                {
+                    _logger.LogInformation("The battery is back on {Charge}%: the Never below charge is done", homeBatteryChargePct.Value.ToString("F0"));
+                }
+
+                _neverBelowCharging = charge;
+            }
+            else if (!isAuto)
+            {
+                _neverBelowCharging = false;
+            }
+
             BatteryState zoneDesiredState = desiredHomeBatteryState;
             desiredHomeBatteryState = ApplyVppPlan(vppPlan, desiredHomeBatteryState, currentHomeBatteryState, homeBatteryChargePct, isCarCharging);
 
@@ -888,7 +925,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                 _writeGuard.NoteSent(desiredHomeBatteryState, passAt);
                 ScheduleWriteGuardWake(passAt + BatteryWriteGuard.ReadBackAfter, passAt);
                 RecordDecision(desiredHomeBatteryState, zoneDesiredState, vppPlan, activeZone, zoneOwnTargetPercent,
-                    effectiveTargetPercent, homeBatteryChargePct, isCarCharging, autoSlot, overrideReason, feedInGateReason, carPauseNote);
+                    effectiveTargetPercent, homeBatteryChargePct, isCarCharging, autoSlot, overrideReason, feedInGateReason, carPauseNote, neverBelowReason);
                 _overrideDecisionKey = overrideKey;
 
                 _logger.LogInformation(
@@ -926,7 +963,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                 // a hold while the car had already stopped the battery, a cancel that leaves things as they were): the strip
                 // still needs its row, so record it. Nothing is sent to the inverter.
                 RecordDecision(desiredHomeBatteryState, zoneDesiredState, vppPlan, activeZone, zoneOwnTargetPercent,
-                    effectiveTargetPercent, homeBatteryChargePct, isCarCharging, autoSlot, overrideReason, feedInGateReason, carPauseNote);
+                    effectiveTargetPercent, homeBatteryChargePct, isCarCharging, autoSlot, overrideReason, feedInGateReason, carPauseNote, neverBelowReason);
                 _overrideDecisionKey = overrideKey;
             }
 
@@ -1541,7 +1578,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     /// </summary>
     private void RecordDecision(BatteryState state, BatteryState zoneState, VppPlan plan, ResolvedZone? activeZone,
         double zoneOwnTargetPercent, double effectiveTargetPercent, double? soc, bool isCarCharging, PlannedSlot? autoSlot,
-        string? overrideReason = null, string? feedInGateReason = null, string? carPauseNote = null)
+        string? overrideReason = null, string? feedInGateReason = null, string? carPauseNote = null, string? neverBelowReason = null)
     {
         bool vppHeldAnExportZone = activeZone?.Action == BatteryZoneAction.Export && effectiveTargetPercent > zoneOwnTargetPercent
             && soc > zoneOwnTargetPercent && state != BatteryState.ForceDischarging;
@@ -1557,6 +1594,11 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
         {
             cause = "vpp";
             reason = carPauseNote == null ? plan.Reason : $"{plan.Reason} ({carPauseNote})";
+        }
+        else if (neverBelowReason != null)
+        {
+            cause = "auto";
+            reason = neverBelowReason;
         }
         else if (autoSlot != null)
         {

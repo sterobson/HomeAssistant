@@ -546,7 +546,9 @@ added to the event's energy and cut to a full battery; Auto was not following it
 
 **Auto zones and the Auto plan** (built 2026-12-01, backend not yet live). A battery rule's `action` is `import`,
 `export` or **`auto`**: inside an Auto zone the NetDaemon app plans the battery itself, and `targetPercent` is the
-floor it keeps ("Keep at least", 20% for a new one); `rateMode` means nothing for it (hidden in the editor, saved as it
+floor it keeps ("Target", 20% for a new one) and `neverBelowPercent` ("Never below", 15% for a new one, 0 is off, never more than the target: the slider stops there
+and lowering the target lowers it; under it the app charges the battery from the grid back up to the target, CLAUDE.md "An Auto zone has a Target % and a Never below %",
+built 2026-12-04, not deployed); `rateMode` means nothing for it (hidden in the editor, saved as it
 was). A manual zone overlapping an Auto zone wins over it, so the zone rules in
 [utils/batteryZones.js](src/utils/batteryZones.js) (tested; `useBatteryRules` re-exports `isMinuteInZone` and uses its
 `hasOverlap`) never count an overlap with an Auto zone, a click opens the manual zone before the Auto one around it,
@@ -571,7 +573,7 @@ editor has been seen rendered; the Auto zone on the chart has not yet been drawn
 
 **Outside zones** (owner, 2026-12-02; built, not deployed; seen rendered at 375×812 and desktop size against a stub
 API, never against a real house). What the battery does at times no zone covers: **Self-use** (the inverter's own, as
-before) or **Auto, keep at least N%** (the app's planner, default 20%). **Auto is the default**: a house whose rules
+before) or **Auto, target N%, never below M%** (the app's planner, defaults 20% and 15%; the zones list has a number box for each, and the labels read "Auto, target 20%, never below 15%", the chart's just "Auto, target 20%"). **Auto is the default**: a house whose rules
 blob has no `defaultBehaviour` reads as Auto at 20%, in the page and in the NetDaemon app alike (`outsideZonesFromApi`).
 The setting lives in the zones list (`ZonesListModal`, "Outside zones", two radio rows; the number commits on change
 or Enter and snaps into 0–100) and is saved in the same blob as the rules: `useBatteryRules` holds

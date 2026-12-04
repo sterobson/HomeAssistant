@@ -14,6 +14,9 @@ public class BatteryZoneRulesDto
 
     /// <summary>The least charge Auto keeps in the gaps, 0 to 100. Null means 20.</summary>
     public int? DefaultAutoMinPercent { get; set; }
+
+    /// <summary>The charge below which Auto imports to charge the battery in the gaps, 0 to 100 (0 is off). Null means 15.</summary>
+    public int? DefaultAutoNeverBelowPercent { get; set; }
 }
 
 public class BatteryZoneRuleDto
@@ -23,6 +26,9 @@ public class BatteryZoneRuleDto
     public TimeDefinitionDto EndTime { get; set; } = new();
     public string Action { get; set; } = string.Empty;
     public int TargetPercent { get; set; }
+
+    /// <summary>Auto zones only: the charge below which the battery is charged from the grid, 0 to 100 (0 is off). Null means 15.</summary>
+    public int? NeverBelowPercent { get; set; }
     public string? RateMode { get; set; }
 }
 

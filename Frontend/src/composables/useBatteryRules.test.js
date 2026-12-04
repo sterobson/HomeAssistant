@@ -84,3 +84,55 @@ describe('useBatteryRules', () => {
     expect(setRules.mock.calls[0][0].defaultBehaviour).toBe('auto')
   })
 })
+
+describe('useBatteryRules: the never-below level', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    stubBrowser()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    vi.doUnmock('../utils/cookies.js')
+    vi.doUnmock('../services/batteryApi.js')
+  })
+
+  it('posts the default of 15% with the rules when none was ever chosen', async () => {
+    const { setRules, rules } = await load(vi.fn().mockResolvedValue(structuredClone(SAVED)))
+    await settle()
+
+    rules.updateRule('auto-1', { ...SAVED.rules[0], targetPercent: 30 })
+    await settle()
+
+    expect(setRules.mock.calls[0][0].defaultAutoNeverBelowPercent).toBe(15)
+  })
+
+  it('keeps a zone\'s own level through the resolved zones and a save', async () => {
+    const saved = structuredClone(SAVED)
+    saved.rules[0].neverBelowPercent = 8
+    saved.defaultAutoNeverBelowPercent = 12
+    const { setRules, rules } = await load(vi.fn().mockResolvedValue(saved))
+    await settle()
+
+    const zones = rules.getResolvedZones({ value: [] }).value
+    expect(zones[0].neverBelowPercent).toBe(8)
+
+    rules.updateRule('auto-1', { ...saved.rules[0], targetPercent: 25 })
+    await settle()
+    const posted = setRules.mock.calls[0][0]
+    expect(posted.rules[0].neverBelowPercent).toBe(8)
+    expect(posted.defaultAutoNeverBelowPercent).toBe(12)
+  })
+
+  it('saves a change to the level outside zones, once', async () => {
+    const { setRules, rules } = await load(vi.fn().mockResolvedValue(structuredClone(SAVED)))
+    await settle()
+
+    rules.setOutsideZones({ behaviour: 'auto', autoMinPercent: 20, neverBelowPercent: 10 })
+    await settle()
+
+    expect(setRules).toHaveBeenCalledTimes(1)
+    expect(setRules.mock.calls[0][0]).toMatchObject({ defaultBehaviour: 'auto', defaultAutoMinPercent: 20, defaultAutoNeverBelowPercent: 10 })
+  })
+})

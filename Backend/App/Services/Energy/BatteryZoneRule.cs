@@ -7,6 +7,11 @@ public class BatteryZoneRules
     /// <summary>The least charge Auto keeps in the gaps when the owner has not chosen one (the Auto zone editor's default).</summary>
     public const int DefaultAutoMinPercentFallback = 20;
 
+    /// <summary>
+    /// The charge below which an Auto zone imports to charge the battery whatever the plan says (owner, 2026-12-04: "Never below %").
+    /// </summary>
+    public const int DefaultAutoNeverBelowPercentFallback = 15;
+
     public List<BatteryZoneRule> Rules { get; set; } = [];
 
     /// <summary>
@@ -19,6 +24,9 @@ public class BatteryZoneRules
 
     /// <summary>The least charge Auto keeps in the gaps, when <see cref="DefaultBehaviour"/> is Auto (0 to 100).</summary>
     public int DefaultAutoMinPercent { get; set; } = DefaultAutoMinPercentFallback;
+
+    /// <summary>The charge below which Auto imports to charge the battery, in the gaps, when <see cref="DefaultBehaviour"/> is Auto (0 to 100; 0 is off).</summary>
+    public int DefaultAutoNeverBelowPercent { get; set; } = DefaultAutoNeverBelowPercentFallback;
 }
 
 /// <summary>What the battery does where no zone applies.</summary>
@@ -38,6 +46,13 @@ public class BatteryZoneRule
     public TimeDefinition EndTime { get; set; } = new();
     public BatteryZoneAction Action { get; set; } = BatteryZoneAction.Import;
     public int TargetPercent { get; set; }
+
+    /// <summary>
+    /// Auto zones only: below this charge the battery is charged from the grid whatever the plan says, back up to <see cref="TargetPercent"/>
+    /// (owner, 2026-12-04). 0 switches it off.
+    /// </summary>
+    public int NeverBelowPercent { get; set; } = BatteryZoneRules.DefaultAutoNeverBelowPercentFallback;
+
     public bool GraduatedTarget { get; set; }
 }
 
