@@ -189,6 +189,8 @@ describe('importLineWithDispatches', () => {
     expect(priceAt(line, 1260)).toBe(9)
     expect(priceAt(line, 1319)).toBe(9)
     expect(priceAt(line, 1320)).toBe(35.6)
+    // one point where they meet, so the stepped line goes straight from one planned price to the next, never up to the stored one
+    expect(line.filter(p => p.x === 1260)).toEqual([{ x: 1260, y: 9 }])
     const apart = importLineWithDispatches(IOG, [{ startMinutes: 600, endMinutes: 630, importPence: 7.6 }, run])
     expect(priceAt(apart, 599)).toBe(35.6)
     expect(priceAt(apart, 600)).toBe(7.6)

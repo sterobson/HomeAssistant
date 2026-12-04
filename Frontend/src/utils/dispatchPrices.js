@@ -124,12 +124,13 @@ export function importLineWithDispatches(storedPoints, runs) {
     for (let m = (Math.floor(run.startMinutes / RUN_POINT_EVERY_MINUTES) + 1) * RUN_POINT_EVERY_MINUTES; m < run.endMinutes; m += RUN_POINT_EVERY_MINUTES) {
       out.push({ x: m, y: run.importPence })
     }
-    // Back to the stored price in force at the end of the run, unless a stored point is already there to do it
-    if (!stored.some(p => p.timeMinutes === run.endMinutes)) {
+    // Back to the stored price in force at the end of the run, unless a stored point is already there to do it, or another run
+    // starts there (a point back up to the stored price and straight down again would draw a spike)
+    const nextRunStartsHere = sortedRuns.some(r => r !== run && r.startMinutes === run.endMinutes)
+    if (!nextRunStartsHere && !stored.some(p => p.timeMinutes === run.endMinutes)) {
       out.push({ x: run.endMinutes, y: storedAt(stored, run.endMinutes).importPrice })
     }
   }
-  // Stable: where one run ends as the next starts, the next run's start is the later point and so the one in force
   return out.sort((a, b) => a.x - b.x)
 }
 

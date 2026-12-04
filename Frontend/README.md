@@ -697,8 +697,9 @@ again on every plan load. [utils/dispatchPrices.js](src/utils/dispatchPrices.js)
 - **A cancelled or moved slot is redrawn without a reload.** `BatteryView.loadBatteryPlan` replaces `dispatchStretches` with the response's whole
   `dispatchPrices` (an empty list, a missing field or a 204 all mean none), and runs on the SignalR `battery-plan-changed` event, on the page coming back to the
   foreground and on a reconnect. Everything above is computed from that ref, so a slot Octopus cancels or moves loses its dip and gains the new one at once. Checked in the
-  browser with a stub hub firing the event: dips at 15:00 and 18:00 became one at 20:00 with no reload, and the overview's bands moved with them (a canvas scan before and
-  after). The app re-makes the projection at most every 15 minutes, so a new dispatch can take up to that long to show; the redraw itself is immediate.
+  browser with a stub hub firing the event: the day chart's dips at 15:00 and 18:00 became one at 20:00 with no reload, and a second push (Fri 15:00 and Sun 10:00 to 13:00
+  became Sat 14:00 alone) moved the overview's bands, seen by scanning its canvas before and after. Not shown: that the `priceBands` watcher, rather than the stub's fresh
+  projection on every request, is what redraws those bands. The app re-makes the projection at most every 15 minutes, so a new dispatch can take up to that long to show; the redraw itself is immediate.
 - Absent from an older app: nothing extra is drawn. The hourly and daily cost predictions already read the plan's slot prices, so they carry the dip with no change.
 **Battery boosts: one control for every kind** (owner, 2026-12-02: "these should be merged with the boosts"; the action kinds are built, not yet deployed or tried on a
 real inverter, checked in the browser against a stub API at 375x812 and desktop size). The usage boost described below and four **action boosts**, *charge now*
