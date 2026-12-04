@@ -67,6 +67,18 @@ public class CarChargerSettingsDto
     /// with the copy in the Functions project, or a save drops it.
     /// </summary>
     public bool? PauseForVpp { get; set; }
+
+    /// <summary>
+    /// The sensor that says the car is plugged in (<c>binary_sensor.hypervolt_car_plugged</c> on the owner's Hypervolt), and the select that
+    /// holds the charger's charge mode (<c>select.hypervolt_charge_mode</c>). While the car is plugged in and the mode follows surplus (Eco,
+    /// Super Eco) the battery's forced export would go into the car, so the Auto plan and the controller do not force one (2026-12-04).
+    /// Unset means those Hypervolt entities if Home Assistant has them, and otherwise nothing is read and the battery behaves as before.
+    /// Keep in step with the copy in the Functions project, or a save drops them.
+    /// </summary>
+    public string? ChargerPluggedSensorId { get; set; }
+
+    /// <summary>See <see cref="ChargerPluggedSensorId"/>.</summary>
+    public string? ChargeModeSelectId { get; set; }
 }
 
 /// <summary>

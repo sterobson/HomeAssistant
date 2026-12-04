@@ -23,7 +23,7 @@ public record OverridePlan(IReadOnlyList<BatteryOverride> Overrides, double Defa
 public record AutoPlanRequest(DateTimeOffset Now, double SocPercent, AutoAction? CurrentAction, double FloorPercent,
     IReadOnlyList<PricePoint> Prices, IReadOnlyList<VppEvent> Events, Func<DateTime, SlotRule> RuleAt, bool CarChargingNow,
     double CapacityKwh, double ExportLimitW, double ChargeKw, double DischargeKw,
-    IReadOnlyList<PricePoint>? PublishedPrices = null, bool PauseCarForVpp = false);
+    IReadOnlyList<PricePoint>? PublishedPrices = null, bool PauseCarForVpp = false, bool CarAbsorbsExport = false);
 
 /// <summary>
 /// The 7-day projection (owner, 2026-12-02): the planner run over every half hour from now to the end of the seventh day
@@ -109,6 +109,12 @@ internal class AutoPlanService : IAutoPlanService
 
     /// <summary>The Auto plan runs to the end of tomorrow.</summary>
     internal const int PlanDays = 2;
+
+    /// <summary>
+    /// A planned dispatch counts as cheap (the whole house at the cheap rate) only once it has started or starts within this of now
+    /// (owner, 2026-12-04). Octopus re-plans its dispatches at about :28 and :58, so one further away is a promise it often breaks.
+    /// </summary>
+    internal static readonly TimeSpan DispatchCheapLead = TimeSpan.FromMinutes(30);
 
     /// <summary>The projection runs to the end of the seventh day after today: today and 7 more.</summary>
     internal const int ProjectionDays = 8;
@@ -594,6 +600,7 @@ internal class AutoPlanService : IAutoPlanService
         double cheapest = prices.Count > 0 ? prices.Min(p => p.ImportPence) : 0;
 
         List<ExpectedCarCharging.Session> sessions = ExpectedCarCharging.Expand(expectedCar, zone, request.Now, end);
+        DateTimeOffset absorbsUntil = new(TimeZoneInfo.ConvertTimeToUtc(localNow.Date.AddDays(PlanDays), zone), TimeSpan.Zero);
 
         List<AutoSlot> slots = [];
         List<double> carKwhBySlot = [];
@@ -616,10 +623,16 @@ internal class AutoPlanService : IAutoPlanService
             DateTime hourKey = new(localStart.Year, localStart.Month, localStart.Day, localStart.Hour, 0, 0);
 
             (double import, double export) = PriceAt(prices, start, zone, published);
-            bool car = (slots.Count == 0 && request.CarChargingNow) || dispatches.Any(d => d.Start < next && d.End > start);
-            if (car)
+            bool dispatch = dispatches.Any(d => d.Start < next && d.End > start);
+            bool car = (slots.Count == 0 && request.CarChargingNow) || dispatch;
+
+            // Octopus bills the whole house at the cheap rate during a dispatch, but only a dispatch that is under way or about to start
+            // counts as cheap (owner, 2026-12-04): Octopus re-plans its dispatches every half hour and moved nearly every daytime window it
+            // announced that day, so the plan must not empty the battery now to buy back in a window hours away. The car flag, and so the
+            // battery's hold, stays for every planned dispatch slot. A charge merely running (Super Eco following surplus, the owner's own
+            // start) is not a dispatch and is billed at the slot's own price; if the live rate is already the cheap one, PriceAt has it.
+            if (dispatches.Any(d => d.Start < next && d.End > start && d.Start <= request.Now + DispatchCheapLead))
             {
-                // Octopus bills the whole house at the cheap rate during a dispatch.
                 import = Math.Min(import, cheapest);
             }
 
@@ -672,9 +685,13 @@ internal class AutoPlanService : IAutoPlanService
                 expectedKwh = 0;
             }
 
+            // A charger that follows surplus takes a forced export into the car, for as long as the plan runs (the plugged-in state is read
+            // live each pass and is unknown beyond tomorrow, so the 7-day projection plans as normal after that).
+            bool absorbs = request.CarAbsorbsExport && start < absorbsUntil;
+
             slots.Add(new AutoSlot(start, slotHours, import, export,
                 solar.GetValueOrDefault(hourKey) * solarFactor * slotHours, slotLoad,
-                vpp, car, rule, boostKwh, boostTotalKwh, CarPaused: carPaused));
+                vpp, car, rule, boostKwh, boostTotalKwh, CarPaused: carPaused, OctopusDispatch: dispatch, CarAbsorbsExport: absorbs));
             carKwhBySlot.Add(expectedKwh);
             start = next;
         }

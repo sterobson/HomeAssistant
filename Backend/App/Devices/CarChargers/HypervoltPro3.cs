@@ -5,12 +5,14 @@ using HomeAssistant.Services;
 using HomeAssistant.Shared;
 using HomeAssistantGenerated;
 using System.Collections.Generic;
+using System.Linq;
+using System.Reactive.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
 namespace HomeAssistant.Devices.CarChargers;
 
-internal class HypervoltPro3 : ICarCharger, ICarChargerControl
+internal class HypervoltPro3 : ICarCharger, ICarChargerControl, IDisposable
 {
     private readonly IHaContext _ha;
     private readonly HistoryService _historyService;
@@ -20,13 +22,26 @@ internal class HypervoltPro3 : ICarCharger, ICarChargerControl
     /// <summary>The owner's charging switch, used when the settings name none and Home Assistant has it.</summary>
     internal const string FallbackSwitchEntityId = "switch.hypervolt_charging";
 
+    /// <summary>The owner's plugged-in sensor and charge-mode select, used when the settings name none and Home Assistant has them.</summary>
+    internal const string FallbackPluggedEntityId = "binary_sensor.hypervolt_car_plugged";
+    internal const string FallbackModeEntityId = "select.hypervolt_charge_mode";
+
     private string? _configuredSwitchId;
+    private string? _configuredPluggedId;
+    private string? _configuredModeId;
     private NumericSensorEntity? _chargerCurrentSensor;
     private Func<ValueChange<double?, NumericSensorEntity>, Task>? _chargerCurrentCallback;
     private List<IDisposable> _subscriptions = [];
     private readonly SemaphoreSlim _rebindLock = new(1, 1);
 
     public double? ChargerCurrent => _chargerCurrentSensor?.State;
+
+    public event Func<Task>? PlannedDispatchesChanged;
+
+    // What each dispatching sensor's planned windows looked like when last seen, to tell a real change of plan from any other change to the sensor.
+    private readonly Dictionary<string, string> _dispatchKeys = [];
+    private readonly object _dispatchLock = new();
+    private IDisposable? _dispatchWatch;
 
     public HypervoltPro3(IHaContext ha, HistoryService historyService, IDeviceSettingsPersistenceService settingsPersistence, ILogger<HypervoltPro3> logger)
     {
@@ -36,6 +51,7 @@ internal class HypervoltPro3 : ICarCharger, ICarChargerControl
         _logger = logger;
 
         BindEntities(settingsPersistence.GetSettingsAsync().GetAwaiter().GetResult());
+        WatchPlannedDispatches();
 
         settingsPersistence.SettingsUpdated += async () =>
         {
@@ -50,10 +66,82 @@ internal class HypervoltPro3 : ICarCharger, ICarChargerControl
         };
     }
 
+    /// <summary>
+    /// Watches every Octopus intelligent dispatching sensor's state and attributes and raises <see cref="PlannedDispatchesChanged"/> when its
+    /// planned windows differ from the last seen. On 2026-12-04 Home Assistant cleared the dispatches 0.5 s after the plan that priced
+    /// them was published, and the battery page kept showing them for another 15 minutes.
+    /// </summary>
+    private void WatchPlannedDispatches()
+    {
+        try
+        {
+            foreach (Entity entity in _ha.GetAllEntities().Where(e => OctopusDispatches.IsDispatchingSensor(e.EntityId)))
+            {
+                _dispatchKeys[entity.EntityId] = OctopusDispatches.Key(OctopusDispatches.PlannedIn(entity.EntityState));
+            }
+
+            _dispatchWatch = _ha.StateAllChanges()
+                .Where(change => OctopusDispatches.IsDispatchingSensor(change.Entity.EntityId))
+                .SubscribeAsync(async change => await OnDispatchSensorChangedAsync(change.Entity.EntityId, change.New));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not watch Octopus's planned dispatches; the plan will notice a change at its next check");
+        }
+    }
+
+    private async Task OnDispatchSensorChangedAsync(string entityId, EntityState? state)
+    {
+        string key = OctopusDispatches.Key(OctopusDispatches.PlannedIn(state));
+        lock (_dispatchLock)
+        {
+            if (_dispatchKeys.TryGetValue(entityId, out string? last) && last == key)
+            {
+                return;
+            }
+
+            // A sensor never seen before that reads no windows is no change either.
+            if (last == null && key.Length == 0)
+            {
+                _dispatchKeys[entityId] = key;
+                return;
+            }
+
+            _dispatchKeys[entityId] = key;
+        }
+
+        try
+        {
+            _logger.LogInformation("Octopus's planned dispatches changed ({Sensor}): now {Windows}", entityId, key.Length == 0 ? "none" : key);
+            Func<Task>? handler = PlannedDispatchesChanged;
+            if (handler != null)
+            {
+                await handler();
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error handling a change to Octopus's planned dispatches");
+        }
+    }
+
+    public void Dispose()
+    {
+        _dispatchWatch?.Dispose();
+        foreach (IDisposable subscription in _subscriptions)
+        {
+            subscription.Dispose();
+        }
+
+        _subscriptions = [];
+    }
+
     private void BindEntities(DeviceSettingsDto settings)
     {
         CarChargerSettingsDto? carCharger = settings.CarCharger;
         _configuredSwitchId = string.IsNullOrWhiteSpace(carCharger?.ChargerSwitchId) ? null : carCharger.ChargerSwitchId.Trim();
+        _configuredPluggedId = string.IsNullOrWhiteSpace(carCharger?.ChargerPluggedSensorId) ? null : carCharger.ChargerPluggedSensorId.Trim();
+        _configuredModeId = string.IsNullOrWhiteSpace(carCharger?.ChargeModeSelectId) ? null : carCharger.ChargeModeSelectId.Trim();
 
         if (!string.IsNullOrEmpty(carCharger?.ChargerCurrentSensorId))
         {
@@ -63,6 +151,38 @@ internal class HypervoltPro3 : ICarCharger, ICarChargerControl
         {
             _chargerCurrentSensor = null;
             _logger.LogWarning("Car charger current sensor not configured in device settings");
+        }
+    }
+
+    /// <summary>The plugged-in sensor: the one in the settings, else the Hypervolt's own when Home Assistant has it, else null (nothing to read).</summary>
+    internal string? PluggedEntityId =>
+        _configuredPluggedId ?? (_ha.GetState(FallbackPluggedEntityId) != null ? FallbackPluggedEntityId : null);
+
+    /// <summary>The charge-mode select: the one in the settings, else the Hypervolt's own when Home Assistant has it, else null.</summary>
+    internal string? ModeEntityId =>
+        _configuredModeId ?? (_ha.GetState(FallbackModeEntityId) != null ? FallbackModeEntityId : null);
+
+    public bool? IsPluggedIn
+    {
+        get
+        {
+            string? id = PluggedEntityId;
+            return id == null ? null : _ha.GetState(id)?.State switch
+            {
+                "on" => true,
+                "off" => false,
+                _ => null,
+            };
+        }
+    }
+
+    public string? ChargeMode
+    {
+        get
+        {
+            string? id = ModeEntityId;
+            string? state = id == null ? null : _ha.GetState(id)?.State;
+            return state is null or "unavailable" or "unknown" ? null : state;
         }
     }
 

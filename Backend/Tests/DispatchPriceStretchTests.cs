@@ -117,10 +117,11 @@ public sealed class DispatchPriceStretchTests
     [TestMethod]
     public void AChargeAlreadyRunning_WithNoDispatch_IsNoStretch()
     {
-        // The first slot is priced at the cheap rate because the car is charging now, but that is the live price, not a planned one.
+        // A charge running with no dispatch is not Octopus's (since 2026-12-04): billed at the day rate, so no dip and no stretch.
         (List<AutoSlot> slots, List<DispatchPriceDto> stretches) = Build([], carNow: true);
 
-        slots[0].ImportPence.ShouldBe(7.6);
+        slots[0].CarCharging.ShouldBeTrue();
+        slots[0].ImportPence.ShouldBe(35.6);
         stretches.ShouldBeEmpty();
     }
 
@@ -145,28 +146,39 @@ public sealed class DispatchPriceStretchTests
     [TestMethod]
     public void TheCostsAndTheStretches_ReadTheSamePrice()
     {
-        (List<AutoSlot> slots, List<DispatchPriceDto> stretches) = Build([(At(2, 19), At(2, 21))]);
+        // A dispatch that starts within 30 minutes of now (12:10): the plan counts it as cheap (since 2026-12-04, only such a one does).
+        (List<AutoSlot> slots, List<DispatchPriceDto> stretches) = Build([(At(2, 12, 30), At(2, 14, 30))]);
 
         // Every slot the stretch covers is priced at the stretch's price, and the ones around it at the published rate, so the plan's
         // cost for the hour (which comes from those slots) and the line the page draws are the same figure.
-        IEnumerable<AutoSlot> inside = slots.Where(s => s.Start >= At(2, 19) && s.Start < At(2, 21));
+        IEnumerable<AutoSlot> inside = slots.Where(s => s.Start >= At(2, 12, 30) && s.Start < At(2, 14, 30));
         inside.Count().ShouldBe(4);
         inside.ShouldAllBe(s => s.ImportPence == stretches[0].ImportPence);
-        slots.Single(s => s.Start == At(2, 18, 30)).ImportPence.ShouldBe(35.6);
-        slots.Single(s => s.Start == At(2, 21)).ImportPence.ShouldBe(35.6);
+        slots[0].ImportPence.ShouldBe(35.6);
+        slots.Single(s => s.Start == At(2, 14, 30)).ImportPence.ShouldBe(35.6);
+    }
+
+    [TestMethod]
+    public void ADispatchFurtherOffThanThirtyMinutes_IsAStretchOnThePage_ButTheSlotsKeepTheirOwnPrice()
+    {
+        (List<AutoSlot> slots, List<DispatchPriceDto> stretches) = Build([(At(2, 19), At(2, 21))]);
+
+        // The page shows what Octopus has planned; the plan does not count on it (it re-plans every half hour).
+        stretches.ShouldHaveSingleItem().ImportPence.ShouldBe(7.6);
+        slots.Where(s => s.Start >= At(2, 19) && s.Start < At(2, 21)).ShouldAllBe(s => s.ImportPence == 35.6 && s.CarCharging);
     }
 
     [TestMethod]
     public void ThePlansCostInsideAStretch_IsTheHousesImportAtTheStretchsPrice()
     {
-        (List<AutoSlot> slots, List<DispatchPriceDto> stretches) = Build([(At(2, 19), At(2, 21))]);
+        (List<AutoSlot> slots, List<DispatchPriceDto> stretches) = Build([(At(2, 12, 30), At(2, 14, 30))]);
 
         // The battery is held while the car charges, so the house imports through the stretch: that import is billed at the dispatch
         // rate the page draws, not the 35.6p the stored line still shows.
         AutoBattery battery = new(20.4, 4.08, 5, 8, 3.68);
         AutoPlan plan = AutoPlanner.Plan(slots, battery, 10);
 
-        List<PlannedSlot> inside = [.. plan.Slots.Where(s => s.Start >= At(2, 19) && s.Start < At(2, 21))];
+        List<PlannedSlot> inside = [.. plan.Slots.Where(s => s.Start >= At(2, 12, 30) && s.Start < At(2, 14, 30))];
         inside.Count.ShouldBe(4);
         inside.ShouldAllBe(s => s.ImportKwh > 0);
         foreach (PlannedSlot slot in inside)

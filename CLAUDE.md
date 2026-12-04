@@ -674,20 +674,73 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
     price. Unifying them would mean making the Auto planner decide inside zones whose rules it must obey, and replacing the reserve and hold lines on the
     chart and the decision records; proposed to the owner rather than done.
 - **The page draws a planned smart charge's price before the stored prices have it** (owner, 2026-12-03: "why no dip for the car charge
-  the plan already prices at 7.6p?"; built, committed, **not deployed**). `AutoPlanService.BuildSlotsWithCar` already prices a slot a
-  planned dispatch overlaps at the cheapest import (`import = Math.Min(import, cheapest)`), but the stored prices the page's import line
-  comes from gain the dip only when the live rate sensor flips. [DispatchPriceStretches](Backend/App/Services/Energy/Auto/DispatchPriceStretches.cs)
+  the plan already prices at 7.6p?"; built, committed, **not deployed**). `AutoPlanService.BuildSlotsWithCar` prices a slot a
+  planned dispatch overlaps at the cheapest import (`import = Math.Min(import, cheapest)`) **only once that dispatch is under way or starts
+  within 30 minutes** (2026-12-04, "A planned dispatch is trusted only 30 minutes ahead" below), but the stored prices the page's import line
+  comes from gain the dip only when the live rate sensor flips. **The page still draws every dispatch Octopus has planned, near or far**
+  (chosen 2026-12-04: they are Octopus's announcement, and they vanish within seconds when it withdraws them, since the plan is re-made
+  at once when the planned windows change): `DispatchPriceStretches` prices a far one at the cheapest import itself, not at the plan's day rate. [DispatchPriceStretches](Backend/App/Services/Energy/Auto/DispatchPriceStretches.cs)
   (pure, `DispatchPriceStretchTests`) lists, from the built slots, the stretches a dispatch overlaps **and whose price the dispatch actually
   lowered** (compared with `PriceAt` for the slot, so a dispatch inside the night window, a charge already running with no dispatch, and the owner's
   expected-car windows, which keep the slot's own price, are not stretches), touching ones at one price joined. `AutoProjection.DispatchPrices`
-  carries them (built with the projection, so with or without an Auto zone, to today + 7, and at most ~15 minutes after a dispatch is announced),
+  carries them (built with the projection, so with or without an Auto zone, to today + 7, and re-made at once when Octopus's planned windows change; before 2026-12-04 up to ~15 minutes later),
   and `BatteryControlService` publishes them as `BatteryPlanDto.DispatchPrices` (`dispatchPrices` on `battery-plan`). **The record `AutoSlot` and
   `AutoPlanner` are untouched** (another session works there); the decision and the plan's own cost are unchanged: `CostPence` already comes from
   the dispatch-priced slot, so the hourly and daily cost predictions carry the dip with no change. The page: see [Frontend/README.md](Frontend/README.md)
   ("Planned smart charges on the price line"). **Deploy order: Functions first** (the linked `BatteryPlanDto` must know the field or it drops it on
   the next POST), then the app on the house, then the website; the website alone, or the app before Functions, shows nothing new and breaks
   nothing. **Unproven:** not seen with a real planned dispatch (the page was driven against a stub API; the C# against fakes through the real
-  `BuildSlotsWithCar`), and a dispatch Octopus extends or cancels shows only at the next projection.
+  `BuildSlotsWithCar`); a dispatch Octopus extends or cancels now shows at once, see below.
+- **The battery and the car charger switched each other on and off on 2026-12-04; five fixes (owner approved all, 2026-12-04; built, tested with
+  fakes, committed on `claude/battery-car-fixes-895e15`, **not deployed**, never tried on the real charger).** Cause and timeline are in
+  HOME-ASSISTANT.md gotchas 59 and 60. Octopus announced daytime dispatches, the Auto plan priced them at 7.6p and chose to force-export at
+  12p to buy back cheap; the Hypervolt in Super Eco read that export as solar surplus and started the car; the controller saw the car and
+  stopped the battery; the export vanished and the car stopped 4-10 s later, over and over (13:31-14:15). Meanwhile a running charge was priced
+  as a dispatch, so the plan sometimes answered a Super Eco start with a grid charge at what was really 35.6p.
+  1. **A running car charge is not a dispatch.** `BuildSlotsWithCar` still marks the first slot `CarCharging` when the car draws current (the
+     battery is held), but lowers its price only where a dispatch covers the slot (and is imminent, see 4) or the live rate is already cheap.
+     `AutoSlot.OctopusDispatch` says a dispatch covers it, and the plan's reason names Octopus only then ("Charging at Xp while the car charges"
+     otherwise). **Real dispatches are unchanged** (12:00-12:30 that day: a genuine 7.6p charge).
+  2. **No forced export into a car whose charger follows surplus.** [CarSurplusMode](Backend/App/Devices/CarChargers/CarSurplusMode.cs):
+     plugged in and mode Eco or Super Eco (Boost and anything unreadable do not). Then `AutoSlot.CarAbsorbsExport` (every slot to the end of the local
+     day `PlanDays`, set by `BuildSlotsWithCar` from `AutoPlanRequest.CarAbsorbsExport`) makes `AutoPlanner.Allowed` drop Export and Feed-in first
+     in a free slot outside a VPP export event, and the controller **also** swaps an Auto Export decision for self-use with its own reason
+     (`BatteryControlService.SetBatteryState`), as the guard if the plan is stale. Read **live every pass** (`ReadCarAbsorbsExport`); a change of the
+     answer forces the plan and the projection to be remade. A manual export zone, a battery boost and a VPP event still export (the event's own pause
+     is `CarChargerVppPause`). The entities are in device settings `carCharger.chargerPluggedSensorId` and `chargeModeSelectId` (both
+     `DeviceSettingsDto` copies; `BatterySetupModal` keeps unknown fields), else `binary_sensor.hypervolt_car_plugged` and
+     `select.hypervolt_charge_mode` **only if Home Assistant has them**; a house with neither behaves exactly as before. The reason in the plan and
+     decision says why ("Self-use: the car is plugged in and its charger follows surplus, so an export would go into the car, not the grid").
+  3. **Damped car detection.** `isCarCharging` was `ChargerCurrent > 1 A` raw, so a 4 s blip flipped the plan. [CarChargeDamper](Backend/App/Devices/CarChargers/CarChargeDamper.cs):
+     the car counts as charging after **10 s** above 1 A and stops counting only after **30 s** at or below it (the first reading is taken as it is);
+     a pass is scheduled for the moment the damped answer will change (`ScheduleCarDamperWake`). **Chosen numbers, not measured as a whole:** the Hypervolt's
+     start took 8-43 s from switch-on to above 1 A and its Super Eco stops came 4-18 s after the export went, so 10 s ignores a blip and 30 s bridges
+     a dip without holding the battery long after a real stop. The car now reads a few seconds later than before: a start in a free slot is acted on
+     10 s late (`SetBatteryState_UpdatesAfterChange` waits 11 s).
+  4. **A planned dispatch is trusted only 30 minutes ahead.** `AutoPlanService.DispatchCheapLead` = 30 minutes: a slot a dispatch overlaps is priced
+     at the cheapest import only if the dispatch has started or starts within that (`d.Start <= now + lead`), otherwise it keeps its day rate but is
+     still a car slot (the battery holds). Octopus re-plans at about :28 and :58 and most daytime windows are gone by the next (gotcha 60), so an
+     export now at 12p to buy back at 7.6p from 14:30 is a bet. **The owner's evening export against the night window still happens** (the 23:30
+     night is a published rate, not a dispatch: `TheEveningExportAgainstTheNightWindow_StillHappens_WithADispatchFarAway`); a dispatch at 15:30 no
+     longer makes the plan export at 13:48 (`WithADispatchAt1530_ThePlanDoesNotExportBeforeItToBuyBack`), and the same dispatch from 13:50 does count.
+     **Page: still shows every announced dispatch** (see the bullet above): the stretches are priced by `DispatchPriceStretches`, not the plan.
+  5. **A change to Octopus's planned dispatches re-plans at once.** `HypervoltPro3.WatchPlannedDispatches` watches every Octopus intelligent dispatching sensor
+     (`OctopusDispatches.IsDispatchingSensor`) and raises `PlannedDispatchesChanged` only when the planned windows differ from the last seen
+     (`OctopusDispatches.Key`: order and formatting ignored, a moved window counts); the controller forces the Auto plan and the projection and runs a
+     pass, as for a usage boost. Before, the plan and the page's `dispatchPrices` could be up to ~15 minutes behind: HA cleared the dispatches 0.5 s after
+     the plan that priced them was published and the page kept showing them.
+  **Tests:** `DispatchPricingTests` (11), `CarLoopControlTests` (21: a car at 7 A at the day rate with a dispatch later, a dispatch covering now, the
+  Super Eco guard with the car current rising, Boost / unplugged / unreadable / no entities, a VPP event, the damper, the wake-up, the change
+  re-plan); a mutation check (the old `if (car)` pricing put back) failed 6 of them. **Unproven:** how the real charger behaves with the guard (whether
+  Super Eco then leaves the car alone while the battery self-uses, and whether Octopus starts a dispatch with the mode in Eco), and that the sensor's
+  attributes change as the unit tests assume. **Deploy order: Functions first** (both `DeviceSettingsDto` fields, or a save drops them), then the
+  NetDaemon app on the house, then the website (which changed only to stop re-saving the rules, below).
+- **The battery page no longer re-saves the zone rules every time it loads them (fixed 2026-12-04, built, not deployed).** `useBatteryRules.js` cleared its
+  `loading` flag in `finally`, synchronously, but its deep watcher flushes after that, so each load looked like an edit and was `POST`ed straight back: about
+  150 "Battery zone rules updated via SignalR" lines an hour in the add-on log, each forcing a re-plan (and the 13:31:09 pass on 2026-12-04). A failed load
+  was worse: the empty localStorage fallback was saved over the stored rules (confirmed by a Vitest test against a mocked API before the fix: three tests failed,
+  one showed `setRules({ rules: [] })`). It now waits `nextTick()` before clearing the flag; `useBatteryRules.test.js` pins a pure load, a failed load and a real
+  edit (saved once). The Functions app is unchanged. The other watchers in `Frontend/src/composables` (settings, theme, app update, forecast recap) do not save to the API (grep, 2026-12-04).
 - **The chart's reserve and hold lines only describe what the overlay does (2026-12-02, built, not deployed).** A house with a
   15 kWh battery in an Auto zone saw the reserve flat at 100% all day and took it for the planner's aim. It was the cap:
   `VppHouseLoadKw` (a fixed 1.0 kW for every house) × the hours until the event, added to the event's energy, passes a 15 kWh
@@ -807,7 +860,7 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   minute (at once when the car starts or stops), from: the past week's solar and use from the stored energy history
   (hourly), the car's own energy (charger current × 230 V, recorder) taken out of use, Open-Meteo's sunlight (hourly,
   [OpenMeteoClient](Backend/App/Services/Energy/Auto/OpenMeteoClient.cs), `zone.home`'s location; none: last week's
-  solar alone), and Octopus's `planned_dispatches` (those slots priced at the cheap rate, battery may charge or hold
+  solar alone), and Octopus's `planned_dispatches` (a slot is priced at the cheap rate only once its dispatch is under way or starts within 30 minutes; battery may charge or hold
   but never discharge into the car). The solar model ([Forecasters.cs](Backend/App/Services/Energy/Auto/Forecasters.cs))
   won the backtest in `tools/ha/solar-backtest.cjs`: last week's solar per unit of sunlight × the sunlight forecast,
   today's rest corrected halfway towards how today has gone. The decision is recorded with cause `auto`, and the plan is
@@ -930,7 +983,8 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   time and `BuildSlotsWithCar` adds each slot's car energy to its use (divided by `AutoPlanner.LoadMargin` so the planned use
   holds exactly the car's kWh) and marks it `CarCharging`, so the battery is held, as the controller does while the car
   charges. It is priced as the slot is (not forced to the cheap rate as an Octopus dispatch is). In a slot a dispatch or a running charge
-  covers, that supplies only the flag and the cheap price (it adds no energy to use), so the window still adds its kWh once; a
+  covers, that supplies only the flag, and the cheap price only where a dispatch is imminent or the live rate is already cheap (a running
+  charge with no dispatch is billed at the day rate; it adds no energy to use), so the window still adds its kWh once; a
   dispatch outside every window still adds no car energy. **Only the projection reads them**: `GetPlanAsync`, the plan the controller
   follows, passes `includeExpectedCar: false`. Published per hour as `carKwh` (inside `loadKwh`), drawn as a separate Car bar. It is made at the end of
   `SetBatteryState` (so it can never delay a command), at most every 15 minutes, at once when the car starts or

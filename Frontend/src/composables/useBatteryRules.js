@@ -1,5 +1,5 @@
 // Battery zone-rule management with API persistence (localStorage fallback)
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, nextTick } from 'vue'
 import { batteryApi } from '../services/batteryApi.js'
 import { getHouseId } from '../utils/cookies.js'
 import { getCache, setCache } from '../utils/apiCache.js'
@@ -116,6 +116,10 @@ async function loadFromApi() {
     rules.value = loadFromLocalStorage()
     outsideZones.value = loadOutsideZonesFromCache()
   } finally {
+    // The watcher below flushes asynchronously, after this function has returned to its caller. Clearing the flag at once let it see
+    // `loading` as false, so every load was saved straight back (2026-12-04: ~150 "rules updated" lines an hour, each forcing a
+    // re-plan; and a failed load saved the empty fallback over the stored rules). Wait for that flush first.
+    await nextTick()
     loading.value = false
   }
 }
