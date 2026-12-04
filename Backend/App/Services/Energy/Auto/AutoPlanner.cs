@@ -171,19 +171,37 @@ public static class AutoPlanner
     /// <summary>The penalty is at least this share of the cheapest import in the plan, so it scales with the tariff (Flux's 15.5p night asks for more than Intelligent Go's 7.6p).</summary>
     public const double BelowTargetCheapestShare = 0.3;
 
+    /// <summary>The penalty is at least this much over the best profit the plan can make by selling a kWh and buying it back (<see cref="BelowTargetPenalty"/>).</summary>
+    public const double BelowTargetMarginPence = 1;
+
     /// <summary>
     /// What the plan counts as lost for each kWh it takes from the battery below the target (owner, 2026-12-04: the target is soft, "it is
     /// allowed to dip below if there's no alternative"). A decision cost only, never in the real cost. Why a penalty and not only a ban
-    /// on exporting below the target: with the band free, the plan would treat it as spare evening energy even where charge could be had
-    /// cheaply (skip a 7.6p top-up, export above the target at 12p), and on a flat price using charge beats keeping it by the quarter penny
-    /// <see cref="TerminalPencePerKwh"/> leaves, so it would sit at the floor all day. The penalty is above those, and far below the gap
-    /// that justifies a dip: tonight a kWh used at 35.6p instead of bought back at 7.6p is worth about 26p, so it dips; against a
-    /// price that is flat, or one only a few pence over the cheapest still to come, it does not. The cheapest import is what the battery
-    /// is next refilled at, so the penalty is the larger of <see cref="BelowTargetMinPence"/> and
-    /// <see cref="BelowTargetCheapestShare"/> of it: 2.3p on Intelligent Go, 4.7p on Flux.
+    /// on exporting below the target: with the band free, the plan would treat it as spare energy, and a dip would pay for itself in
+    /// three ways it must not. (1) On a flat price using charge beats keeping it by the quarter penny <see cref="TerminalPencePerKwh"/>
+    /// leaves, so it would sit at the floor all day. (2) A top-up at the cheapest rate would be skipped for the band. (3) **Selling the
+    /// band by substitution**: a kWh exported at 12p earns 11.4p and costs 8p to buy back at 7.6p, so the plan exported 0.55 kWh more
+    /// from 12 kWh and covered the last half hour before the night window from the band. The penalty is therefore the largest of:
+    /// <see cref="BelowTargetMinPence"/>; <see cref="BelowTargetCheapestShare"/> of the cheapest import (what the battery is next refilled
+    /// at: 2.3p on Intelligent Go, 4.7p on Flux); and the best profit the plan can make by exporting (outside a VPP event, whose
+    /// bonus is the owner's priority and may pay for a dip) and buying back, export x discharge efficiency less cheapest import over
+    /// charge efficiency, plus <see cref="BelowTargetMarginPence"/>: 4.4p on Intelligent Go (3.4 + 1), more on a tariff whose export
+    /// beats its night rate. All far below the gap that justifies a dip: tonight a kWh used at 35.6p instead of bought back at 7.6p
+    /// is worth about 26p, so it dips; against a price that is flat, or one a few pence over the cheapest still to come, it does not.
     /// </summary>
-    public static double BelowTargetPenalty(IReadOnlyList<AutoSlot> slots) =>
-        slots.Count == 0 ? BelowTargetMinPence : Math.Max(BelowTargetMinPence, BelowTargetCheapestShare * slots.Min(s => s.ImportPence));
+    public static double BelowTargetPenalty(IReadOnlyList<AutoSlot> slots, AutoBattery battery)
+    {
+        if (slots.Count == 0)
+        {
+            return BelowTargetMinPence;
+        }
+
+        double cheapest = slots.Min(s => s.ImportPence);
+        double exportMargin = slots.Where(s => !s.IsVppExport)
+            .Select(s => (s.ExportPence * battery.DischargeEfficiency) - (cheapest / battery.ChargeEfficiency)).DefaultIfEmpty(double.MinValue).Max();
+        return Math.Max(Math.Max(BelowTargetMinPence, BelowTargetCheapestShare * cheapest),
+            exportMargin == double.MinValue ? 0 : exportMargin + BelowTargetMarginPence);
+    }
 
     /// <summary>A small cost for changing action, so near-ties do not flip the inverter back and forth.</summary>
     public const double SwitchPence = 0.3;
@@ -250,7 +268,7 @@ public static class AutoPlanner
         // later export, bought it at the first chance rather than the last (2026-12-03, ProfitExportTests). Planned from a floor on a step,
         // there is nothing between, and self-use at the floor is the same as holding there. The walk forward below uses the real floor.
         // The same goes for the soft target (4.08 kWh at 20%): on a step, a battery sitting at it is not "below" it by 0.02 kWh.
-        double belowTargetPence = BelowTargetPenalty(slots);
+        double belowTargetPence = BelowTargetPenalty(slots, battery);
         double steppedTarget = battery.TargetKwh > battery.FloorKwh + 1e-9 ? Math.Ceiling((battery.TargetKwh / StepKwh) - 1e-9) * StepKwh : 0;
         AutoBattery stepped = battery with { FloorKwh = floorLevel * StepKwh, TargetKwh = steppedTarget };
 

@@ -162,12 +162,18 @@ public sealed class SoftTargetTests
     [TestMethod]
     public void AboveTheTarget_TheSameEnergyIsExported_AsWhenTheTargetWasTheFloor()
     {
-        // The band is not spare energy to sell: from 35% at 19:00 with a 12p export, total exports match the old plan's.
+        // The band is not spare energy to sell: a kWh exported at 12p earns 11.4p and costs 8p to buy back at 7.6p, so the 3.4p margin must not
+        // tempt the plan to export what would carry the house and then cover the last of the evening from the band. From 12 kWh at 19:00 (about
+        // 8 kWh above the target, the house needing about 5 to 23:30) total exports match the old plan's and the battery still ends the evening at the target.
         List<AutoSlot> slots = Tonight().Skip(2).ToList();
-        AutoPlan soft = AutoPlanner.Plan(slots, Soft(), 7.1, AutoAction.SelfUse);
-        AutoPlan hard = AutoPlanner.Plan(slots, Hard(), 7.1, AutoAction.SelfUse);
+        foreach (double start in new[] { 12, 16, 20 })
+        {
+            AutoPlan soft = AutoPlanner.Plan(slots, Soft(), start, AutoAction.SelfUse);
+            AutoPlan hard = AutoPlanner.Plan(slots, Hard(), start, AutoAction.SelfUse);
 
-        soft.Slots.Sum(s => s.ExportKwh).ShouldBe(hard.Slots.Sum(s => s.ExportKwh), 0.15);
+            soft.Slots.Sum(s => s.ExportKwh).ShouldBe(hard.Slots.Sum(s => s.ExportKwh), 0.15, $"start {start}");
+            soft.Slots.Where(s => s.Start < Start.AddHours(5.5)).Min(s => s.SocEndKwh).ShouldBeGreaterThanOrEqualTo(Target - 0.1, $"no dip before the night window (start {start})");
+        }
     }
 
     [TestMethod]
@@ -204,21 +210,20 @@ public sealed class SoftTargetTests
     [TestMethod]
     public void AVppEvent_ExportsOnlyDownToTheTarget_AsItAlwaysDid()
     {
-        // 15:00-16:00 event (112p) from 9 kWh: the plan exports, and stops at the target, not the floor. (The controller's own discharge
-        // overlay goes to the inverter's minimum, MinDischargePercent, whatever the Auto target: unchanged.)
-        DateTimeOffset noon = new(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
-        List<AutoSlot> slots = Enumerable.Range(0, 12).Select(i =>
-        {
-            DateTimeOffset at = noon.AddMinutes(30 * i);
-            return new AutoSlot(at, 0.5, 35.6, 12, 0, 0.5, at.Hour == 15, false, new SlotRule.Free());
-        }).ToList();
+        // A 15:00-16:00 event (112p) starting at 15:00 with 5.6 kWh (27%) and no time to charge first: 1.5 kWh above the target. The plan exports
+        // that and stops at the target, not the floor (the event could use the band's 1 kWh at 112p, but the target is what the event may take).
+        // The controller's own discharge overlay goes down to the inverter-minimum-based MinDischargePercent whatever the Auto target: unchanged.
+        DateTimeOffset three = new(2026, 12, 4, 15, 0, 0, TimeSpan.Zero);
+        List<AutoSlot> slots = Enumerable.Range(0, 2).Select(i =>
+            new AutoSlot(three.AddMinutes(30 * i), 0.5, 35.6, 12, 0, 0.2, true, false, new SlotRule.Free())).ToList();
 
-        AutoPlan soft = AutoPlanner.Plan(slots, Soft(), 9, AutoAction.SelfUse);
-        AutoPlan hard = AutoPlanner.Plan(slots, Hard(), 9, AutoAction.SelfUse);
+        // A 0.1 kW charger: an event slot is a very high export price, so with a normal one the plan buys at the peak rate inside the event to export it.
+        AutoPlan soft = AutoPlanner.Plan(slots, Soft() with { ChargeKw = 0.1 }, 5.6, AutoAction.SelfUse);
+        AutoPlan hard = AutoPlanner.Plan(slots, Hard() with { ChargeKw = 0.1 }, 5.6, AutoAction.SelfUse);
 
         soft.Slots.Where(s => s.Action == AutoAction.Export).ShouldNotBeEmpty();
-        soft.Slots.Where(s => s.Action == AutoAction.Export).ShouldAllBe(s => s.SocEndKwh >= Target - 0.1);
-        soft.Slots.Sum(s => s.ExportKwh).ShouldBe(hard.Slots.Sum(s => s.ExportKwh), 0.3);
+        soft.Slots[^1].SocEndKwh.ShouldBeGreaterThanOrEqualTo(Target - 0.1, "the event does not take the band");
+        soft.Slots.Sum(s => s.ExportKwh).ShouldBe(hard.Slots.Sum(s => s.ExportKwh), 0.1);
     }
 
     [TestMethod]
@@ -234,9 +239,20 @@ public sealed class SoftTargetTests
     [TestMethod]
     public void ThePenalty_ScalesWithTheTariff()
     {
-        AutoPlanner.BelowTargetPenalty(Tonight()).ShouldBe(7.6 * AutoPlanner.BelowTargetCheapestShare, 0.001, "7.6p: 30% of it, over the floor of 2p");
-        AutoPlanner.BelowTargetPenalty(Tonight().Select(s => s with { ImportPence = 15.5 + (s.ImportPence > 30 ? 20 : 0) }).ToList())
+        // Intelligent Go: 12p export x 0.95 less 7.6p / 0.95 is a 3.4p profit from selling and buying back, so the penalty is 4.4p.
+        AutoPlanner.BelowTargetPenalty(Tonight(), Soft()).ShouldBe(4.4, 0.001, "over the profit of selling the band's neighbour and buying it back");
+
+        // A 15.5p night with the same 12p export: nothing to make by exporting, so 30% of the cheapest import.
+        AutoPlanner.BelowTargetPenalty(Tonight().Select(s => s with { ImportPence = 15.5 + (s.ImportPence > 30 ? 20 : 0) }).ToList(), Soft())
             .ShouldBe(15.5 * AutoPlanner.BelowTargetCheapestShare, 0.001, "Flux's 15.5p night asks for more");
+
+        // A 30p export (Flux's peak) against the 15.5p night: a 12.2p profit, so the penalty follows it.
+        AutoPlanner.BelowTargetPenalty(Tonight(export: 30).Select(s => s with { ImportPence = 15.5 + (s.ImportPence > 30 ? 20 : 0) }).ToList(), Soft())
+            .ShouldBe((30 * 0.95) - (15.5 / 0.95) + AutoPlanner.BelowTargetMarginPence, 0.001);
+
+        // A VPP event's bonus is not counted: it may pay for a dip.
+        AutoPlanner.BelowTargetPenalty(Tonight().Select(s => s with { ExportPence = 112, IsVppExport = true }).ToList(), Soft())
+            .ShouldBe(AutoPlanner.BelowTargetCheapestShare * 7.6, 0.001);
     }
 
     // ----- The controller -----
