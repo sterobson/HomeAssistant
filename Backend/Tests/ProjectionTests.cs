@@ -146,16 +146,23 @@ public sealed class ProjectionTests
     }
 
     [TestMethod]
-    public void APlannedDispatch_MakesItsSlotsCarSlots_BilledAtTheCheapRate()
+    public void APlannedDispatch_MakesItsSlotsCarSlots_BilledAtTheCheapRateOnlyOnceItIsNear()
     {
-        DateTimeOffset start = new(2026, 12, 5, 14, 0, 0, TimeSpan.Zero);
+        DateTimeOffset start = new(2026, 12, 2, 12, 30, 0, TimeSpan.Zero);
 
+        // Starting within 30 minutes of now (12:10): counted as cheap (since 2026-12-04, only such a dispatch is).
         List<AutoSlot> slots = Build(Request(Noon), TimeZoneInfo.Utc, AutoPlanService.ProjectionDays, [(start, start.AddHours(1))]);
 
         List<AutoSlot> car = [.. slots.Where(s => s.CarCharging)];
         car.Select(s => s.Start).ShouldBe([start, start.AddMinutes(30)]);
         car.ShouldAllBe(s => s.ImportPence == 7.6);
         slots.Single(s => s.Start == start.AddHours(1)).ImportPence.ShouldBe(35.6);
+
+        // Three days out Octopus will have re-planned it many times: the slots are flagged (the battery is held) but not priced cheap.
+        DateTimeOffset far = new(2026, 12, 5, 14, 0, 0, TimeSpan.Zero);
+        List<AutoSlot> farSlots = Build(Request(Noon), TimeZoneInfo.Utc, AutoPlanService.ProjectionDays, [(far, far.AddHours(1))]);
+        farSlots.Where(s => s.CarCharging).Select(s => s.Start).ShouldBe([far, far.AddMinutes(30)]);
+        farSlots.Where(s => s.CarCharging).ShouldAllBe(s => s.ImportPence == 35.6);
     }
 
     [TestMethod]

@@ -62,6 +62,11 @@ public abstract record SlotRule
 /// The car would be charging here (an Octopus dispatch, a charge running now) but the app pauses it for this VPP export event
 /// (owner, 2026-12-03), so the slot is planned car-free and exports. Only for the reasons: <see cref="CarCharging"/> is false.
 /// </param>
+/// <param name="OctopusDispatch">A smart-charge dispatch Octopus has planned (or is running) covers this slot. Only for the reasons: the
+/// car flag also covers a charge running with no dispatch (the owner's own, or Super Eco following surplus), which Octopus is not
+/// charging and does not bill at the cheap rate (2026-12-04).</param>
+/// <param name="CarAbsorbsExport">The car is plugged in and its charger follows surplus (Hypervolt Eco or Super Eco), so a forced
+/// export here would be taken by the car and not reach the grid: the plan may not export or feed in first in this slot (2026-12-04).</param>
 /// <param name="BoostKwh">The energy the owner's usage boosts add in this slot (2026-12-02). Already inside <paramref name="LoadKwh"/>
 /// (divided by <see cref="AutoPlanner.LoadMargin"/> first, so the planned use holds exactly this much), kept apart so it can be
 /// shown and explained.</param>
@@ -70,7 +75,7 @@ public abstract record SlotRule
 /// <see cref="AutoPlanner.WithVppMargin"/>, 2026-12-03): planned as extra use, never shown as use.</param>
 public record AutoSlot(DateTimeOffset Start, double Hours, double ImportPence, double ExportPence, double SolarKwh, double LoadKwh,
     bool IsVppExport, bool CarCharging, SlotRule Rule, double BoostKwh = 0, double BoostTotalKwh = 0, double ReserveKwh = 0,
-    bool CarPaused = false);
+    bool CarPaused = false, bool OctopusDispatch = false, bool CarAbsorbsExport = false);
 
 /// <param name="SolarMargin">Forecast solar is planned as this share of itself.</param>
 /// <param name="LoadMargin">Forecast use is planned as this share of itself.</param>
@@ -493,6 +498,15 @@ public static class AutoPlanner
             return safe.Length > 0 ? safe : [AutoAction.Hold];
         }
 
+        // A charger that follows surplus (Hypervolt Eco, Super Eco) reads a forced export as solar and charges the car from it, so the
+        // export would go into the car (2026-12-04). Only where the plan is free: a battery rule, an owner's override and a VPP export event
+        // (where the car's charging is paused instead) command the export whatever the car does, and the plan shows that.
+        if (slot.CarAbsorbsExport && slot.Rule is SlotRule.Free && !slot.IsVppExport)
+        {
+            AutoAction[] kept = [.. actions.Where(a => a is not (AutoAction.Export or AutoAction.FeedIn))];
+            return kept.Length > 0 ? kept : [AutoAction.SelfUse];
+        }
+
         return actions;
     }
 
@@ -765,7 +779,10 @@ public static class AutoPlanner
             }
 
             case AutoAction.Charge when slot.CarCharging:
-                return $"Charging at {slot.ImportPence:F1}p while Octopus charges the car";
+                // Octopus only where a dispatch really covers the slot: a charge running with no dispatch is billed at the day rate (2026-12-04).
+                return slot.OctopusDispatch
+                    ? $"Charging at {slot.ImportPence:F1}p while Octopus charges the car"
+                    : $"Charging at {slot.ImportPence:F1}p while the car charges";
 
             case AutoAction.Charge:
             {
@@ -836,6 +853,11 @@ public static class AutoPlanner
                     if (slot.BoostKwh > 0)
                     {
                         return $"Self-use: the battery covers the house and your {BoostText(slot)}";
+                    }
+
+                    if (slot.CarAbsorbsExport && !slot.IsVppExport && slot.Rule is SlotRule.Free)
+                    {
+                        return "Self-use: the car is plugged in and its charger follows surplus, so an export would go into the car, not the grid";
                     }
 
                     return slot.Rule is SlotRule.OwnerOverride { NoExport: true } noExport

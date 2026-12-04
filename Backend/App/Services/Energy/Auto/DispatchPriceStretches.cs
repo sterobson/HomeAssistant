@@ -16,9 +16,10 @@ internal static class DispatchPriceStretches
     private const double SamePencePrice = 0.05;
 
     /// <summary>
-    /// The slots a planned dispatch overlaps and whose price <see cref="AutoPlanService.BuildSlotsWithCar"/> lowered because of it,
-    /// touching ones at the same price joined. Not a slot the owner's expected car windows or a charge already running marked as the
-    /// car (those keep the slot's own price), and not a dispatch inside the night window, which costs the same as without it.
+    /// The slots a planned dispatch overlaps, at the cheapest import (what Octopus bills while it charges the car), touching ones at the
+    /// same price joined. Not a charge running with no dispatch (billed at the day rate), and not a dispatch inside the night window,
+    /// which costs the same as without it. This is every dispatch Octopus has planned, near or far, although the plan itself counts only
+    /// one that is under way or starts within <see cref="AutoPlanService.DispatchCheapLead"/> as cheap.
     /// </summary>
     internal static List<DispatchPriceDto> From(AutoPlanRequest request, TimeZoneInfo zone, IReadOnlyList<AutoSlot> slots,
         IReadOnlyList<(DateTimeOffset Start, DateTimeOffset End)> dispatches)
@@ -31,6 +32,7 @@ internal static class DispatchPriceStretches
 
         List<PricePoint> prices = [.. request.Prices.OrderBy(p => p.At)];
         List<PricePoint>? published = request.PublishedPrices == null ? null : [.. request.PublishedPrices.OrderBy(p => p.At)];
+        double cheapest = prices.Count > 0 ? prices.Min(p => p.ImportPence) : 0;
         DateTimeOffset? lastEnd = null;
         double lastPrice = 0;
         foreach (AutoSlot slot in slots)
@@ -41,13 +43,17 @@ internal static class DispatchPriceStretches
                 continue;
             }
 
+            // The price Octopus would bill if the dispatch happens, not what the plan prices: the plan counts a dispatch as cheap only once
+            // it is under way or about to start (<see cref="AutoPlanService.DispatchCheapLead"/>), but the page shows every one Octopus has
+            // planned, since they are Octopus's plan (and disappear within seconds when Octopus withdraws them).
             double normal = AutoPlanService.PriceAt(prices, slot.Start, zone, published).Import;
-            if (slot.ImportPence >= normal - SamePencePrice)
+            double dispatchPrice = Math.Min(slot.ImportPence, Math.Min(normal, cheapest));
+            if (dispatchPrice >= normal - SamePencePrice)
             {
                 continue;
             }
 
-            if (lastEnd.HasValue && Math.Abs((slot.Start - lastEnd.Value).TotalSeconds) <= 1 && Math.Abs(slot.ImportPence - lastPrice) < SamePencePrice)
+            if (lastEnd.HasValue && Math.Abs((slot.Start - lastEnd.Value).TotalSeconds) <= 1 && Math.Abs(dispatchPrice - lastPrice) < SamePencePrice)
             {
                 stretches[^1].End = end.UtcDateTime.ToString("O");
             }
@@ -57,12 +63,12 @@ internal static class DispatchPriceStretches
                 {
                     Start = slot.Start.UtcDateTime.ToString("O"),
                     End = end.UtcDateTime.ToString("O"),
-                    ImportPence = Math.Round(slot.ImportPence, 2),
+                    ImportPence = Math.Round(dispatchPrice, 2),
                 });
             }
 
             lastEnd = end;
-            lastPrice = slot.ImportPence;
+            lastPrice = dispatchPrice;
         }
 
         return stretches;
