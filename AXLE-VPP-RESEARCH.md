@@ -164,7 +164,7 @@ app polling Axle itself rather than through HA's integration. What was learnt on
 - **Pay is on net export** in the event window (FoxESS forum reports): energy imported during it counts against.
 - **Measured from the recorder, 14 days to 2026-12-01:** grid export peaks at ~3.7 kW (the inverter's export limit,
   3680 W, binds even while the battery discharges at 8.4 kW). So a 1-hour event uses about 24% of the 20.4 kWh battery
-  plus house load. The inverter's self-use floor is 20% (`number.solax_inverter_selfuse_discharge_min_soc`).
+  plus house load. The inverter's self-use floor was 20% (`number.solax_inverter_selfuse_discharge_min_soc`); lowered to 15% on 2026-12-04.
 - **Answered 2026-12-02 (owner, both "yes"; how they found out was not recorded):** Axle does offer Self Dispatch for
   this SolaX inverter, and the owner can take part while staying on Intelligent Octopus Go. This supersedes the IOG
   blocker section above, which is kept as the research trail. Still to do: the owner generates the token in the Axle
