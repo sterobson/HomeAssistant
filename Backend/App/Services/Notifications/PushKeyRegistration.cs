@@ -24,7 +24,19 @@ public static class PushKeyRegistration
         // Push:SendKey in the config file still wins as an override.
         services.AddSingleton<PushKeyStore>();
         services.AddSingleton<IPushSendKeyProvider>(provider => provider.GetRequiredService<PushKeyStore>());
-        services.AddSingleton<PushKeyService>();
+        // A singleton on purpose (it starts once and lives as long as the process), so it must hold the process-wide SignalR
+        // connection and shutdown service, not the per-app-instance ones that are registered under the interfaces
+        // (HOME-ASSISTANT.md gotcha 58): the per-instance ones would be taken off when the instance that first asked is unloaded.
+        // The app registers the concrete process-wide classes; a test that registers only the interfaces gets those.
+        services.AddSingleton<PushKeyService>(provider => new PushKeyService(
+            provider.GetRequiredService<IPushKeyApiClient>(),
+            provider.GetRequiredService<IAppDecryptor>(),
+            provider.GetRequiredService<PushKeyStore>(),
+            (ISignalRConnectionService?)provider.GetService<SignalRConnectionService>() ?? provider.GetService<ISignalRConnectionService>(),
+            provider.GetRequiredService<WebSynchronisationConfiguration>(),
+            provider.GetRequiredService<TimeProvider>(),
+            provider.GetRequiredService<ILogger<PushKeyService>>(),
+            (IGracefulShutdownService?)provider.GetService<GracefulShutdownService>() ?? provider.GetRequiredService<IGracefulShutdownService>()));
         services.AddSingleton<IPushKeyRefresher>(provider => provider.GetRequiredService<PushKeyService>());
 
         services.AddHttpClient<IPushKeyApiClient, PushKeyApiClient>(ConfigureBaseAddress);

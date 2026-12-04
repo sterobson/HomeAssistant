@@ -1,5 +1,6 @@
 using Azure.Data.Tables;
 using HomeAssistant.Functions.Models;
+using HomeAssistant.Shared.Energy;
 using Microsoft.Extensions.Logging;
 
 namespace HomeAssistant.Functions.Services;
@@ -236,7 +237,16 @@ public class BatteryHistoryStorageService
         return simplified;
     }
 
-    public async Task ReplaceHistoryAsync(string houseId, string date, List<BatteryHistoryPoint> newPoints)
+    /// <summary>
+    /// Saves a day's points from a backfill. By default (<paramref name="mergeWithStored"/>) it <b>merges</b>: only the stored
+    /// points the new ones contradict or repeat are deleted (<see cref="BatteryHistoryMerge"/>), so the ten-minute readings the
+    /// app stores between the recorder's changes survive a backfill; every new point is then written, replacing a stored one
+    /// with the same time. With <paramref name="mergeWithStored"/> false it deletes every stored point of the day first, as it
+    /// always did, which is only for repairing a day that is known to be bad.
+    /// </summary>
+    /// <returns>How many stored points were kept and how many were deleted.</returns>
+    public async Task<(int Kept, int Deleted)> ReplaceHistoryAsync(
+        string houseId, string date, List<BatteryHistoryPoint> newPoints, bool mergeWithStored = true)
     {
         try
         {
@@ -250,26 +260,37 @@ public class BatteryHistoryStorageService
                 existingPoints.Add(point);
             }
 
-            // 2. Delete all existing points
-            if (existingPoints.Count > 0)
+            // 2. Delete the stored points the new ones replace (all of them, unless merging)
+            List<BatteryHistoryPoint> toDelete = existingPoints;
+            if (mergeWithStored)
             {
-                _logger.LogInformation("Deleting {Count} existing battery history points for {PartitionKey}",
-                    existingPoints.Count, partitionKey);
-                await DeletePointsAsync(existingPoints);
+                IReadOnlyList<int> indexes = BatteryHistoryMerge.StoredPointsToDelete(
+                    [.. existingPoints.Select(p => new BatteryHistoryMerge.Reading(p.RecordedAt, p.BatteryPercent))],
+                    [.. newPoints.Select(p => new BatteryHistoryMerge.Reading(p.RecordedAt, p.BatteryPercent))]);
+                toDelete = [.. indexes.Select(i => existingPoints[i])];
             }
 
-            // 3. Save all new points
+            if (toDelete.Count > 0)
+            {
+                _logger.LogInformation("Deleting {Count} of {Total} existing battery history points for {PartitionKey}",
+                    toDelete.Count, existingPoints.Count, partitionKey);
+                await DeletePointsAsync(toDelete);
+            }
+
+            // 3. Save all new points. An upsert, since a point of the same time may now still be there.
             foreach (BatteryHistoryPoint point in newPoints)
             {
                 point.PartitionKey = partitionKey;
                 point.RowKey = GenerateRowKey(point.RecordedAt);
                 point.HouseId = houseId;
                 point.Date = date;
-                await _tableClient.AddEntityAsync(point);
+                await _tableClient.UpsertEntityAsync(point, TableUpdateMode.Replace);
             }
 
-            _logger.LogInformation("Replaced battery history for {PartitionKey}: {OldCount} → {NewCount} points",
-                partitionKey, existingPoints.Count, newPoints.Count);
+            int kept = existingPoints.Count - toDelete.Count;
+            _logger.LogInformation("{Mode} battery history for {PartitionKey}: {OldCount} stored ({Kept} kept) + {NewCount} new points",
+                mergeWithStored ? "Merged" : "Replaced", partitionKey, existingPoints.Count, kept, newPoints.Count);
+            return (kept, toDelete.Count);
         }
         catch (Exception ex)
         {

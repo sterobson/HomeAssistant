@@ -54,7 +54,11 @@ try
                 .AddHomeAssistantGenerated()
                 // Every command the app sends is retried later if Home Assistant answers with an error (HOME-ASSISTANT.md gotcha 24).
                 .AddServiceCallRetries()
-                .AddSingleton<IGracefulShutdownService, GracefulShutdownService>()
+                // The process-wide shutdown service, and the one each app instance sees: its token also stops when NetDaemon
+                // unloads the instance, so a reload leaves no background loop of the old one behind (HOME-ASSISTANT.md gotcha 58).
+                // Everything scoped takes IGracefulShutdownService; only code outside a scope (the SignalR connection) takes the concrete one.
+                .AddSingleton<GracefulShutdownService>()
+                .AddScoped<IGracefulShutdownService, AppScopeShutdownService>()
                 .AddConfiguration<OctopusConfiguration>(context, "Octopus")
                 .AddScoped<OctopusReader>()
                 .AddScoped<IHomeAssistantImportRates, HomeAssistantImportRates>()
@@ -96,17 +100,20 @@ try
                     }
                 });
 
-            services.AddSingleton<ISignalRConnectionService>(serviceProvider =>
+            // One connection for the process. Each app instance sees it through its own facade, which takes off the handlers
+            // that instance registered when NetDaemon unloads it (HOME-ASSISTANT.md gotcha 58).
+            services.AddSingleton<SignalRConnectionService>(serviceProvider =>
                 {
                     IHttpClientFactory httpClientFactory = serviceProvider.GetRequiredService<IHttpClientFactory>();
                     HttpClient httpClient = httpClientFactory.CreateClient("SignalR");
-                    IGracefulShutdownService shutdownService = serviceProvider.GetRequiredService<IGracefulShutdownService>();
+                    GracefulShutdownService shutdownService = serviceProvider.GetRequiredService<GracefulShutdownService>();
                     return new SignalRConnectionService(
                         serviceProvider.GetRequiredService<ILogger<SignalRConnectionService>>(),
                         serviceProvider.GetRequiredService<WebSynchronisationConfiguration>(),
                         httpClient,
                         shutdownService.ShutdownToken);
                 });
+            services.AddScoped<ISignalRConnectionService, AppScopedSignalRConnection>();
 
             services
                 .AddHttpClient<IScheduleApiClient, ScheduleApiClient>((serviceProvider, client) =>

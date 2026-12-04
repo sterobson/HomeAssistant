@@ -850,8 +850,16 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   **Rule (owner, 2026-12-03: "historic data that's verified to be good shouldn't be wiped"): a backfill never replaces a stored day with less**
   ([StoredHistoryRules](Backend/App/Services/Energy/StoredHistoryRules.cs), pinned by `PricingBackfillTests`). Before posting a day's prices the
   backfill GETs what is stored and replaces it only if it is empty, holds a price of 0, or the rebuilt day has at least as many points (extra stored
-  points are dispatch dips or cheap windows a rebuild cannot see); before `battery-history-replace` (which deletes every point of the day first) it reads
-  the stored times and replaces only if the recorder-built day reaches back to the stored day's start; a failed read replaces nothing. Energy history
+  points are dispatch dips or cheap windows a rebuild cannot see); before `battery-history-replace` it reads
+  the stored times and replaces only if the recorder-built day reaches back to the stored day's start; a failed read replaces nothing.
+  **That endpoint now merges** (2026-12-04, built, not deployed; HOME-ASSISTANT.md gotcha 57): it used to delete every point of the day first, and the recorder
+  holds only changes, so every restart wiped the app's ten-minute readings and the page showed an hour-long gap (2026-12-03, 17:35). Now `BatteryHistoryMerge`
+  (pure, in `Shared`, linked into Functions) deletes only stored points the recorder's points repeat (same level within 10 s) or contradict (fit neither the level
+  held nor the line between neighbours); `?mode=replace` is the old behaviour. Days already wiped are not restored. **Also (gotcha 58):** after Home Assistant
+  drops its connection NetDaemon loads new apps in the same process, and anything that watched only the process-wide shutdown token or sat on the shared
+  `SignalRConnectionService` kept running as a ghost. `IGracefulShutdownService` and `ISignalRConnectionService` are now scoped per app instance
+  (`AppScopeShutdownService`, `AppScopedSignalRConnection`): a new background loop must watch `IGracefulShutdownService.ShutdownToken` (the instance's), never
+  the process one, and a `System.Threading.Timer` must check it too. `RetryingHaContext` sends nothing once disposed. Energy history
   needs no rule (its replace is a per-hour upsert). Audit 2026-12-03: only `energypricehistory` was ever damaged; hourly energy and battery history for
   31 Oct to 23 Nov are complete on both houses. Any new backfill or re-push of stored history must go through the same kind of check. **Deploy: the app only.**
 - **Outside zones: what the battery does where no zone covers** (owner, 2026-12-02: "Auto will be the default"; built,

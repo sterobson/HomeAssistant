@@ -37,6 +37,7 @@ internal class BatteryRulesPersistenceService : IBatteryRulesPersistenceService
     private const string _storageFileName = "battery-zone-rules.json";
     private static readonly Random _jitterRandom = new();
 
+    private readonly CancellationToken _shutdownToken;
     private BatteryZoneRules? _cachedRules;
     private Timer? _periodicRefreshTimer;
 
@@ -53,8 +54,12 @@ internal class BatteryRulesPersistenceService : IBatteryRulesPersistenceService
         _configuration = configuration;
         _apiClient = apiClient;
         _signalRConnection = signalRConnection;
+        _shutdownToken = shutdownService.ShutdownToken;
 
-        shutdownService.ShutdownToken.Register(() =>
+        // This token also stops when the app instance is unloaded (a reload after Home Assistant's connection dropped), and
+        // the timer re-arms itself every hour, so without both of these the old instance kept refreshing the rules and
+        // telling its battery controller to run a pass (HOME-ASSISTANT.md gotcha 58).
+        _shutdownToken.Register(() =>
         {
             _periodicRefreshTimer?.Dispose();
             _logger.LogDebug("Battery rules periodic refresh timer disposed due to shutdown");
@@ -112,12 +117,22 @@ internal class BatteryRulesPersistenceService : IBatteryRulesPersistenceService
 
     private void ScheduleNextPeriodicRefresh()
     {
+        if (_shutdownToken.IsCancellationRequested)
+        {
+            return;
+        }
+
         int jitterSeconds = _jitterRandom.Next(-30, 31);
         TimeSpan interval = TimeSpan.FromHours(1) + TimeSpan.FromSeconds(jitterSeconds);
         _logger.LogDebug("Next periodic battery rules refresh in {Interval}", interval);
 
         _periodicRefreshTimer = new Timer(async _ =>
         {
+            if (_shutdownToken.IsCancellationRequested)
+            {
+                return;
+            }
+
             _logger.LogDebug("Performing periodic battery rules refresh");
             bool success = await RefreshRulesFromApiAsync();
 

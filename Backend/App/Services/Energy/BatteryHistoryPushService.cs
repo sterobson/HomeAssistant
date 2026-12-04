@@ -7,6 +7,7 @@ namespace HomeAssistant.Services.Energy;
 internal class BatteryHistoryPushService
 {
     private static readonly TimeSpan MaxPushInterval = TimeSpan.FromMinutes(10);
+    internal static readonly TimeSpan FailedPushRetryDelay = TimeSpan.FromMinutes(1);
 
     private readonly IHomeBattery _homeBattery;
     private readonly IBatteryHistoryApiClient _historyApiClient;
@@ -91,7 +92,14 @@ internal class BatteryHistoryPushService
 
                 _logger.LogDebug("No battery push in {Minutes} minutes, pushing current state",
                     (int)(_timeProvider.GetUtcNow() - _lastPushTime).TotalMinutes);
-                await PushBatteryStateAsync(currentPercent.Value);
+                if (!await PushBatteryStateAsync(currentPercent.Value))
+                {
+                    // A failed push leaves the last push time where it was, so the interval above is already over and the loop
+                    // would try again at once, for as long as the API is down. Try again in a minute instead: still well inside
+                    // the ten minutes the page expects a reading in.
+                    try { await Task.Delay(FailedPushRetryDelay, shutdownToken); }
+                    catch (TaskCanceledException) { break; }
+                }
             }
             catch (Exception ex)
             {
@@ -115,12 +123,12 @@ internal class BatteryHistoryPushService
         await PushBatteryStateAsync(newPercent.Value);
     }
 
-    private async Task PushBatteryStateAsync(double percent)
+    private async Task<bool> PushBatteryStateAsync(double percent)
     {
         if (string.IsNullOrEmpty(_configuration.HouseId))
         {
             _logger.LogWarning("Cannot push battery state - HouseId not configured");
-            return;
+            return false;
         }
 
         try
@@ -134,10 +142,12 @@ internal class BatteryHistoryPushService
                 _delayCts = new CancellationTokenSource();
             }
             _logger.LogDebug("Pushed battery state {Percent}% for date {Date}", percent, date);
+            return true;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error pushing battery state");
+            return false;
         }
     }
 }

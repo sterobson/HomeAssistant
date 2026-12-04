@@ -239,7 +239,11 @@ public class BatteryHistoryFunctions
                 RecordedAt = p.RecordedAtUtc
             }).ToList();
 
-            await _historyService.ReplaceHistoryAsync(houseId, date, historyPoints);
+            // The default merges (the ten-minute readings the app stored between the recorder's changes survive: see
+            // BatteryHistoryMerge); mode=replace deletes the day first, for repairing one that is known to be bad.
+            bool merge = !(req.Query.TryGetValue("mode", out StringValues modeStr)
+                && string.Equals(modeStr.ToString(), "replace", StringComparison.OrdinalIgnoreCase));
+            (int kept, int deleted) = await _historyService.ReplaceHistoryAsync(houseId, date, historyPoints, merge);
 
             // Broadcast replacement notification
             try
@@ -255,7 +259,7 @@ public class BatteryHistoryFunctions
                 _logger.LogError(ex, "Failed to send SignalR message for battery-history-replaced to house {HouseId}", houseId);
             }
 
-            return new OkObjectResult(new { success = true, pointCount = historyPoints.Count });
+            return new OkObjectResult(new { success = true, pointCount = historyPoints.Count, keptStoredCount = kept, deletedStoredCount = deleted, merged = merge });
         }
         catch (JsonException ex)
         {

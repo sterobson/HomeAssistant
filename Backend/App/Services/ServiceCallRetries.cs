@@ -226,12 +226,22 @@ internal sealed class ServiceCallRetrier
 /// </summary>
 internal sealed class RetryingHaContext(IHaContext inner, ServiceCallRetrier retrier) : IHaContext, IConfirmedServiceCaller, IAsyncDisposable
 {
+    private volatile bool _disposed;
+
     /// <summary>
     /// The container disposes only what the factory returned, so the wrapped context (NetDaemon's is
     /// IAsyncDisposable, and holds the app's subscriptions) is disposed from here.
+    ///
+    /// After this, <b>no command goes out through this context</b>. NetDaemon's own context throws once it is disposed, but
+    /// commands here go through the shared <see cref="ServiceCallRetrier"/> and the runner's current connection, which a
+    /// disposed instance could still reach, so an instance NetDaemon had unloaded and something still held (a background loop,
+    /// a SignalR handler) could move the boiler, the valves or the inverter beside the instance that replaced it
+    /// (HOME-ASSISTANT.md gotcha 58). Reads still work, as in NetDaemon's: they come from a cache shared by every instance.
     /// </summary>
     public async ValueTask DisposeAsync()
     {
+        _disposed = true;
+
         if (inner is IAsyncDisposable asyncDisposable)
         {
             await asyncDisposable.DisposeAsync();
@@ -250,11 +260,18 @@ internal sealed class RetryingHaContext(IHaContext inner, ServiceCallRetrier ret
 
     public IReadOnlyList<Entity> GetAllEntities() => inner.GetAllEntities();
 
-    public void CallService(string domain, string service, ServiceTarget? target = null, object? data = null) =>
+    public void CallService(string domain, string service, ServiceTarget? target = null, object? data = null)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
         _ = retrier.Send(new ServiceCall(domain, service, target, data));
+    }
 
     public Task<bool> CallServiceConfirmedAsync(string domain, string service, ServiceTarget? target = null, object? data = null) =>
-        retrier.SendOnceAsync(new ServiceCall(domain, service, target, data));
+        _disposed ? Task.FromResult(false) : retrier.SendOnceAsync(new ServiceCall(domain, service, target, data));
 
     public Task<JsonElement?> CallServiceWithResponseAsync(string domain, string service, ServiceTarget? target = null, object? data = null) =>
         inner.CallServiceWithResponseAsync(domain, service, target, data);

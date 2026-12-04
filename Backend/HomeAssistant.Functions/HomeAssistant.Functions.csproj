@@ -39,6 +39,7 @@
     <Compile Include="..\App\Shared\Energy\ForecastTuningDto.cs" Link="Shared\Energy\ForecastTuningDto.cs" />
     <Compile Include="..\App\Shared\Energy\BatteryHealthDto.cs" Link="Shared\Energy\BatteryHealthDto.cs" />
     <Compile Include="..\App\Shared\Energy\BatteryHealthSummarizer.cs" Link="Shared\Energy\BatteryHealthSummarizer.cs" />
+    <Compile Include="..\App\Shared\Energy\BatteryHistoryMerge.cs" Link="Shared\Energy\BatteryHistoryMerge.cs" />
     <Compile Include="..\App\Shared\Energy\TariffWhatIfDto.cs" Link="Shared\Energy\TariffWhatIfDto.cs" />
   </ItemGroup>
 

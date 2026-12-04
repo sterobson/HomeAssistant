@@ -38,7 +38,7 @@ internal class SignalRConnectionService : ISignalRConnectionService
     private readonly HttpClient _httpClient;
     private readonly CancellationToken _shutdownToken;
     private readonly SemaphoreSlim _startLock = new(1, 1);
-    private readonly List<Action<HubConnection>> _handlerRegistry = new();
+    private readonly List<HandlerRegistration> _handlerRegistry = new();
     private readonly object _handlerLock = new();
 
     private static readonly int[] ReconnectBackoffSeconds = [5, 10, 30, 60];
@@ -61,24 +61,89 @@ internal class SignalRConnectionService : ISignalRConnectionService
         _shutdownToken = shutdownToken;
     }
 
-    public void On<T>(string methodName, Func<T, Task> handler)
+    /// <summary>How many handlers are registered (for tests: a reload must not leave the old instance's behind).</summary>
+    internal int RegisteredHandlerCount
     {
-        Action<HubConnection> registrationAction = hub => hub.On(methodName, handler);
+        get
+        {
+            lock (_handlerLock)
+            {
+                return _handlerRegistry.Count;
+            }
+        }
+    }
+
+    /// <summary>How many <see cref="ConnectionRestored"/> subscribers there are (for tests).</summary>
+    internal int ConnectionRestoredHandlerCount => ConnectionRestored?.GetInvocationList().Length ?? 0;
+
+    public void On<T>(string methodName, Func<T, Task> handler) => AddHandler(methodName, handler);
+
+    /// <summary>
+    /// Registers a handler like <see cref="On{T}"/> and returns what removes it again, from the registry and from the live
+    /// connection. The per-app facade (<see cref="AppScopedSignalRConnection"/>) disposes these when the app instance
+    /// that registered them is unloaded: this connection is shared by every instance NetDaemon creates, so without removal
+    /// each in-process reload left the old instance's handlers answering every message too (HOME-ASSISTANT.md gotcha 58).
+    /// </summary>
+    internal IDisposable AddHandler<T>(string methodName, Func<T, Task> handler)
+    {
+        HandlerRegistration registration = new(hub => hub.On(methodName, handler));
 
         lock (_handlerLock)
         {
             // Always store in the permanent registry
-            _handlerRegistry.Add(registrationAction);
+            _handlerRegistry.Add(registration);
 
             if (_hubConnection != null)
             {
                 // Connection already exists — also register directly
-                registrationAction(_hubConnection);
+                registration.Attach(_hubConnection);
                 _logger.LogDebug("Registered handler for '{MethodName}' on live connection", methodName);
             }
             else
             {
                 _logger.LogDebug("Queued handler for '{MethodName}' (connection not yet established)", methodName);
+            }
+        }
+
+        return new RemoveHandler(this, registration);
+    }
+
+    private void Remove(HandlerRegistration registration)
+    {
+        lock (_handlerLock)
+        {
+            _handlerRegistry.Remove(registration);
+            registration.Detach();
+        }
+    }
+
+    /// <summary>One handler, kept so it can be put on each new hub connection and taken off again.</summary>
+    private sealed class HandlerRegistration(Func<HubConnection, IDisposable> register)
+    {
+        private IDisposable? _live;
+
+        public void Attach(HubConnection hub)
+        {
+            _live?.Dispose();
+            _live = register(hub);
+        }
+
+        public void Detach()
+        {
+            _live?.Dispose();
+            _live = null;
+        }
+    }
+
+    private sealed class RemoveHandler(SignalRConnectionService owner, HandlerRegistration registration) : IDisposable
+    {
+        private int _removed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _removed, 1) == 0)
+            {
+                owner.Remove(registration);
             }
         }
     }
@@ -141,9 +206,9 @@ internal class SignalRConnectionService : ISignalRConnectionService
             lock (_handlerLock)
             {
                 _hubConnection = hub;
-                foreach (Action<HubConnection> register in _handlerRegistry)
+                foreach (HandlerRegistration registration in _handlerRegistry)
                 {
-                    register(hub);
+                    registration.Attach(hub);
                 }
             }
 
@@ -310,9 +375,9 @@ internal class SignalRConnectionService : ISignalRConnectionService
                     lock (_handlerLock)
                     {
                         _hubConnection = newHub;
-                        foreach (Action<HubConnection> register in _handlerRegistry)
+                        foreach (HandlerRegistration registration in _handlerRegistry)
                         {
-                            register(newHub);
+                            registration.Attach(newHub);
                         }
                     }
 
@@ -389,5 +454,105 @@ internal class SignalRConnectionService : ISignalRConnectionService
         response.EnsureSuccessStatusCode();
 
         _logger.LogDebug("Successfully added connection to SignalR group for house {HouseId}", _configuration.HouseId);
+    }
+}
+
+/// <summary>
+/// The SignalR connection as one app instance sees it. The real connection is one for the whole process and outlives
+/// NetDaemon's app instances: when Home Assistant's connection drops, NetDaemon unloads every app and loads fresh ones in
+/// the same process, and a handler an unloaded instance registered stayed on the shared connection for good, answering every
+/// later message with a controller that was supposed to be gone (a "schedules updated" message ran the heating twice, the
+/// hourly rules refresh ran the battery controller twice; 2026-12-03 after the 17:35 reload, HOME-ASSISTANT.md gotcha 58).
+/// This facade is registered per scope, remembers what its instance registered and takes all of it off when the scope is
+/// disposed. A message that arrives in the moment between the scope being disposed and the handler going is ignored.
+/// </summary>
+internal sealed class AppScopedSignalRConnection(SignalRConnectionService inner) : ISignalRConnectionService, IDisposable
+{
+    private readonly object _lock = new();
+    private readonly List<IDisposable> _handlers = [];
+    private readonly List<Func<Task>> _restoredHandlers = [];
+    private volatile bool _disposed;
+
+    public event Func<Task>? ConnectionRestored
+    {
+        add
+        {
+            if (value == null)
+            {
+                return;
+            }
+
+            lock (_lock)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                _restoredHandlers.Add(value);
+            }
+
+            inner.ConnectionRestored += value;
+        }
+        remove
+        {
+            if (value == null)
+            {
+                return;
+            }
+
+            lock (_lock)
+            {
+                _restoredHandlers.Remove(value);
+            }
+
+            inner.ConnectionRestored -= value;
+        }
+    }
+
+    public Task StartAsync() => inner.StartAsync();
+
+    public void On<T>(string methodName, Func<T, Task> handler)
+    {
+        Func<T, Task> guarded = message => _disposed ? Task.CompletedTask : handler(message);
+
+        lock (_lock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _handlers.Add(inner.AddHandler(methodName, guarded));
+        }
+    }
+
+    public void Dispose()
+    {
+        List<IDisposable> handlers;
+        List<Func<Task>> restored;
+        lock (_lock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            handlers = [.. _handlers];
+            restored = [.. _restoredHandlers];
+            _handlers.Clear();
+            _restoredHandlers.Clear();
+        }
+
+        foreach (IDisposable handler in handlers)
+        {
+            handler.Dispose();
+        }
+
+        foreach (Func<Task> handler in restored)
+        {
+            inner.ConnectionRestored -= handler;
+        }
     }
 }

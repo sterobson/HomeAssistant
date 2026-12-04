@@ -59,7 +59,8 @@ internal static class StoredHistoryRules
     }
 
     /// <summary>
-    /// Whether a battery history built from the recorder may replace the stored day (the Functions endpoint deletes every stored point first).
+    /// Whether a battery history built from the recorder may be saved over the stored day (the Functions endpoint merges: it drops only the
+    /// stored points the replacement repeats or contradicts, <c>BatteryHistoryMerge</c>, so the app's ten-minute readings survive).
     /// <paramref name="storedTimes"/> is null when it could not be read. The replacement must reach back to where the stored day begins (within
     /// <see cref="BatteryHistoryStartTolerance"/>): a recorder that has lost the start of a day (it keeps about ten days) would otherwise
     /// replace a whole day with its tail. Where the replacement ends is not judged: the charge only changes now and then, so the recorder's last

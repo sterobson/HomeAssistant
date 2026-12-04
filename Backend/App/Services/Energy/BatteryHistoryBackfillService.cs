@@ -255,8 +255,8 @@ internal class BatteryHistoryBackfillService
                 .ToList();
         }
 
-        // The Functions app deletes every stored point of the day before it saves these, so a day the recorder has lost the start of
-        // (it keeps about ten days) must not replace a fuller one with its tail (StoredHistoryRules).
+        // The Functions app merges these into the stored day (it keeps the app's ten-minute readings: HOME-ASSISTANT.md gotcha 57), but a
+        // day the recorder has lost the start of (it keeps about ten days) must still not be replaced by its tail (StoredHistoryRules).
         List<DateTimeOffset>? storedTimes = await _historyApiClient.GetStoredBatteryHistoryTimesAsync(houseId, date);
         if (!StoredHistoryRules.BatteryHistoryMayReplace(storedTimes, [.. backfillPoints.Select(p => p.RecordedAtUtc)], out string historyReason))
         {
