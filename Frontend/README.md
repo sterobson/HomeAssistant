@@ -546,18 +546,18 @@ added to the event's energy and cut to a full battery; Auto was not following it
 
 **Auto zones and the Auto plan** (built 2026-12-01, backend not yet live). A battery rule's `action` is `import`,
 `export` or **`auto`**: inside an Auto zone the NetDaemon app plans the battery itself, and `targetPercent` is the
-floor it keeps ("Target", 20% for a new one) and `neverBelowPercent` ("Never below", 15% for a new one, 0 is off, never more than the target: the slider stops there
-and lowering the target lowers it; under it the app charges the battery from the grid back up to the target, CLAUDE.md "An Auto zone has a Target % and a Never below %",
-built 2026-12-04, not deployed); `rateMode` means nothing for it (hidden in the editor, saved as it
+charge it aims to stay at or above ("Target", 20% for a new one; **soft**: the plan dips below it only where there is no alternative, such as covering the house through the evening peak instead of buying at 35.6p) and `neverBelowPercent` ("Never below", 15% for a new one, 0 is off, never more than the target: the slider stops there
+and lowering the target lowers it; it is the **hard floor** the plan never goes under, and under it the app charges the battery from the grid back up to the target, CLAUDE.md "An Auto zone has a Target % and a Never below %",
+built 2026-12-04, soft target built and tested with fakes the same day, not deployed; the editor's text under each slider says which is which, and the zones list's "Outside zones" help says so too); `rateMode` means nothing for it (hidden in the editor, saved as it
 was). A manual zone overlapping an Auto zone wins over it, so the zone rules in
 [utils/batteryZones.js](src/utils/batteryZones.js) (tested; `useBatteryRules` re-exports `isMinuteInZone` and uses its
 `hasOverlap`) never count an overlap with an Auto zone, a click opens the manual zone before the Auto one around it,
 and drag-to-create and the smart selection fit around manual zones only (so to add a zone inside an all-day Auto zone,
 drag across it; a click opens the Auto zone). Since the chart cannot start a zone on top of manual ones, an Auto zone
 is added from the zones list (**Add auto zone**: 00:00 to 00:00, which resolves to the whole day here and in the app's
-`BatteryZoneResolver`, keeping at least 20%). On the chart an Auto zone is drawn first, in `--color-auto` (a fixed
-indigo in `index.html`, never red or green), as a wash that is stronger below its floor line, labelled "Auto, keeps at
-least 20%", with no arrow ([utils/batteryZonesCanvas.js](src/utils/batteryZonesCanvas.js), smoke-tested), and
+`BatteryZoneResolver`, aiming for 20%). On the chart an Auto zone is drawn first, in `--color-auto` (a fixed
+indigo in `index.html`, never red or green), as a wash that is stronger below its target line (the soft target: the plan may
+dip below it, down to Never below, which the chart does not draw), labelled "Auto, target 20%" (its short form "Auto ≥ 20%" is the aim, not a promise), with no arrow ([utils/batteryZonesCanvas.js](src/utils/batteryZonesCanvas.js), smoke-tested), and
 it never starts a manual zone's trajectory. The zones list labels and colours it the same way. `GET battery-plan` also
 carries the plan's `slots` (every half hour from now to the end of tomorrow), read by `normaliseAutoPlan` in
 [utils/autoPlan.js](src/utils/autoPlan.js) (tested, GMT and BST days and midnight), separately from the VPP lines.
@@ -583,7 +583,7 @@ would reset a saved self-use), except until they have come from the API, the cac
 leaves them out, and the Functions app keeps what is stored), and reverts it with the rules when a save fails. **A load is never saved back**
 (fixed 2026-12-04): the watcher that auto-saves flushes after `loadFromApi` returns, so the load waits `nextTick()` before clearing its `loading` flag;
 before that every load re-posted the rules, and a failed load posted the empty fallback over the stored ones (`useBatteryRules.test.js`, against a mocked API). On the Battery % chart the gaps are drawn
-as Auto zones marked "Auto (default), keeps at least N%" (falling back to "Auto (default) ≥ N%" and then "Auto ≥ N%"
+as Auto zones marked "Auto (default), target N%" (falling back to "Auto (default) ≥ N%" and then "Auto ≥ N%"
 as the stretch narrows): `uncoveredZones` in [utils/batteryZones.js](src/utils/batteryZones.js) (tested) is the
 complement of every zone, a drawn Auto zone included (it keeps its own minimum), as stand-in zones with `isDefault`.
 They are **drawn only**: the chart's click, hover, drag and smart-selection still read `props.zones`, so clicking a gap

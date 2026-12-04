@@ -32,11 +32,11 @@
         </button>
       </div>
 
-      <!-- What the battery does at times no zone covers: the inverter's own self-use, or Auto keeping at least N%
+      <!-- What the battery does at times no zone covers: the inverter's own self-use, or Auto aiming for a target and never going below a lower level
            (owner, 2026-12-02; Auto is the default). Saved with the rules. -->
       <div class="outside-zones" data-testid="outside-zones" role="radiogroup" aria-labelledby="outside-zones-title">
         <div id="outside-zones-title" class="outside-zones-title">Outside zones</div>
-        <p class="outside-zones-help">What the battery does at times no zone covers.</p>
+        <p class="outside-zones-help">What the battery does at times no zone covers. Auto aims to stay at or above its target, and goes lower only when there is no alternative, never below the lower level.</p>
         <label class="outside-choice" :class="{ selected: behaviour === 'selfUse' }">
           <input type="radio" name="outside-zones" value="selfUse" :checked="behaviour === 'selfUse'" @change="choose('selfUse')" />
           <span class="outside-choice-text">Self-use</span>
@@ -53,7 +53,7 @@
               :min="MIN_PERCENT_RANGE.min"
               :max="MIN_PERCENT_RANGE.max"
               step="1"
-              aria-label="Target charge for Auto outside zones, in percent"
+              aria-label="Target charge for Auto outside zones, in percent: what it aims to keep, which it may dip below when there is no alternative"
               data-testid="outside-min-percent"
               @change="commitMin"
               @keydown.enter.prevent="commitMin"
@@ -70,7 +70,7 @@
               :min="MIN_PERCENT_RANGE.min"
               :max="MIN_PERCENT_RANGE.max"
               step="1"
-              aria-label="Never below charge for Auto outside zones, in percent: under it the battery is charged from the grid"
+              aria-label="Never below charge for Auto outside zones, in percent: the plan never goes lower, and under it the battery is charged from the grid"
               data-testid="outside-never-below-percent"
               @change="commitNeverBelow"
               @keydown.enter.prevent="commitNeverBelow"

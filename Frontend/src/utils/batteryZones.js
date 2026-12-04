@@ -2,9 +2,10 @@
 // apart from the composable so they can be tested: it loads cookies, local storage and the API when imported.
 //
 // A zone's action is "import" (charge to the target), "export" (discharge to the target) or, since 2026-12-01,
-// "auto": the NetDaemon app plans the battery itself inside the zone, and `targetPercent` is the floor it keeps
-// ("Target N%"); `neverBelowPercent` ("Never below N%", since 2026-12-04) is the charge under which the app charges
-// the battery from the grid, back up to the target, whatever the plan says. A manual import or export zone that overlaps an Auto zone wins over it, so Auto zones may
+// "auto": the NetDaemon app plans the battery itself inside the zone, and `targetPercent` is the charge it aims to stay
+// at or above ("Target N%"; soft since 2026-12-04: the plan dips below it only when there is no alternative);
+// `neverBelowPercent` ("Never below N%", since 2026-12-04) is the hard floor: the plan never goes lower, and under it the app
+// charges the battery from the grid, back up to the target, whatever the plan says. A manual import or export zone that overlaps an Auto zone wins over it, so Auto zones may
 // overlap manual ones; two manual zones still may not overlap.
 
 export const ZONE_ACTIONS = ['import', 'export', 'auto']
@@ -148,7 +149,7 @@ export function zonesInDrawOrder(zones) {
 
 // ---------------------------------------------------------------------------------------------------------------------
 // What happens outside the zones (owner, 2026-12-02). Times no zone covers are either left to the inverter's self-use or
-// planned by Auto, which keeps at least a chosen charge. Auto is the default. The state is { behaviour: 'auto' |
+// planned by Auto, which aims to keep a chosen charge. Auto is the default. The state is { behaviour: 'auto' |
 // 'selfUse', autoMinPercent } here, and { defaultBehaviour, defaultAutoMinPercent } in the rules blob next to `rules`
 // (the NetDaemon app reads the same two fields; a missing value means Auto at 20%, on both sides).
 // ---------------------------------------------------------------------------------------------------------------------

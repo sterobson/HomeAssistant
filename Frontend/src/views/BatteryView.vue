@@ -1356,7 +1356,7 @@ function handleCreateZone({ startMinutes, endMinutes, suggestedAction, suggested
 }
 
 // From the zones list: a new Auto zone, all day by default (00:00 to 00:00, which resolves to the whole day here and
-// in the app's BatteryZoneResolver alike), keeping at least 20%. No overlap check: an Auto zone may cover manual ones.
+// in the app's BatteryZoneResolver alike), aiming for 20%. No overlap check: an Auto zone may cover manual ones.
 function handleAddAutoZone() {
   modalStartMinutes.value = 0
   modalEndMinutes.value = 0
