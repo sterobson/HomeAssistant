@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
-  dispatchOverlayPoints,
+  cheapBandsWithDispatches,
   dispatchPriceAtMinute,
   dispatchRunsForDay,
+  importLineWithDispatches,
   normaliseDispatchPrices,
   plannedDispatchBands,
   withDispatchPrices
@@ -132,40 +133,124 @@ describe('dispatchRunsForDay', () => {
   })
 })
 
-describe('dispatchOverlayPoints', () => {
-  it('leaves the stored price, holds the planned one for the run and goes back, so the edges land on the run', () => {
-    const runs = [{ startMinutes: 1140, endMinutes: 1260, importPence: 7.6 }]
-    const points = dispatchOverlayPoints(runs, IOG)
-    expect(points[0]).toEqual({ x: 1140, y: 35.6 })
-    expect(points[1]).toEqual({ x: 1140, y: 7.6 })
-    expect(points[points.length - 2]).toEqual({ x: 1260, y: 7.6 })
-    expect(points[points.length - 1]).toEqual({ x: 1260, y: 35.6 })
+describe('importLineWithDispatches', () => {
+  const run = { startMinutes: 1140, endMinutes: 1260, importPence: 7.6 }
+  // The stepped line's price at a minute: the last point at or before it
+  const priceAt = (points, minute) => points.filter(p => p.x <= minute).pop().y
+
+  it('is the stored line as it was with no runs', () => {
+    expect(importLineWithDispatches(IOG, [])).toEqual([{ x: 0, y: 7.6 }, { x: 330, y: 35.6 }, { x: 1410, y: 7.6 }])
+    expect(importLineWithDispatches(IOG, null)).toEqual([{ x: 0, y: 7.6 }, { x: 330, y: 35.6 }, { x: 1410, y: 7.6 }])
+    expect(importLineWithDispatches([], [run])).toEqual([])
   })
 
-  it('has a point every half hour inside a run, so a pointer in the middle of it finds the planned price', () => {
-    const points = dispatchOverlayPoints([{ startMinutes: 1140, endMinutes: 1260, importPence: 7.6 }], IOG)
-    expect(points.map(p => p.x)).toEqual([1140, 1140, 1170, 1200, 1230, 1260, 1260])
-    expect(points.slice(1, -1).every(p => p.y === 7.6)).toBe(true)
+  it('drops to the planned price for the run and comes back to the stored price after it', () => {
+    const line = importLineWithDispatches(IOG, [run])
+    expect(priceAt(line, 1139)).toBe(35.6)
+    expect(priceAt(line, 1140)).toBe(7.6)
+    expect(priceAt(line, 1259)).toBe(7.6)
+    expect(priceAt(line, 1260)).toBe(35.6)
+    // the stored cheap window after it is untouched
+    expect(priceAt(line, 1410)).toBe(7.6)
+    expect(line.some(p => p.x === 1260 && p.y === 35.6)).toBe(true)
   })
 
-  it('does not put a point on a run that is shorter than half an hour', () => {
-    const points = dispatchOverlayPoints([{ startMinutes: 1111, endMinutes: 1129, importPence: 7.6 }], IOG)
-    expect(points.map(p => p.x)).toEqual([1111, 1111, 1129, 1129])
+  it('is one line: no gaps, in time order, and every point has a price', () => {
+    const line = importLineWithDispatches(IOG, [run])
+    expect(line.every(p => Number.isFinite(p.y))).toBe(true)
+    expect(line.map(p => p.x)).toEqual([...line.map(p => p.x)].sort((a, b) => a - b))
   })
 
-  it('breaks the line between runs', () => {
-    const runs = [
-      { startMinutes: 600, endMinutes: 630, importPence: 7.6 },
-      { startMinutes: 1140, endMinutes: 1260, importPence: 7.6 }
-    ]
-    const points = dispatchOverlayPoints(runs, IOG)
-    expect(points.filter(p => p.y === null)).toEqual([{ x: 1140, y: null }])
-    // 600-630: the edges only; 1140-1260: three points between them
-    expect(points).toHaveLength(4 + 1 + 4 + 3)
+  it('has a point every quarter hour inside a run, so a pointer in the middle of it finds the planned price', () => {
+    const line = importLineWithDispatches(IOG, [run])
+    const inside = line.filter(p => p.x >= 1140 && p.x < 1260)
+    expect(inside.map(p => p.x)).toEqual([1140, 1155, 1170, 1185, 1200, 1215, 1230, 1245])
+    expect(inside.every(p => p.y === 7.6)).toBe(true)
   })
 
-  it('is empty with no runs', () => {
-    expect(dispatchOverlayPoints([], IOG)).toEqual([])
+  it('takes out a stored point inside the run, so its price cannot show through', () => {
+    const stored = [...IOG, { timeMinutes: 1200, importPrice: 40, exportPrice: 12 }].sort((a, b) => a.timeMinutes - b.timeMinutes)
+    const line = importLineWithDispatches(stored, [run])
+    expect(line.filter(p => p.x > 1140 && p.x < 1260).every(p => p.y === 7.6)).toBe(true)
+    // ...and returns to the price that was in force at the end of the run, which was that point's
+    expect(priceAt(line, 1260)).toBe(40)
+  })
+
+  it('does not add a second point where a stored point already ends the run', () => {
+    const stored = [...IOG, { timeMinutes: 1260, importPrice: 20, exportPrice: 12 }].sort((a, b) => a.timeMinutes - b.timeMinutes)
+    const line = importLineWithDispatches(stored, [run])
+    expect(line.filter(p => p.x === 1260)).toEqual([{ x: 1260, y: 20 }])
+  })
+
+  it('draws two runs, and two that touch, each at its own price', () => {
+    const touching = [run, { startMinutes: 1260, endMinutes: 1320, importPence: 9 }]
+    const line = importLineWithDispatches(IOG, touching)
+    expect(priceAt(line, 1259)).toBe(7.6)
+    expect(priceAt(line, 1260)).toBe(9)
+    expect(priceAt(line, 1319)).toBe(9)
+    expect(priceAt(line, 1320)).toBe(35.6)
+    const apart = importLineWithDispatches(IOG, [{ startMinutes: 600, endMinutes: 630, importPence: 7.6 }, run])
+    expect(priceAt(apart, 599)).toBe(35.6)
+    expect(priceAt(apart, 600)).toBe(7.6)
+    expect(priceAt(apart, 630)).toBe(35.6)
+    expect(priceAt(apart, 1150)).toBe(7.6)
+  })
+
+  it('does not put a point inside a run shorter than a quarter hour, only its two ends', () => {
+    const line = importLineWithDispatches(IOG, [{ startMinutes: 1111, endMinutes: 1119, importPence: 7.6 }])
+    expect(line.filter(p => p.x >= 1111 && p.x <= 1119)).toEqual([{ x: 1111, y: 7.6 }, { x: 1119, y: 35.6 }])
+  })
+
+  it('never changes the stored prices it is given (the zones and the price analysis read them)', () => {
+    const stored = IOG.map(p => ({ ...p }))
+    importLineWithDispatches(stored, [run])
+    expect(stored).toEqual(IOG)
+  })
+
+  it('leaves the points past the end of the day (the page extends the day for the zones) off, like the chart', () => {
+    const extended = [...IOG, { timeMinutes: 1440, importPrice: 7.6, exportPrice: 12 }, { timeMinutes: 1770, importPrice: 35.6, exportPrice: 12 }]
+    const line = importLineWithDispatches(extended, [run])
+    expect(Math.max(...line.map(p => p.x))).toBe(1440)
+  })
+
+  it('a run that reaches the end of the day ends on the bridge point', () => {
+    const extended = [...IOG, { timeMinutes: 1440, importPrice: 7.6, exportPrice: 12 }]
+    const line = importLineWithDispatches(extended, [{ startMinutes: 1300, endMinutes: 1440, importPence: 5 }])
+    expect(priceAt(line, 1439)).toBe(5)
+    expect(line[line.length - 1]).toEqual({ x: 1440, y: 7.6 })
+  })
+})
+
+describe('cheapBandsWithDispatches (the overview)', () => {
+  const H = 3600000
+  const planned = [{ startMs: 10 * H, endMs: 12 * H, importPence: 7.6 }]
+
+  it('adds a planned charge as a cheap band like any other, oldest first', () => {
+    const published = [{ startMs: 20 * H, endMs: 26 * H, assumed: false }]
+    const out = cheapBandsWithDispatches(published, planned)
+    expect(out).toEqual([
+      { startMs: 10 * H, endMs: 12 * H, assumed: false, planned: true },
+      { startMs: 20 * H, endMs: 26 * H, assumed: false }
+    ])
+  })
+
+  it('cuts the part of a repeated (assumed) band it covers, and keeps the rest', () => {
+    const assumed = [{ startMs: 9 * H, endMs: 13 * H, assumed: true }]
+    const out = cheapBandsWithDispatches(assumed, planned)
+    expect(out.map(b => [b.startMs / H, b.endMs / H, b.assumed])).toEqual([[9, 10, true], [10, 12, false], [12, 13, true]])
+  })
+
+  it('leaves a published band alone and does not change what it was given', () => {
+    const published = [{ startMs: 9 * H, endMs: 13 * H, assumed: false }]
+    const copy = JSON.parse(JSON.stringify(published))
+    cheapBandsWithDispatches(published, planned)
+    expect(published).toEqual(copy)
+  })
+
+  it('is the bands as they were with nothing planned', () => {
+    const published = [{ startMs: 9 * H, endMs: 13 * H, assumed: true }]
+    expect(cheapBandsWithDispatches(published, [])).toBe(published)
+    expect(cheapBandsWithDispatches(null, [])).toEqual([])
   })
 })
 

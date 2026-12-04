@@ -670,20 +670,36 @@ browser. Seen only against a stub API (rates for today and tomorrow, empty beyon
 desktop width. `GET vpp-events` is now always asked for 31 days back
 to 9 ahead (`vppEventsPageRange`; the API's default stops 2 days ahead), so a future day's bands show.
 **Planned smart charges on the price line** (owner, 2026-12-03: why the import line had no dip for the car charge the plan already priced at
-7.6p; built, committed, **not deployed**; checked in the browser against a stub API at 375x812 and desktop width, never against a real house).
+7.6p; redrawn 2026-12-04 as real dips after the owner asked "why do they appear as dashed green rectangles? They should show as actual drops in
+the red import price line"; built, committed, **not deployed**; checked in the browser against a stub API at 375x812 and desktop width, never against a real house).
 On Intelligent Octopus Go the whole house is billed at the night rate while the car charges, and the app's plan prices every planned dispatch
-so, but the stored prices the import line is drawn from gain the dip only when the live rate sensor flips. The app now publishes
+so, but the stored prices the import line is drawn from gain the dip only when the live rate sensor flips. The app publishes
 `dispatchPrices: [{ start, end, importPence }]` on `GET battery-plan` (the stretches a planned dispatch overlaps whose plan price is below the
-published one, so none for a dispatch inside the night window; from the projection, so with or without an Auto zone). [utils/dispatchPrices.js](src/utils/dispatchPrices.js)
-(tested): `dispatchRunsForDay` cuts them at *now* (what has happened stays as stored) and at the day's ends, and **leaves out a run the stored
-prices already hold**, so a dip the live sensor has put in is never drawn twice; the day chart (`BatteryChart`'s `plannedImportRuns`)
-overlays what is left as a **teal dashed dip labelled "Import, planned car charge (p/kWh)"** leaving the stored price and returning to it,
-with its own tooltip ("Planned car charge price: 7.6p (not in the published rates yet)") and the "why" tooltip on the predicted line quoting
-the planned price inside a run (`withDispatchPrices`). It is a separate dataset and prop: it is **never merged into `pricingData`**, which the
-zones, the price analysis and the cache read, so price-relative zones do not move. The "Next 7 days" overview draws the same stretches as
-teal bands with a dashed top ("Planned car charge (cheap rate)", `plannedDispatchBands`), minus any part a published cheap band already
-shows. Absent from an older app: nothing extra is drawn. The hourly and daily cost predictions already read the plan's slot prices, so
-they carry the dip with no change. A new dispatch can take up to 15 minutes to show (the projection is re-made at most that often).
+published one, so none for a dispatch inside the night window; from the projection, so with or without an Auto zone) and the page reads them
+again on every plan load. [utils/dispatchPrices.js](src/utils/dispatchPrices.js) (tested):
+- **`dispatchRunsForDay`** cuts the stretches at *now* (what has happened stays as stored) and at the day's ends, and **leaves out a run the stored
+  prices already hold**, so a dip the live sensor has put in is never applied twice.
+- **The day chart's red import line itself dips.** `importLineWithDispatches(storedPoints, runs)` makes the points `BatteryChart` draws for the import
+  dataset: the stored line, except that over each run it holds the planned price and after the run it is back at the stored price in force there
+  (a stored point inside a run is left out of the copy). The line is stepped like the stored one, so a run is one point at its start and one at its end,
+  plus an invisible point every quarter hour inside it so the tooltip's nearest-point lookup lands inside a long run. It is the same dataset, so the same
+  colour, width and (on an assumed day) faint dash: there is **no separate dataset, legend entry or teal colour any more**. A point inside a run says
+  "Import (p/kWh): 7.6p (planned car charge)" in the tooltip (the run is half-open: its end point is the stored price and says nothing extra). The
+  "why" tooltip on the predicted battery line still quotes the planned price inside a run (`withDispatchPrices`).
+- **It is a display-only copy.** `pricingData` is **never written to**: the zones, the price analysis and the cache read it, so price-relative zones do not
+  move. The merge lives in `BatteryChart`'s `chartData`, from `props.pricingData` and `props.plannedImportRuns`; `importLineWithDispatches` does not change what it
+  is given (tested). With no runs it returns the stored line as it was.
+- **The "Next 7 days" overview treats a planned dispatch like any other cheap stretch.** `plannedDispatchBands` makes bands of the stretches still to come (cut at *now*
+  and at the axis, minus what a published cheap band already shows), and `cheapBandsWithDispatches` lays them in with the cheap-rate bands as solid
+  published-style bands (`assumed: false`), cutting out the part of a repeated ("assumed") band they cover so the two are not drawn on top of each other. `BatteryView`
+  passes the result as the overview's one `priceBands` prop; the overview's teal dashed bands, its "Planned car charge (cheap rate)" legend entry and its
+  `plannedCharges` prop are gone. Because a change to the bands alone is not a change to the chart's data, `BatteryOutlook` asks its chart to redraw when `priceBands` changes.
+- **A cancelled or moved slot is redrawn without a reload.** `BatteryView.loadBatteryPlan` replaces `dispatchStretches` with the response's whole
+  `dispatchPrices` (an empty list, a missing field or a 204 all mean none), and runs on the SignalR `battery-plan-changed` event, on the page coming back to the
+  foreground and on a reconnect. Everything above is computed from that ref, so a slot Octopus cancels or moves loses its dip and gains the new one at once. Checked in the
+  browser with a stub hub firing the event: dips at 15:00 and 18:00 became one at 20:00 with no reload, and the overview's bands moved with them (a canvas scan before and
+  after). The app re-makes the projection at most every 15 minutes, so a new dispatch can take up to that long to show; the redraw itself is immediate.
+- Absent from an older app: nothing extra is drawn. The hourly and daily cost predictions already read the plan's slot prices, so they carry the dip with no change.
 **Battery boosts: one control for every kind** (owner, 2026-12-02: "these should be merged with the boosts"; the action kinds are built, not yet deployed or tried on a
 real inverter, checked in the browser against a stub API at 375x812 and desktop size). The usage boost described below and four **action boosts**, *charge now*
 (optionally to a %), *hold*, *discharge now* (optionally to a %) and *don't export*, are one list in the device settings, `battery.usageBoosts`, each entry with an

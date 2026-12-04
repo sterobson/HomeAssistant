@@ -5,7 +5,7 @@
       <span class="outlook-note">Predicted from the weather forecast, average use, prices and your battery rules. {{ carNote }}<template v-if="boostIncluded">{{ ' ' + boostNote }}</template><template v-if="isBars"> Today is what is left of it.</template> Tap a day to show it above.</span>
     </header>
     <div class="outlook-chart" @chart-recreate="onChartRecreate">
-      <Line v-if="!isBars" :key="`line-${chartKey}`" :data="chartData" :options="chartOptions" :plugins="[outlookBackdropPlugin]" />
+      <Line v-if="!isBars" ref="lineChart" :key="`line-${chartKey}`" :data="chartData" :options="chartOptions" :plugins="[outlookBackdropPlugin]" />
       <Bar v-else :key="`bar-${chartKey}`" :data="barData" :options="barOptions" />
     </div>
     <ul v-if="mode === 'battery'" class="outlook-legend">
@@ -13,7 +13,6 @@
       <li><span class="swatch swatch-solar" aria-hidden="true"></span>Forecast solar</li>
       <li v-if="hasPublishedCheap"><span class="swatch-box swatch-cheap" aria-hidden="true"></span>Cheap rate</li>
       <li v-if="hasAssumedCheap"><span class="swatch-box swatch-cheap swatch-cheap-assumed" aria-hidden="true"></span>Cheap rate, assumed (repeats the last published day)</li>
-      <li v-if="plannedCharges.length > 0"><span class="swatch-box swatch-planned-charge" aria-hidden="true"></span>Planned car charge (cheap rate)</li>
       <li v-if="model.bands.length > 0"><span class="swatch swatch-vpp" aria-hidden="true"></span>VPP event</li>
       <li v-if="model.boostBands.length > 0"><span class="swatch swatch-boost" aria-hidden="true"></span>Usage {{ BOOST_WORD }}</li>
     </ul>
@@ -28,7 +27,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useChartRecreation } from '../composables/useChartRecreation.js'
 import { Bar, Line } from 'vue-chartjs'
 import {
@@ -71,11 +70,14 @@ const props = defineProps({
   dateKey: { type: String, default: '' },
   // The cheap-rate stretches of every day (utils/assumedPricing.js → priceBandsForDays); `assumed` ones repeat the last
   // published day's pattern, as the planner does, because Octopus has not published rates that far ahead.
-  priceBands: { type: Array, default: () => [] },
-  // Octopus's planned smart charges still to come that the cheap-rate bands do not hold (utils/dispatchPrices.js
-  // plannedDispatchBands: [{ startMs, endMs, importPence }]): billed at the cheap rate, so drawn like a cheap band but dashed and teal.
-  plannedCharges: { type: Array, default: () => [] }
+  // Octopus's planned smart charges still to come are in it too, as cheap as any other (utils/dispatchPrices.js cheapBandsWithDispatches)
+  priceBands: { type: Array, default: () => [] }
 })
+
+// The bands are painted by the backdrop plugin when the chart draws, and a change to them alone (a smart charge moved or
+// cancelled) is not a change to the chart's data, so ask it to draw again
+const lineChart = ref(null)
+watch(() => props.priceBands, () => lineChart.value?.chart?.update('none'), { deep: true })
 
 const { formatTimeDisplay, currentTimeFormat } = useFormatting()
 
@@ -105,8 +107,6 @@ onMounted(() => {
 const BOOST_COLOUR = '#e84393'
 // The cheap-rate window: the green of the export price line on the day chart.
 const CHEAP_COLOUR = '#27ae60'
-// Octopus's planned smart charge: the teal of the day chart's planned car charge price line
-const PLANNED_CHARGE_COLOUR = '#1abc9c'
 
 // Same blue as the battery % line on the day chart, dashed and lighter; the solar yellow of its energy bars.
 const BATTERY_COLOUR = 'rgba(52, 152, 219, 0.85)'
@@ -193,25 +193,6 @@ const outlookBackdropPlugin = {
         ctx.stroke()
         ctx.restore()
       }
-    }
-
-    // Octopus's planned smart charges: the house is billed at the cheap rate while the car charges, but the published rates do
-    // not show it, so these are teal with a dashed top, apart from the green published bands
-    for (const band of props.plannedCharges) {
-      const left = clampX(band.startMs)
-      // A charge is often an hour on a week-wide axis: never narrower than a few pixels
-      const right = Math.max(left + 3, clampX(band.endMs))
-      ctx.fillStyle = withAlpha(PLANNED_CHARGE_COLOUR, 0.35)
-      ctx.fillRect(left, chartArea.top, right - left, chartArea.bottom - chartArea.top)
-      ctx.save()
-      ctx.strokeStyle = withAlpha(PLANNED_CHARGE_COLOUR, 0.85)
-      ctx.lineWidth = 2
-      ctx.setLineDash([5, 3])
-      ctx.beginPath()
-      ctx.moveTo(left, chartArea.top + 1)
-      ctx.lineTo(right, chartArea.top + 1)
-      ctx.stroke()
-      ctx.restore()
     }
 
     for (const band of props.model.boostBands || []) {
@@ -536,11 +517,6 @@ const chartOptions = computed(() => {
 .swatch-cheap-assumed {
   border-style: dashed;
   background: rgba(39, 174, 96, 0.08);
-}
-
-.swatch-planned-charge {
-  border: 1px dashed #1abc9c;
-  background: rgba(26, 188, 156, 0.22);
 }
 
 .swatch-boost {
