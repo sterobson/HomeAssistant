@@ -578,7 +578,9 @@ or Enter and snaps into 0–100) and is saved in the same blob as the rules: `us
 `outsideZones: { behaviour: 'auto' | 'selfUse', autoMinPercent }`, caches it beside the rules, posts it as
 `{ rules, defaultBehaviour, defaultAutoMinPercent }` on **every** save (the blob is replaced whole, so leaving it out
 would reset a saved self-use), except until they have come from the API, the cache or the owner (a failed load then
-leaves them out, and the Functions app keeps what is stored), and reverts it with the rules when a save fails. On the Battery % chart the gaps are drawn
+leaves them out, and the Functions app keeps what is stored), and reverts it with the rules when a save fails. **A load is never saved back**
+(fixed 2026-12-04): the watcher that auto-saves flushes after `loadFromApi` returns, so the load waits `nextTick()` before clearing its `loading` flag;
+before that every load re-posted the rules, and a failed load posted the empty fallback over the stored ones (`useBatteryRules.test.js`, against a mocked API). On the Battery % chart the gaps are drawn
 as Auto zones marked "Auto (default), keeps at least N%" (falling back to "Auto (default) ≥ N%" and then "Auto ≥ N%"
 as the stretch narrows): `uncoveredZones` in [utils/batteryZones.js](src/utils/batteryZones.js) (tested) is the
 complement of every zone, a drawn Auto zone included (it keeps its own minimum), as stand-in zones with `isDefault`.
@@ -674,9 +676,12 @@ to 9 ahead (`vppEventsPageRange`; the API's default stops 2 days ahead), so a fu
 the red import price line"; built, committed, **not deployed**; checked in the browser against a stub API at 375x812 and desktop width, never against a real house).
 On Intelligent Octopus Go the whole house is billed at the night rate while the car charges, and the app's plan prices every planned dispatch
 so, but the stored prices the import line is drawn from gain the dip only when the live rate sensor flips. The app publishes
-`dispatchPrices: [{ start, end, importPence }]` on `GET battery-plan` (the stretches a planned dispatch overlaps whose plan price is below the
-published one, so none for a dispatch inside the night window; from the projection, so with or without an Auto zone) and the page reads them
-again on every plan load. [utils/dispatchPrices.js](src/utils/dispatchPrices.js) (tested):
+`dispatchPrices: [{ start, end, importPence }]` on `GET battery-plan` (the stretches a planned dispatch overlaps that Octopus would bill below the
+published price, so none for a dispatch inside the night window; from the projection, so with or without an Auto zone) and the page reads them
+again on every plan load. Since 2026-12-04 this is **every dispatch Octopus has planned, near or far**, even though the plan itself counts only
+one that has started or starts within 30 minutes as cheap (CLAUDE.md, "A planned dispatch is trusted only 30 minutes ahead"), and the app
+re-publishes within seconds when Octopus changes its windows, so a window that Octopus withdraws disappears from the line instead of lingering
+for a quarter of an hour. Not deployed. [utils/dispatchPrices.js](src/utils/dispatchPrices.js) (tested):
 - **`dispatchRunsForDay`** cuts the stretches at *now* (what has happened stays as stored) and at the day's ends, and **leaves out a run the stored
   prices already hold**, so a dip the live sensor has put in is never applied twice.
 - **The day chart's red import line itself dips.** `importLineWithDispatches(storedPoints, runs)` makes the points `BatteryChart` draws for the import
