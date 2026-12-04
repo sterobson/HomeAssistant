@@ -44,6 +44,12 @@ public class CarChargerSettingsDto
 
     /// <summary>Whether the app pauses the car's charging during a VPP export event; null means yes. A field missing here is dropped on save.</summary>
     public bool? PauseForVpp { get; set; }
+
+    /// <summary>The car-plugged-in sensor and charge-mode select the NetDaemon app reads to know a surplus-following charger would take a forced export. Stored and served as-is. Mirrors Backend/App/Shared/DeviceSettingsDto.cs; a field missing here is dropped on save.</summary>
+    public string? ChargerPluggedSensorId { get; set; }
+
+    /// <summary>See <see cref="ChargerPluggedSensorId"/>.</summary>
+    public string? ChargeModeSelectId { get; set; }
 }
 
 /// <summary>One recurring window in which the car is expected to charge (local wall clock). Mirrors Backend/App/Shared/DeviceSettingsDto.cs.</summary>

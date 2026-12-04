@@ -124,6 +124,13 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     private IDisposable? _writeGuardWake;
     private IDisposable? _carPauseWake;
     private readonly ICarChargerVppPause? _carPause;
+
+    /// <summary>Steadies "the car is charging" so a few seconds of current cannot flip the inverter (<see cref="CarChargeDamper"/>, 2026-12-04).</summary>
+    private readonly CarChargeDamper _carDamper;
+    private IDisposable? _carDamperWake;
+
+    /// <summary>Whether, on the last pass, a plugged-in car's charger followed surplus (so the plans were told a forced export would go into the car).</summary>
+    private bool _previousCarAbsorbsExport;
     private IDisposable? _feedInWake;
 
     /// <summary>Feed-in priority is not entered again before this: the house outgrew the sun while it was on (<see cref="FeedInGate"/>).</summary>
@@ -193,6 +200,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
         _carCharger = carCharger;
         _logger = logger;
         _timeProvider = timeProvider;
+        _carDamper = new CarChargeDamper(timeProvider);
         _tuningKey = TuningKey(null);
         _rulesPersistence = rulesPersistence;
         _ratesReader = ratesReader;
@@ -302,6 +310,28 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                 _logger.LogError(ex, "Error handling car charger current change");
             }
         });
+
+        // Octopus added, moved or withdrew a planned smart charge (2026-12-04: it re-plans at about :28 and :58 every half hour). The Auto plan,
+        // and the projection that carries the dispatch dips the battery page draws, were made from the old windows: re-make both at once and
+        // run a pass, so the page's dips appear and disappear within seconds instead of at the next 15-minute projection.
+        _carCharger.PlannedDispatchesChanged += async () =>
+        {
+            try
+            {
+                _forceProjection = true;
+                _forceAutoPlan = true;
+                _logger.LogInformation("Octopus's planned dispatches changed, re-planning");
+                await SetBatteryState("Octopus dispatches changed");
+            }
+            catch (ObjectDisposedException)
+            {
+                _logger.LogDebug("Ignoring PlannedDispatchesChanged callback - app context has been disposed");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error handling a change to Octopus's planned dispatches");
+            }
+        };
 
         // Home battery capacity has changed
         _homeBattery.OnBatteryChargePercentChanged(async _ =>
@@ -643,7 +673,14 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
 
             double? currentUnitPriceRate = _electricityMeter.CurrentRatePerKwh;
             double? homeBatteryChargePct = _homeBattery.CurrentChargePercent;
-            bool isCarCharging = _carCharger.ChargerCurrent > 1;
+            // The car counts as charging once its current has been above 1 A for 10 s, until it has been under for 30 s (2026-12-04): a Super
+            // Eco charger started the car for a few seconds at a time and the inverter followed every one. No reading ahead of time wakes
+            // a steady current, so a pass is scheduled for the moment the answer would change.
+            bool isCarCharging = _carDamper.Observe(_carCharger.ChargerCurrent);
+            ScheduleCarDamperWake(_carDamper.ChangesIn);
+
+            // Whether a forced export would go into the car (plugged in, charger following surplus), read live on every pass, never kept.
+            bool carAbsorbsExport = ReadCarAbsorbsExport();
 
             DateTime now = _timeProvider.GetLocalNow().DateTime;
             int currentMinutes = now.Hour * 60 + now.Minute;
@@ -784,7 +821,21 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             if (isAuto && homeBatteryChargePct.HasValue)
             {
                 autoSlot = await GetAutoSlotAsync(activeZone!, resolvedZones, defaultZone, homeBatteryChargePct.Value, currentHomeBatteryState,
-                    isCarCharging, force: _forceRePlan || _forceAutoPlan || isCarCharging != _previousIsCarCharging);
+                    isCarCharging, carAbsorbsExport,
+                    force: _forceRePlan || _forceAutoPlan || isCarCharging != _previousIsCarCharging || carAbsorbsExport != _previousCarAbsorbsExport);
+                if (autoSlot != null && carAbsorbsExport && autoSlot.Action is AutoAction.Export or AutoAction.FeedIn)
+                {
+                    // The same rule the plan follows, as a guard for a plan made before the car was plugged in or put in Super Eco (it may be a
+                    // minute old): a forced export would be read as surplus by the charger and go into the car, which starts it, which stops
+                    // the export, round and round (2026-12-04). A VPP export event is laid over this below and stands: the car is paused instead.
+                    _logger.LogDebug("Not exporting: the car is plugged in and its charger follows surplus ({Reason})", autoSlot.Reason);
+                    autoSlot = autoSlot with
+                    {
+                        Action = AutoAction.SelfUse,
+                        Reason = "Self-use: the car is plugged in and its charger follows surplus, so an export would go into the car, not the grid",
+                    };
+                }
+
                 if (autoSlot != null)
                 {
                     desiredHomeBatteryState = ToBatteryState(autoSlot.Action, isCarCharging);
@@ -880,8 +931,8 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             }
 
             // The 7-day projection goes last, once the battery has been told what to do: it must never delay that.
-            await UpdateProjectionAsync(resolvedZones, defaultZone, activeZone, homeBatteryChargePct, desiredHomeBatteryState, isCarCharging,
-                force: _forceProjection || isCarCharging != _previousIsCarCharging);
+            await UpdateProjectionAsync(resolvedZones, defaultZone, activeZone, homeBatteryChargePct, desiredHomeBatteryState, isCarCharging, carAbsorbsExport,
+                force: _forceProjection || isCarCharging != _previousIsCarCharging || carAbsorbsExport != _previousCarAbsorbsExport);
             _forceProjection = false;
             _forceRePlan = false;
             _forceAutoPlan = false;
@@ -894,6 +945,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
 
             _previousHomeBatteryChargePct = homeBatteryChargePct;
             _previousIsCarCharging = isCarCharging;
+            _previousCarAbsorbsExport = carAbsorbsExport;
             _previousUnitPriceRate = currentUnitPriceRate;
             _previousBatteryState = desiredHomeBatteryState;
             _previousActiveZoneRuleId = activeZoneRuleId;
@@ -1096,6 +1148,47 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             _logger.LogError(ex, "Error pausing or resuming the car charger for a VPP export event");
             return null;
         }
+    }
+
+    /// <summary>
+    /// True when the car is plugged in and its charger follows surplus (Hypervolt Eco or Super Eco), so a forced export would go into the
+    /// car. Read live from the charger on every call; unreadable or absent means false, and the battery then behaves as it always did.
+    /// </summary>
+    private bool ReadCarAbsorbsExport()
+    {
+        try
+        {
+            return CarSurplusMode.AbsorbsExport(_carCharger.IsPluggedIn, _carCharger.ChargeMode);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Could not read whether the car is plugged in and in a surplus mode");
+            return false;
+        }
+    }
+
+    /// <summary>Another pass at the moment the damped "car is charging" is due to change, since a steady current sends no further change to wake the controller.</summary>
+    private void ScheduleCarDamperWake(TimeSpan? changesIn)
+    {
+        _carDamperWake?.Dispose();
+        _carDamperWake = null;
+        if (changesIn == null)
+        {
+            return;
+        }
+
+        _carDamperWake = _scheduler.Schedule(changesIn.Value + TimeSpan.FromSeconds(1), async () =>
+        {
+            if (_shutdownService.ShutdownToken.IsCancellationRequested) return;
+            try
+            {
+                await SetBatteryState("car charging settled");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error checking whether the car is charging");
+            }
+        });
     }
 
     /// <summary>Another pass once a switch command has had time to land (or the switch could not be read), so the charger is judged from what it reads.</summary>
@@ -1682,7 +1775,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     /// self-use or Auto); the Auto zone's target (or the default's) is the least charge the plan keeps.
     /// </summary>
     private async Task<PlannedSlot?> GetAutoSlotAsync(ResolvedZone autoZone, List<ResolvedZone> zones, ResolvedZone? defaultZone, double soc, BatteryState state,
-        bool isCarCharging, bool force)
+        bool isCarCharging, bool carAbsorbsExport, bool force)
     {
         double capacity = _homeBattery.BatteryCapacitykWh;
         if (capacity <= 0)
@@ -1699,7 +1792,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
         (IReadOnlyList<PricePoint> Prices, IReadOnlyList<PricePoint>? Published) planningPrices = BuildPlanningPrices();
         AutoPlanRequest request = new(nowUtc, soc, current, floor, planningPrices.Prices, _vppEvents.EventsBetween(nowUtc, nowUtc.AddDays(2)),
             local => RuleAt(zones, capacity, localMidnight, local, defaultZone), isCarCharging, capacity, exportLimitW, VppMaxChargeKw, AutoDischargeKw, planningPrices.Published,
-            PauseCarForVpp: _carPause != null && await _carPause.IsActiveAsync());
+            PauseCarForVpp: _carPause != null && await _carPause.IsActiveAsync(), CarAbsorbsExport: carAbsorbsExport);
         AutoPlan? plan = await _autoPlans.GetPlanAsync(request, force);
         PublishPlanIfDue(_lastPlanEvent, _lastPlanFacts, _lastPlanPrices);
         return plan?.First;
@@ -1768,7 +1861,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     /// will do elsewhere. Nothing here may stop the battery being controlled.
     /// </summary>
     private async Task UpdateProjectionAsync(List<ResolvedZone> zones, ResolvedZone? defaultZone, ResolvedZone? activeZone, double? soc, BatteryState state,
-        bool isCarCharging, bool force)
+        bool isCarCharging, bool carAbsorbsExport, bool force)
     {
         try
         {
@@ -1789,7 +1882,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             AutoPlanRequest request = new(nowUtc, soc.Value, ToAutoAction(state), floor, planningPrices.Prices,
                 _vppEvents.EventsBetween(nowUtc, nowUtc.AddDays(AutoPlanService.ProjectionDays + 1)),
                 local => RuleAt(zones, capacity, localMidnight, local, defaultZone), isCarCharging, capacity, exportLimitW, VppMaxChargeKw, AutoDischargeKw, planningPrices.Published,
-            PauseCarForVpp: _carPause != null && await _carPause.IsActiveAsync());
+            PauseCarForVpp: _carPause != null && await _carPause.IsActiveAsync(), CarAbsorbsExport: carAbsorbsExport);
             AutoProjection? projection = await _autoPlans.GetProjectionAsync(request, force);
             if (projection != null)
             {

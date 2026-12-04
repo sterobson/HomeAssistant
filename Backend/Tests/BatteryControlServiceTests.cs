@@ -238,8 +238,15 @@ public sealed class BatteryControlServiceTests
         carCharger.ChargerCurrent.Returns(10.0);
         homeBattery.ClearReceivedCalls();
 
-        // Second call - car charging, should switch to Stopped
+        // Second call - the current only just rose: the car counts as charging once it has stayed up for 10 s (2026-12-04)
+        FakeTimeProvider time = serviceProvider.GetRequiredService<FakeTimeProvider>();
+        DateTimeOffset start = time.GetUtcNow();
         await sut.SetBatteryState("car started");
+        homeBattery.DidNotReceive().SetHomeBatteryState(Arg.Any<BatteryState>());
+
+        // Third call - 11 s later it has: switch to Stopped
+        time.SetSpecificDateTime(start.AddSeconds(11));
+        await sut.SetBatteryState("car still charging");
         homeBattery.Received(1).SetHomeBatteryState(BatteryState.Stopped);
     }
 
