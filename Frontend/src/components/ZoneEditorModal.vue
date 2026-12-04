@@ -203,7 +203,7 @@
           </span>
         </div>
 
-        <!-- Target (for Auto, the charge the plan keeps, and what a "never below" charge goes back up to) -->
+        <!-- Target (for Auto, the charge the plan aims to stay at or above, soft since 2026-12-04, and what a "never below" charge goes back up to) -->
         <div class="form-group">
           <label for="target-slider">Target</label>
           <div class="charge-selector">
@@ -221,9 +221,14 @@
               <span class="charge-unit">%</span>
             </div>
           </div>
+          <span v-if="isAuto" class="rule-description" data-testid="target-description">
+            {{ neverBelowPercent > 0 && neverBelowPercent < targetPercent
+              ? `What the plan aims to keep. It may go as low as ${neverBelowPercent}% when there is no alternative, such as covering the house through the evening peak instead of buying at the peak rate.`
+              : 'The lowest charge the plan keeps.' }}
+          </span>
         </div>
 
-        <!-- Never below (Auto only, owner 2026-12-04): under this charge the battery is charged from the grid, back up to the target -->
+        <!-- Never below (Auto only, owner 2026-12-04): the lowest the plan ever goes; under it the battery is charged from the grid, back up to the target -->
         <div v-if="isAuto" class="form-group">
           <label for="never-below-slider">Never below</label>
           <div class="charge-selector">
@@ -244,8 +249,8 @@
           </div>
           <span class="rule-description">
             {{ neverBelowPercent > 0
-              ? `If the battery falls below ${neverBelowPercent}%, it imports from the grid to charge it back up to ${neverBelowRecoverPercent}%, whatever the plan says.`
-              : 'Off: the battery is never charged from the grid just to keep it above a level.' }}
+              ? `The plan never goes below ${neverBelowPercent}%. If the battery falls below it anyway, it imports from the grid to charge it back up to ${neverBelowRecoverPercent}%, whatever the plan says.`
+              : 'Off: the target is the lowest the plan goes, and the battery is never charged from the grid just to keep it above a level.' }}
           </span>
         </div>
 

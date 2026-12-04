@@ -14,6 +14,23 @@ internal static class NeverBelowGuard
         Math.Min(100, Math.Max(targetPercent, neverBelowPercent + BatteryControlService.HysteresisPercent));
 
     /// <summary>
+    /// The two levels the Auto plan works with (owner, 2026-12-04: "the target is just what it aims for, it is allowed to dip below if there's
+    /// no alternative"): the hard floor it may never plan under, and the soft target it aims to stay at or above. "Never below" is the floor;
+    /// with it off (0) the target is the floor and there is no band, as before. A "never below" at or over the target is the floor and the
+    /// target is the same (the guard charges under it whatever the plan says, so planning lower would only be undone). The target is null when
+    /// there is no band between them.
+    /// </summary>
+    internal static (double FloorPercent, double? TargetPercent) PlanLevels(double targetPercent, int neverBelowPercent)
+    {
+        if (neverBelowPercent <= 0 || neverBelowPercent >= targetPercent)
+        {
+            return (Math.Max(targetPercent, Math.Max(0, neverBelowPercent)), null);
+        }
+
+        return (neverBelowPercent, targetPercent);
+    }
+
+    /// <summary>
     /// Whether the guard wants the battery charged now. It starts when the charge is below <paramref name="neverBelowPercent"/> and, once
     /// charging, carries on until the charge reaches <see cref="RecoverToPercent"/>. A level of 0 or less switches it off.
     /// </summary>

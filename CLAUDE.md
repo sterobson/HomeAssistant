@@ -737,7 +737,7 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   NetDaemon app on the house, then the website (which changed only to stop re-saving the rules, below).
 - **An Auto zone has a "Target %" and a "Never below %"** (owner, 2026-12-04: "Target % will default to 20%, Never below % will default to 15%. If the battery
   gets below that then it will import to charge it"; built, tested with fakes, **not deployed**, never run on a real inverter). *Target* is the existing
-  `targetPercent` (the floor the plan keeps; only its label changed from "Keep at least"). *Never below* is new: `BatteryZoneRule.NeverBelowPercent` on each Auto zone
+  `targetPercent` (its label changed from "Keep at least"; **since later that day it is the plan's soft aim, not its floor: see "The target is soft" below**). *Never below* is new: `BatteryZoneRule.NeverBelowPercent` on each Auto zone
   and `BatteryZoneRules.DefaultAutoNeverBelowPercent` for the outside-zones gaps (both DTO copies and `BatteryDefaultSettings` validation in Functions, 0 to 100,
   **0 switches it off**; a missing value is 15, applied in `BatteryRuleMapper` like the outside-zones default, so every existing Auto zone and house gets 15 on deploy).
   [NeverBelowGuard](Backend/App/Services/Energy/NeverBelowGuard.cs) (pure) and `SetBatteryState`: in an Auto zone (drawn or the default gaps) whose charge is
@@ -748,12 +748,47 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   It sits after the Auto decision and before the VPP plan and the owner's battery boosts, which can still override it (a hold or a discharge boost the owner chose
   wins; a VPP discharge only starts at target + 2%, so it cannot clash with a level under the target). Manual zones and self-use gaps are not touched. The
   decision is recorded with cause `auto` and the reason "Charging to 20%: the battery is below its Never below 15%" (or "Charging back to ..." while it recovers),
-  and the app logs a warning when it starts. **Unproven / worth knowing:** whether the inverter lets the charge fall below its own minimum at all (the owner's
-  `MinDischargePercent` may be 20, in which case the level is rarely reached; not read from the inverter); the plan itself is **not told** about the level, so a plan
-  that wants to discharge below it is overridden each pass, not avoided; the 7-day projection ignores it. Page: see [Frontend/README.md](Frontend/README.md)
+  and the app logs a warning when it starts. **Worth knowing:** whether the charge can fall below the inverter's own minimum at all: see "The target is soft"
+  below (it reads 20% for self-use, 2026-12-04). The plan **is** told about the level since 2026-12-04 (it is the plan's hard floor, so the guard is only the net under
+  it), and so is the 7-day projection. Page: see [Frontend/README.md](Frontend/README.md)
   ("Outside zones", "Auto zones"). Tests: `NeverBelowTests` (16; a mutation check made 7 of them fail), `batteryZones.test.js`, `useBatteryRules.test.js`.
   **Deploy order: Functions first** (both DTO copies must know the fields or a save drops them), then the NetDaemon app, then the website; the website before the
   app shows the sliders but nothing acts on them.
+- **The target is soft: the plan may dip below it where there is no alternative, down to Never below** (owner, 2026-12-04: "the target is just what it aims for, it
+  is allowed to dip below if there's no alternative"; built and tested with fakes, **not deployed, never run on a real inverter**). Until then the Auto planner's floor was
+  the target, so the plan ran the battery to 20% and then imported at 35.6p through the evening with about 1 kWh sitting unused between 20% and 15%. Now:
+  - **Two levels in the planner.** `AutoBattery.FloorKwh` is the hard floor (Never below; the target where Never below is 0, or not under the target: the guard charges under
+    Never below whatever the plan says, so planning lower would only be undone) and `AutoBattery.TargetKwh` is the soft target (0, or at or under the floor, means
+    **no band, and every new branch is dead: the plan is identical slot for slot to the old one**, pinned by `WithNeverBelowOff_ThePlanIsTheOneItAlwaysWas`).
+    `NeverBelowGuard.PlanLevels` works the two out from a zone's levels; `AutoPlanRequest.TargetPercent` carries the soft one (null: no band) beside `FloorPercent`, for both the plan
+    the controller follows (`GetAutoSlotAsync`) and the projection (`ProjectionLevels`, which keeps `ProjectionFloorPercent` returning the target). One pair serves the whole plan,
+    as one floor always did (the active Auto zone's, or the highest-target Auto zone's).
+  - **How "no alternative" works in the DP: an action rule plus a penalty, both needed.** Below the target (a free slot only): *export and feed-in first are not offered*, and a
+    battery energy export takes only what is above the target (`availableToGrid`); *self-use may draw the band, but every kWh drawn from below the target costs
+    `AutoPlanner.BelowTargetPenalty` more in the plan's decision cost* (never in the real cost): the larger of 2p and 30% of the plan's cheapest import (2.3p on
+    Intelligent Go, 4.7p on Flux). A ban on exporting alone is not enough: with the band free the plan would treat it as spare evening energy, skipping a 7.6p top-up or
+    exporting above the target, and on a flat price the quarter penny that favours using charge over keeping it (`TerminalPencePerKwh`) would sit it at the floor all day.
+    The penalty is above those and far under the gap that justifies a dip: a kWh used at 35.6p instead of bought back at 7.6p is worth about 26p, so tonight dips; a flat price,
+    or one a few pence over the cheapest still to come, does not; during the cheap night window importing is the alternative, so the band is not drawn there. The charge is refilled
+    in the night window as before. Only **free slots** dip: a manual zone's slot (`SelfUseOnly`, `ChargeTo`, `ExportTo`) and an owner's boost keep the target as their floor,
+    **and a car-charging slot still only charges or holds** (the battery never feeds the car), so none of those change. The target is rounded up to a 0.1 kWh step like the floor.
+  - **VPP.** The plan's export in an event slot takes only what is above the target, as it always did (an event slot is still a free slot with the 112p price). The controller's own
+    discharge overlay is unchanged and goes down to the inverter-minimum-based `MinDischargePercent` (default 20), whatever the Auto target.
+  - **The controller needed no relaxing.** Nothing in `SetBatteryState` held an Auto zone at its target: the Auto path just sends the plan slot's action (`ToBatteryState`), so a planned dip is
+    self-use (`NormalTOU`), not a hold (pinned by `APlannedDip_IsSelfUse_NotAHold_AndTheDecisionSaysWhy`). Whatever stopped the battery at 20% was the plan's floor and, at the inverter,
+    its own minimum (next). The guard's recovery target stays the zone's target; the decision reason is the plan's ("Below the 20% target: the battery covers the house rather than buying
+    at 35.6p (never lower than 15%)"). Manual zones, boosts and self-use gaps are untouched.
+  - **The inverter's own minimum decides whether any of this can happen.** Read-only from Home Assistant on 2026-12-04: `number.solax_inverter_selfuse_discharge_min_soc` is **20%** (unchanged
+    since 2026-11-10), `feedin_discharge_min_soc` 10%, `backup_discharge_min_soc` 30%. The inverter is in self-use, so **it stops discharging at 20%** and the plan's dips below it cannot happen
+    until the owner lowers that number (to Never below, 15, or less; a write to the inverter that only the owner can approve, and nothing in the app reads or writes it). Until then the
+    battery sits at 20% and the house imports, the plan having expected to run on the band; the 7-day projection draws dips that cannot happen. Lower it **no lower than Never below**: if the inverter's
+    minimum is under Never below, a forecast miss can drift the battery to 14%, and the guard then imports 14% to 20% at the day rate. `MinDischargePercent` in device settings (`battery`) is
+    **not that setting and the planner never reads it**: it is the VPP planner's floor, the default of a discharge boost, and the projection's floor only when there is no Auto zone. Its stored value was not read
+    (a device-settings GET can write back, see Functions); it defaults to 20.
+  - Tests: `SoftTargetTests` (17: tonight dips to the floor and no lower, a flat price does not, nothing exports or feeds in below the target even at 60p, a cheap top-up is still taken, a
+    manual zone keeps the target, a VPP event exports only above it, the car, Never below 0 is identical, the controller sends self-use, the guard still charges); a mutation check (penalty 0, and
+    the export rule removed) made the flat-price and export tests fail. Four older expectations in `DefaultBehaviourTests` changed from "floor == target" to "floor == Never below, target == target".
+  - **Deploy order:** the NetDaemon app, then the website. No DTO changed, so Functions is untouched.
 - **The battery page no longer re-saves the zone rules every time it loads them (fixed 2026-12-04, built, not deployed).** `useBatteryRules.js` cleared its
   `loading` flag in `finally`, synchronously, but its deep watcher flushes after that, so each load looked like an edit and was `POST`ed straight back: about
   150 "Battery zone rules updated via SignalR" lines an hour in the add-on log, each forcing a re-plan (and the 13:31:09 pass on 2026-12-04). A failed load
@@ -830,8 +865,9 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   `vppEarningsPence` (× 100p, an estimate from the inverter's readings, not the meter's), written by both the hourly
   push and the backfill (which waits for the stored events, or a fresh cache folder would wipe them). The battery page
   shows events as bands on its chart, a notice for the next one, and a "VPP" column in the cost table.
-- **Auto zones** (owner, 2026-12-01): a third zone action, `"auto"`, whose target is the charge it keeps
-  ("Target N%", default 20; since 2026-12-04 it also has a "Never below N%", default 15, see "Never below" below); a manual zone overlapping it wins (`FindBestZone`). Inside one,
+- **Auto zones** (owner, 2026-12-01): a third zone action, `"auto"`, whose target is the charge it aims to stay at or above
+  ("Target N%", default 20; since 2026-12-04 it also has a "Never below N%", default 15, the plan's hard floor, and the target is soft: the plan goes below it only where there is no
+  alternative, see "The target is soft" above); a manual zone overlapping it wins (`FindBestZone`). Inside one,
   [AutoPlanner](Backend/App/Services/Energy/Auto/AutoPlanner.cs) (pure, `AutoPlannerTests`) plans half-hour slots to
   the end of tomorrow by dynamic programming over the charge in 0.1 kWh steps: self-use, charge, hold, export, or
   **feed-in first** (SolaX "Feedin Priority", `BatteryState.FeedInPriority`: solar to the house, then the grid up to the

@@ -23,7 +23,8 @@ public record OverridePlan(IReadOnlyList<BatteryOverride> Overrides, double Defa
 public record AutoPlanRequest(DateTimeOffset Now, double SocPercent, AutoAction? CurrentAction, double FloorPercent,
     IReadOnlyList<PricePoint> Prices, IReadOnlyList<VppEvent> Events, Func<DateTime, SlotRule> RuleAt, bool CarChargingNow,
     double CapacityKwh, double ExportLimitW, double ChargeKw, double DischargeKw,
-    IReadOnlyList<PricePoint>? PublishedPrices = null, bool PauseCarForVpp = false, bool CarAbsorbsExport = false);
+    IReadOnlyList<PricePoint>? PublishedPrices = null, bool PauseCarForVpp = false, bool CarAbsorbsExport = false,
+    double? TargetPercent = null);
 
 /// <summary>
 /// The 7-day projection (owner, 2026-12-02): the planner run over every half hour from now to the end of the seventh day
@@ -318,7 +319,8 @@ internal class AutoPlanService : IAutoPlanService
     /// <summary>The battery for the planner. Its load margin is the use factor (tuned, or <see cref="AutoPlanner.LoadMargin"/>); solar is scaled per day when the slots are built, so its margin stays 1.</summary>
     private static AutoBattery BatteryFor(AutoPlanRequest request, ForecastFactors factors) =>
         new(request.CapacityKwh, request.CapacityKwh * request.FloorPercent / 100, request.ChargeKw, request.DischargeKw, request.ExportLimitW / 1000,
-            SolarMargin: 1, LoadMargin: factors.Use);
+            SolarMargin: 1, LoadMargin: factors.Use,
+            TargetKwh: request.TargetPercent is { } target && target > request.FloorPercent ? request.CapacityKwh * target / 100 : 0);
 
     /// <summary>
     /// The factors to plan with now: the tuned ones, or the constants when tuning is off, unreadable or has too little to go

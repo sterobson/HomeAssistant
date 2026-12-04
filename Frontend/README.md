@@ -546,9 +546,9 @@ added to the event's energy and cut to a full battery; Auto was not following it
 
 **Auto zones and the Auto plan** (built 2026-12-01, backend not yet live). A battery rule's `action` is `import`,
 `export` or **`auto`**: inside an Auto zone the NetDaemon app plans the battery itself, and `targetPercent` is the
-floor it keeps ("Target", 20% for a new one) and `neverBelowPercent` ("Never below", 15% for a new one, 0 is off, never more than the target: the slider stops there
-and lowering the target lowers it; under it the app charges the battery from the grid back up to the target, CLAUDE.md "An Auto zone has a Target % and a Never below %",
-built 2026-12-04, not deployed); `rateMode` means nothing for it (hidden in the editor, saved as it
+charge it aims to stay at or above ("Target", 20% for a new one; **soft**: the plan dips below it only where there is no alternative, such as covering the house through the evening peak instead of buying at 35.6p) and `neverBelowPercent` ("Never below", 15% for a new one, 0 is off, never more than the target: the slider stops there
+and lowering the target lowers it; it is the **hard floor** the plan never goes under, and under it the app charges the battery from the grid back up to the target, CLAUDE.md "An Auto zone has a Target % and a Never below %",
+built 2026-12-04, soft target built and tested with fakes the same day, not deployed; the editor's text under each slider says which is which, and the zones list's "Outside zones" help says so too); `rateMode` means nothing for it (hidden in the editor, saved as it
 was). A manual zone overlapping an Auto zone wins over it, so the zone rules in
 [utils/batteryZones.js](src/utils/batteryZones.js) (tested; `useBatteryRules` re-exports `isMinuteInZone` and uses its
 `hasOverlap`) never count an overlap with an Auto zone, a click opens the manual zone before the Auto one around it,

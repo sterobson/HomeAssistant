@@ -198,7 +198,7 @@ public sealed class DefaultBehaviourTests
         await sut.SetBatteryState("unit test");
 
         battery.Received(1).SetHomeBatteryState(BatteryState.ForceCharging);
-        await plans.Received(1).GetPlanAsync(Arg.Is<AutoPlanRequest>(r => r.FloorPercent == 35 && r.SocPercent == 50), Arg.Any<bool>());
+        await plans.Received(1).GetPlanAsync(Arg.Is<AutoPlanRequest>(r => r.FloorPercent == 15 && r.TargetPercent == 35 && r.SocPercent == 50), Arg.Any<bool>());
         await decisions.Received(1).PostDecisionsAsync("TEST", Arg.Is<List<BatteryDecisionDto>>(d =>
             d[0].Cause == "auto" && d[0].State == "ForceCharging" && d[0].ZoneRuleId == null
             && d[0].Reason == "Charging at 7.6p for use from 17:00 at 35.6p"));
@@ -240,7 +240,8 @@ public sealed class DefaultBehaviourTests
 
         await sut.SetBatteryState("unit test");
 
-        await plans.Received(1).GetPlanAsync(Arg.Is<AutoPlanRequest>(r => r.FloorPercent == 10), Arg.Any<bool>());
+        // The zone's own target (10) with the default never-below (15) over it: the floor is 15 and there is no band (the guard charges under 15 anyway).
+        await plans.Received(1).GetPlanAsync(Arg.Is<AutoPlanRequest>(r => r.FloorPercent == 15 && r.TargetPercent == null), Arg.Any<bool>());
     }
 
     [TestMethod]
@@ -340,9 +341,10 @@ public sealed class DefaultBehaviourTests
 
         await sut.SetBatteryState("unit test");
 
-        // The active zone is the manual export; the gaps are Auto at 30%, so the projection's floor is 30 and 17:00 is free.
+        // The active zone is the manual export; the gaps are Auto aiming for 30% and never below 15%, so the projection's floor is 15 with a
+        // soft target of 30, and 17:00 is free.
         await plans.Received().GetProjectionAsync(Arg.Is<AutoPlanRequest>(r =>
-            r.FloorPercent == 30
+            r.FloorPercent == 15 && r.TargetPercent == 30
             && r.RuleAt(new DateTime(2026, 12, 2, 17, 0, 0)) is SlotRule.Free
             && r.RuleAt(new DateTime(2026, 12, 2, 12, 0, 0)) is SlotRule.ExportTo), Arg.Any<bool>());
     }

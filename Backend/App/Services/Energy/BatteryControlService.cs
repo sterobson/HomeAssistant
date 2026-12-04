@@ -941,7 +941,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                     homeBatteryChargePct?.ToString("F0"),
                     _previousHomeBatteryChargePct?.ToString("F0"),
                     activeZone is { IsDefault: true }
-                        ? $"Auto by default, keeping at least {activeZone.TargetPercent}% (no zone covers this time)"
+                        ? $"Auto by default, aiming for {activeZone.TargetPercent}% and never below {activeZone.NeverBelowPercent}% (no zone covers this time)"
                     : activeZone != null
                         ? $"{activeZone.Action} to {effectiveTargetPercent:F0}% ({activeZone.StartMinutes / 60:00}:{activeZone.StartMinutes % 60:00}-{activeZone.EndMinutes % 1440 / 60:00}:{activeZone.EndMinutes % 1440 % 60:00})"
                         : "none",
@@ -1827,14 +1827,15 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
 
         DateTimeOffset nowUtc = _timeProvider.GetUtcNow();
         DateTime localMidnight = _timeProvider.GetLocalNow().DateTime.Date;
-        double floor = autoZone.TargetPercent > 0 ? autoZone.TargetPercent : VppDefaultFloorPercent;
+        (double floor, double? softTarget) = NeverBelowGuard.PlanLevels(autoZone.TargetPercent > 0 ? autoZone.TargetPercent : VppDefaultFloorPercent,
+            autoZone.NeverBelowPercent);
         AutoAction current = ToAutoAction(state);
 
         double exportLimitW = ResolveExportLimitW();
         (IReadOnlyList<PricePoint> Prices, IReadOnlyList<PricePoint>? Published) planningPrices = BuildPlanningPrices();
         AutoPlanRequest request = new(nowUtc, soc, current, floor, planningPrices.Prices, _vppEvents.EventsBetween(nowUtc, nowUtc.AddDays(2)),
             local => RuleAt(zones, capacity, localMidnight, local, defaultZone), isCarCharging, capacity, exportLimitW, VppMaxChargeKw, AutoDischargeKw, planningPrices.Published,
-            PauseCarForVpp: _carPause != null && await _carPause.IsActiveAsync(), CarAbsorbsExport: carAbsorbsExport);
+            PauseCarForVpp: _carPause != null && await _carPause.IsActiveAsync(), CarAbsorbsExport: carAbsorbsExport, TargetPercent: softTarget);
         AutoPlan? plan = await _autoPlans.GetPlanAsync(request, force);
         PublishPlanIfDue(_lastPlanEvent, _lastPlanFacts, _lastPlanPrices);
         return plan?.First;
@@ -1874,11 +1875,25 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     /// floor serves the whole plan), or with no Auto zone the inverter's own minimum.
     /// </summary>
     internal static double ProjectionFloorPercent(List<ResolvedZone> zones, ResolvedZone? activeZone, double? minDischargePercent,
+        ResolvedZone? defaultZone = null) => ProjectionLevels(zones, activeZone, minDischargePercent, defaultZone).Target;
+
+    /// <summary>
+    /// The levels the projection plans with (the same zone's as <see cref="ProjectionFloorPercent"/> picks): the soft <c>Target</c> it aims
+    /// to keep and the hard <c>Floor</c> it never plans under (the zone's "Never below", or the target where that is off or there is no
+    /// Auto zone), as <see cref="NeverBelowGuard.PlanLevels"/> says.
+    /// </summary>
+    internal static (double Floor, double Target) ProjectionLevels(List<ResolvedZone> zones, ResolvedZone? activeZone, double? minDischargePercent,
         ResolvedZone? defaultZone = null)
     {
+        (double Floor, double Target) Levels(ResolvedZone zone, double target)
+        {
+            (double floor, double? soft) = NeverBelowGuard.PlanLevels(target, zone.NeverBelowPercent);
+            return (floor, soft ?? floor);
+        }
+
         if (activeZone?.Action == BatteryZoneAction.Auto && activeZone.TargetPercent > 0)
         {
-            return activeZone.TargetPercent;
+            return Levels(activeZone, activeZone.TargetPercent);
         }
 
         // The default Auto counts as an Auto zone wherever it applies, which is only if some time is left uncovered.
@@ -1889,11 +1904,13 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
         }
         if (autoZones.Count > 0)
         {
-            double highest = autoZones.Max(z => z.TargetPercent);
-            return highest > 0 ? highest : VppDefaultFloorPercent;
+            ResolvedZone top = autoZones.OrderByDescending(z => z.TargetPercent).First();
+            double highest = top.TargetPercent > 0 ? top.TargetPercent : VppDefaultFloorPercent;
+            return Levels(top, highest);
         }
 
-        return minDischargePercent ?? VppDefaultFloorPercent;
+        double inverterMinimum = minDischargePercent ?? VppDefaultFloorPercent;
+        return (inverterMinimum, inverterMinimum);
     }
 
     /// <summary>
@@ -1916,15 +1933,16 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             DateTimeOffset nowUtc = _timeProvider.GetUtcNow();
             DateTime localMidnight = _timeProvider.GetLocalNow().DateTime.Date;
             DeviceSettingsDto? settings = await _deviceSettingsPersistence.GetSettingsAsync();
-            double floor = ProjectionFloorPercent(zones, activeZone, settings?.Battery?.MinDischargePercent, defaultZone);
+            (double floorPercent, double targetPercent) = ProjectionLevels(zones, activeZone, settings?.Battery?.MinDischargePercent, defaultZone);
             double exportLimitW = ResolveExportLimitW();
             (IReadOnlyList<PricePoint> Prices, IReadOnlyList<PricePoint>? Published) planningPrices = BuildPlanningPrices();
 
             // The events up to the end of the projection's last day, with a day to spare for the offset.
-            AutoPlanRequest request = new(nowUtc, soc.Value, ToAutoAction(state), floor, planningPrices.Prices,
+            AutoPlanRequest request = new(nowUtc, soc.Value, ToAutoAction(state), floorPercent, planningPrices.Prices,
                 _vppEvents.EventsBetween(nowUtc, nowUtc.AddDays(AutoPlanService.ProjectionDays + 1)),
                 local => RuleAt(zones, capacity, localMidnight, local, defaultZone), isCarCharging, capacity, exportLimitW, VppMaxChargeKw, AutoDischargeKw, planningPrices.Published,
-            PauseCarForVpp: _carPause != null && await _carPause.IsActiveAsync(), CarAbsorbsExport: carAbsorbsExport);
+            PauseCarForVpp: _carPause != null && await _carPause.IsActiveAsync(), CarAbsorbsExport: carAbsorbsExport,
+            TargetPercent: targetPercent > floorPercent ? targetPercent : null);
             AutoProjection? projection = await _autoPlans.GetProjectionAsync(request, force);
             if (projection != null)
             {
