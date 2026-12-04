@@ -151,14 +151,27 @@ public sealed class AutoZoneControlTests
     }
 
     [TestMethod]
-    public async Task TheAutoZonesTarget_IsTheFloorThePlanKeeps()
+    public async Task TheAutoZonesNeverBelow_IsThePlansFloor_AndItsTargetTheSoftAim()
     {
+        // Since 2026-12-04 the plan may dip below the target where there is no alternative: its floor is the zone's Never below (15 by default).
         (BatteryControlService sut, _, IAutoPlanService plans, _) = Create(BatteryState.NormalTOU, false, PlanOf(AutoAction.SelfUse),
             Zone("auto", BatteryZoneAction.Auto, 35));
 
         await sut.SetBatteryState("unit test");
 
-        await plans.Received(1).GetPlanAsync(Arg.Is<AutoPlanRequest>(r => r.FloorPercent == 35 && r.SocPercent == 50), Arg.Any<bool>());
+        await plans.Received(1).GetPlanAsync(Arg.Is<AutoPlanRequest>(r => r.FloorPercent == 15 && r.TargetPercent == 35 && r.SocPercent == 50), Arg.Any<bool>());
+    }
+
+    [TestMethod]
+    public async Task WithNeverBelowOff_TheAutoZonesTargetIsTheFloorThePlanKeeps()
+    {
+        BatteryZoneRule zone = Zone("auto", BatteryZoneAction.Auto, 35);
+        zone.NeverBelowPercent = 0;
+        (BatteryControlService sut, _, IAutoPlanService plans, _) = Create(BatteryState.NormalTOU, false, PlanOf(AutoAction.SelfUse), zone);
+
+        await sut.SetBatteryState("unit test");
+
+        await plans.Received(1).GetPlanAsync(Arg.Is<AutoPlanRequest>(r => r.FloorPercent == 35 && r.TargetPercent == null && r.SocPercent == 50), Arg.Any<bool>());
     }
 
     [TestMethod]
