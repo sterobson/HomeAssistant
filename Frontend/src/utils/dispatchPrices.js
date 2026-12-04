@@ -2,7 +2,8 @@
 //
 // On Intelligent Octopus Go the whole house is billed at the night rate while the car charges. The app's plan already prices a
 // planned dispatch so, but the stored prices the import line is drawn from only gain the dip once the live rate sensor flips,
-// so the page overlays these on the line, dashed and named "planned", from now on. What has already happened stays as stored.
+// so the page lays these into the line it draws (the day chart's red import line, the overview's cheap bands) from now on, as a
+// display-only copy: the stored prices are never changed. What has already happened stays as stored.
 //
 // A stretch is { start, end (ISO 8601 UTC), importPence }. Like the other plan utilities, instants are put on a day's minutes
 // (0-1440) on the house's wall clock in Europe/London explicitly, never the browser's zone.
@@ -96,32 +97,41 @@ export function dispatchRunsForDay(stretches, storedPoints, dateKey, now = new D
   return runs
 }
 
+// A point this often inside a run, in line with its neighbours (nothing to see on a stepped line): the tooltip answers for the
+// nearest point, so without them a pointer in the middle of a long run would land on one of its edges
+const RUN_POINT_EVERY_MINUTES = 15
+
 /**
- * The dashed overlay for the day chart: for each run the line leaves the stored price, drops (or rises) to the planned one for
- * the run and returns to the stored price, with a gap (y: null) between runs so they are not joined. Empty with no runs.
- * @returns {Array<{ x: number, y: number|null }>}
+ * The points of the day chart's import line with the planned runs in it: the stored line, except that over each run it holds the
+ * planned price, and after the run it is back at the stored price in force there. A display-only copy: `storedPoints` is never
+ * changed (the zones, the price analysis and the cache read it, and price-relative zones must not move). The line is stepped, a
+ * point's price holding until the next point, as the stored line is, so a run is a point at its start and one at its end.
+ * Stored points up to minute 1440 only, like the chart. With no runs it is the stored line as it was.
+ * @param {Array<{ timeMinutes, importPrice }>} storedPoints - the day's stored prices, as the page holds them
+ * @param {Array<{ startMinutes, endMinutes, importPence }>} runs - from dispatchRunsForDay
+ * @returns {Array<{ x: number, y: number }>}
  */
-export function dispatchOverlayPoints(runs, storedPoints) {
-  const stored = usablePoints(storedPoints)
-  if (!Array.isArray(runs) || runs.length === 0 || stored.length === 0) return []
-  const points = []
-  runs.forEach((run, i) => {
-    if (i > 0) points.push({ x: run.startMinutes, y: null })
-    points.push(
-      { x: run.startMinutes, y: storedAt(stored, run.startMinutes).importPrice },
-      { x: run.startMinutes, y: run.importPence }
-    )
-    // A point every half hour on the way, in line with its neighbours (nothing to see): the tooltip answers for the nearest
-    // point, so without them a pointer in the middle of a run would land on one of its edges
-    for (let m = (Math.floor(run.startMinutes / 30) + 1) * 30; m < run.endMinutes; m += 30) {
-      points.push({ x: m, y: run.importPence })
+export function importLineWithDispatches(storedPoints, runs) {
+  const points = (Array.isArray(storedPoints) ? storedPoints : []).filter(p => p && p.timeMinutes <= 1440)
+  if (!Array.isArray(runs) || runs.length === 0) return points.map(p => ({ x: p.timeMinutes, y: p.importPrice }))
+  const stored = usablePoints(points)
+  if (stored.length === 0) return []
+  const sortedRuns = [...runs].sort((a, b) => a.startMinutes - b.startMinutes)
+  const insideARun = minute => sortedRuns.some(r => minute >= r.startMinutes && minute < r.endMinutes)
+  const out = stored.filter(p => !insideARun(p.timeMinutes)).map(p => ({ x: p.timeMinutes, y: p.importPrice }))
+  for (const run of sortedRuns) {
+    out.push({ x: run.startMinutes, y: run.importPence })
+    for (let m = (Math.floor(run.startMinutes / RUN_POINT_EVERY_MINUTES) + 1) * RUN_POINT_EVERY_MINUTES; m < run.endMinutes; m += RUN_POINT_EVERY_MINUTES) {
+      out.push({ x: m, y: run.importPence })
     }
-    points.push(
-      { x: run.endMinutes, y: run.importPence },
-      { x: run.endMinutes, y: storedAt(stored, run.endMinutes).importPrice }
-    )
-  })
-  return points
+    // Back to the stored price in force at the end of the run, unless a stored point is already there to do it, or another run
+    // starts there (a point back up to the stored price and straight down again would draw a spike)
+    const nextRunStartsHere = sortedRuns.some(r => r !== run && r.startMinutes === run.endMinutes)
+    if (!nextRunStartsHere && !stored.some(p => p.timeMinutes === run.endMinutes)) {
+      out.push({ x: run.endMinutes, y: storedAt(stored, run.endMinutes).importPrice })
+    }
+  }
+  return out.sort((a, b) => a.x - b.x)
 }
 
 /**
@@ -183,4 +193,33 @@ export function plannedDispatchBands(stretches, range, cheapBands = [], now = ne
     }
   }
   return bands
+}
+
+/**
+ * The overview's cheap-rate bands with the planned smart charges in them, as cheap as any other: a planned charge is a band like
+ * a published cheap stretch (`assumed: false`, so it draws solid), and the part of a repeated ("assumed") band it covers is cut out
+ * so the two are not drawn on top of each other. Display-only: the bands passed in are not changed.
+ * @param {Array<{ startMs, endMs, assumed }>} cheapBands - from utils/assumedPricing.js priceBandsForDays
+ * @param {Array<{ startMs, endMs, importPence }>} plannedBands - from plannedDispatchBands
+ * @returns {Array<{ startMs, endMs, assumed }>} oldest first
+ */
+export function cheapBandsWithDispatches(cheapBands, plannedBands) {
+  const cheap = Array.isArray(cheapBands) ? cheapBands : []
+  const planned = Array.isArray(plannedBands) ? plannedBands : []
+  if (planned.length === 0) return cheap
+  const kept = cheap.flatMap(band => {
+    if (!band.assumed) return [band]
+    let pieces = [band]
+    for (const p of planned) {
+      pieces = pieces.flatMap(piece => {
+        if (p.endMs <= piece.startMs || p.startMs >= piece.endMs) return [piece]
+        const left = p.startMs > piece.startMs ? [{ ...piece, endMs: p.startMs }] : []
+        const right = p.endMs < piece.endMs ? [{ ...piece, startMs: p.endMs }] : []
+        return [...left, ...right]
+      })
+    }
+    return pieces
+  })
+  const added = planned.map(p => ({ startMs: p.startMs, endMs: p.endMs, assumed: false, planned: true }))
+  return [...kept, ...added].sort((a, b) => a.startMs - b.startMs)
 }
