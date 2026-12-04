@@ -26,9 +26,9 @@ public sealed class DefaultBehaviourTests
 {
     private static readonly DateTimeOffset Today = new(2026, 12, 2, 0, 0, 0, TimeSpan.Zero);
 
-    private static DateTimeOffset At(int hour, int minute = 0) => Today.AddHours(hour).AddMinutes(minute);
+    internal static DateTimeOffset At(int hour, int minute = 0) => Today.AddHours(hour).AddMinutes(minute);
 
-    private static BatteryZoneRule Zone(string id, BatteryZoneAction action, int target, int from, int to) => new()
+    internal static BatteryZoneRule Zone(string id, BatteryZoneAction action, int target, int from, int to) => new()
     {
         Id = id,
         StartTime = new TimeDefinition { Type = TimeDefinitionType.FixedTime, FixedTimeMinutes = from },
@@ -37,17 +37,17 @@ public sealed class DefaultBehaviourTests
         TargetPercent = target
     };
 
-    private static BatteryZoneRules Rules(BatteryDefaultBehaviour behaviour, int minPercent, params BatteryZoneRule[] rules) => new()
+    internal static BatteryZoneRules Rules(BatteryDefaultBehaviour behaviour, int minPercent, params BatteryZoneRule[] rules) => new()
     {
         Rules = [.. rules],
         DefaultBehaviour = behaviour,
         DefaultAutoMinPercent = minPercent
     };
 
-    private static AutoPlan PlanOf(DateTimeOffset at, AutoAction action, string reason = "Charging at 7.6p for use from 17:00 at 35.6p") =>
+    internal static AutoPlan PlanOf(DateTimeOffset at, AutoAction action, string reason = "Charging at 7.6p for use from 17:00 at 35.6p") =>
         new([new PlannedSlot(at, 0.5, action, 10, 11, 0, 0.5, 1, 0, 0, 7.6, reason)], 7.6);
 
-    private static (BatteryControlService Sut, IHomeBattery Battery, IAutoPlanService Plans, IBatteryDecisionApiClient Decisions) Create(
+    internal static (BatteryControlService Sut, IHomeBattery Battery, IAutoPlanService Plans, IBatteryDecisionApiClient Decisions) Create(
         DateTimeOffset now, BatteryState state, double soc, bool carCharging, AutoPlan? plan, BatteryZoneRules rules, VppEvent? vppEvent = null)
     {
         ServiceCollection services = new();

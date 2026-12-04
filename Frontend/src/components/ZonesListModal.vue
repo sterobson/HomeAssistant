@@ -43,7 +43,7 @@
         </label>
         <label class="outside-choice outside-choice-auto" :class="{ selected: behaviour === 'auto' }">
           <input type="radio" name="outside-zones" value="auto" :checked="behaviour === 'auto'" @change="choose('auto')" />
-          <span class="outside-choice-text">Auto, keep at least</span>
+          <span class="outside-choice-text">Auto, target</span>
           <span class="outside-percent">
             <input
               v-model="minDraft"
@@ -53,10 +53,27 @@
               :min="MIN_PERCENT_RANGE.min"
               :max="MIN_PERCENT_RANGE.max"
               step="1"
-              aria-label="Least charge Auto keeps outside zones, in percent"
+              aria-label="Target charge for Auto outside zones, in percent"
               data-testid="outside-min-percent"
               @change="commitMin"
               @keydown.enter.prevent="commitMin"
+            />
+            <span aria-hidden="true">%</span>
+          </span>
+          <span class="outside-choice-text">never below</span>
+          <span class="outside-percent">
+            <input
+              v-model="neverBelowDraft"
+              class="outside-percent-input"
+              type="number"
+              inputmode="numeric"
+              :min="MIN_PERCENT_RANGE.min"
+              :max="MIN_PERCENT_RANGE.max"
+              step="1"
+              aria-label="Never below charge for Auto outside zones, in percent: under it the battery is charged from the grid"
+              data-testid="outside-never-below-percent"
+              @change="commitNeverBelow"
+              @keydown.enter.prevent="commitNeverBelow"
             />
             <span aria-hidden="true">%</span>
           </span>
@@ -75,17 +92,17 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { formatMinutesAsTime } from '../utils/time.js'
-import { zoneActionLabel, clampAutoMinPercent, isOutsideZonesAuto, MIN_PERCENT_RANGE } from '../utils/batteryZones.js'
+import { zoneActionLabel, clampAutoMinPercent, clampNeverBelowPercent, isOutsideZonesAuto, MIN_PERCENT_RANGE } from '../utils/batteryZones.js'
 
 const props = defineProps({
   rules: {
     type: Array,
     required: true
   },
-  // What happens at times no zone covers: { behaviour: 'auto' | 'selfUse', autoMinPercent }
+  // What happens at times no zone covers: { behaviour: 'auto' | 'selfUse', autoMinPercent, neverBelowPercent }
   outsideZones: {
     type: Object,
-    default: () => ({ behaviour: 'auto', autoMinPercent: 20 })
+    default: () => ({ behaviour: 'auto', autoMinPercent: 20, neverBelowPercent: 15 })
   },
   resolvedZones: {
     type: Array,
@@ -101,21 +118,31 @@ const emit = defineEmits(['cancel', 'edit', 'add-auto', 'update-outside-zones'])
 
 const behaviour = computed(() => (isOutsideZonesAuto(props.outsideZones) ? 'auto' : 'selfUse'))
 const minPercent = computed(() => clampAutoMinPercent(props.outsideZones && props.outsideZones.autoMinPercent))
+const neverBelowPercent = computed(() => clampNeverBelowPercent(props.outsideZones && props.outsideZones.neverBelowPercent))
 
-// The number being typed, committed on change or Enter; an empty or out-of-range entry snaps back into range
+// The numbers being typed, committed on change or Enter; an empty or out-of-range entry snaps back into range
 const minDraft = ref(minPercent.value)
 watch(minPercent, value => { minDraft.value = value })
+const neverBelowDraft = ref(neverBelowPercent.value)
+watch(neverBelowPercent, value => { neverBelowDraft.value = value })
 
 function choose(next) {
   if (next === behaviour.value) return
-  emit('update-outside-zones', { behaviour: next, autoMinPercent: minPercent.value })
+  emit('update-outside-zones', { behaviour: next, autoMinPercent: minPercent.value, neverBelowPercent: neverBelowPercent.value })
 }
 
 function commitMin() {
   const value = clampAutoMinPercent(minDraft.value)
   minDraft.value = value
   if (value === minPercent.value && behaviour.value === 'auto') return
-  emit('update-outside-zones', { behaviour: 'auto', autoMinPercent: value })
+  emit('update-outside-zones', { behaviour: 'auto', autoMinPercent: value, neverBelowPercent: neverBelowPercent.value })
+}
+
+function commitNeverBelow() {
+  const value = clampNeverBelowPercent(neverBelowDraft.value)
+  neverBelowDraft.value = value
+  if (value === neverBelowPercent.value && behaviour.value === 'auto') return
+  emit('update-outside-zones', { behaviour: 'auto', autoMinPercent: minPercent.value, neverBelowPercent: value })
 }
 
 const ruleTypeLabels = {

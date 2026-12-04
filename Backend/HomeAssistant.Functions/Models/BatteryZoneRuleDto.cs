@@ -9,6 +9,7 @@ public class BatteryZoneRulesDto
     // this copy must know the fields, or a save drops them.
     public string? DefaultBehaviour { get; set; }
     public int? DefaultAutoMinPercent { get; set; }
+    public int? DefaultAutoNeverBelowPercent { get; set; }
 }
 
 public class BatteryZoneRuleDto
@@ -18,6 +19,7 @@ public class BatteryZoneRuleDto
     public TimeDefinitionDto EndTime { get; set; } = new();
     public string Action { get; set; } = string.Empty;
     public int TargetPercent { get; set; }
+    public int? NeverBelowPercent { get; set; }
     public string? RateMode { get; set; }
 }
 

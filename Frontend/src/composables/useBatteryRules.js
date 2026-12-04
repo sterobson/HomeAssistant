@@ -63,9 +63,10 @@ const loading = ref(false)
 const saveError = ref(null)
 const savingRuleIds = ref(new Set())
 
-// What happens at times no zone covers (owner, 2026-12-02): { behaviour: 'auto' | 'selfUse', autoMinPercent }. It is
-// saved in the same blob as the rules ({ rules, defaultBehaviour, defaultAutoMinPercent }) and every save has to carry
-// it, since a save replaces the whole blob. A missing value is Auto at 20%, as in the app.
+// What happens at times no zone covers (owner, 2026-12-02): { behaviour: 'auto' | 'selfUse', autoMinPercent,
+// neverBelowPercent }. It is saved in the same blob as the rules ({ rules, defaultBehaviour, defaultAutoMinPercent,
+// defaultAutoNeverBelowPercent }) and every save has to carry it, since a save replaces the whole blob. A missing value
+// is Auto with a target of 20% and never below 15%, as in the app.
 function loadOutsideZonesFromCache() {
   const cached = cachedHouseId ? getCache(cachedHouseId, 'rules', 'outside') : null
   if (cached) outsideZonesKnown = true
@@ -249,6 +250,7 @@ function evaluateZoneRule(rule, pricingData) {
         endMinutes: bestEnd,
         action: rule.action,
         targetPercent: rule.targetPercent,
+        neverBelowPercent: rule.neverBelowPercent,
         rateMode: rule.rateMode || 'by-end',
         startTimeType: rule.startTime?.type || 'fixed-time',
         endTimeType: rule.endTime?.type || 'fixed-time'
@@ -282,6 +284,7 @@ function evaluateZoneRule(rule, pricingData) {
         endMinutes: bestEnd,
         action: rule.action,
         targetPercent: rule.targetPercent,
+        neverBelowPercent: rule.neverBelowPercent,
         rateMode: rule.rateMode || 'by-end',
         startTimeType: rule.startTime?.type || 'fixed-time',
         endTimeType: rule.endTime?.type || 'fixed-time'
@@ -339,11 +342,19 @@ export function useBatteryRules() {
     rules.value = []
   }
 
-  /** Choose what happens outside the zones: { behaviour: 'auto' | 'selfUse', autoMinPercent }. Saved with the rules. */
+  /** Choose what happens outside the zones: { behaviour: 'auto' | 'selfUse', autoMinPercent, neverBelowPercent }. Saved with the rules. */
   function setOutsideZones(next) {
-    const normal = outsideZonesFromApi({ defaultBehaviour: next.behaviour, defaultAutoMinPercent: next.autoMinPercent })
+    const normal = outsideZonesFromApi({
+      defaultBehaviour: next.behaviour,
+      defaultAutoMinPercent: next.autoMinPercent,
+      defaultAutoNeverBelowPercent: next.neverBelowPercent
+    })
     const current = outsideZones.value
-    if (normal.behaviour === current.behaviour && normal.autoMinPercent === current.autoMinPercent) return
+    if (
+      normal.behaviour === current.behaviour &&
+      normal.autoMinPercent === current.autoMinPercent &&
+      normal.neverBelowPercent === current.neverBelowPercent
+    ) return
     markSaving(DEFAULT_ZONE_ID)
     outsideZonesKnown = true
     outsideZones.value = normal

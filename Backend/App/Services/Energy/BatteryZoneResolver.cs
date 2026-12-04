@@ -10,6 +10,9 @@ public class ResolvedZone
     public int EndMinutes { get; set; }
     public BatteryZoneAction Action { get; set; }
     public int TargetPercent { get; set; }
+
+    /// <summary>Auto zones: the charge below which the battery is charged from the grid (0 is off).</summary>
+    public int NeverBelowPercent { get; set; }
     public bool IsSmart { get; set; }
     public bool GraduatedTarget { get; set; }
 
@@ -180,6 +183,7 @@ public static class BatteryZoneResolver
                     EndMinutes = bestEnd.Value,
                     Action = rule.Action,
                     TargetPercent = rule.TargetPercent,
+                    NeverBelowPercent = rule.NeverBelowPercent,
                     IsSmart = isSmart,
                     GraduatedTarget = rule.GraduatedTarget
                 });
@@ -218,6 +222,7 @@ public static class BatteryZoneResolver
                     EndMinutes = bestEnd.Value,
                     Action = rule.Action,
                     TargetPercent = rule.TargetPercent,
+                    NeverBelowPercent = rule.NeverBelowPercent,
                     IsSmart = isSmart,
                     GraduatedTarget = rule.GraduatedTarget
                 });
@@ -242,6 +247,7 @@ public static class BatteryZoneResolver
                 EndMinutes = zone.EndMinutes,
                 Action = zone.Action,
                 TargetPercent = zone.TargetPercent,
+                NeverBelowPercent = zone.NeverBelowPercent,
                 IsSmart = zone.IsSmart,
                 GraduatedTarget = zone.GraduatedTarget
             });

@@ -735,6 +735,25 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   Super Eco then leaves the car alone while the battery self-uses, and whether Octopus starts a dispatch with the mode in Eco), and that the sensor's
   attributes change as the unit tests assume. **Deploy order: Functions first** (both `DeviceSettingsDto` fields, or a save drops them), then the
   NetDaemon app on the house, then the website (which changed only to stop re-saving the rules, below).
+- **An Auto zone has a "Target %" and a "Never below %"** (owner, 2026-12-04: "Target % will default to 20%, Never below % will default to 15%. If the battery
+  gets below that then it will import to charge it"; built, tested with fakes, **not deployed**, never run on a real inverter). *Target* is the existing
+  `targetPercent` (the floor the plan keeps; only its label changed from "Keep at least"). *Never below* is new: `BatteryZoneRule.NeverBelowPercent` on each Auto zone
+  and `BatteryZoneRules.DefaultAutoNeverBelowPercent` for the outside-zones gaps (both DTO copies and `BatteryDefaultSettings` validation in Functions, 0 to 100,
+  **0 switches it off**; a missing value is 15, applied in `BatteryRuleMapper` like the outside-zones default, so every existing Auto zone and house gets 15 on deploy).
+  [NeverBelowGuard](Backend/App/Services/Energy/NeverBelowGuard.cs) (pure) and `SetBatteryState`: in an Auto zone (drawn or the default gaps) whose charge is
+  **below** the level, the battery is **force-charged from the grid at any price**, whatever the plan or the car says, and it carries on (latched in
+  `_neverBelowCharging`) **until the charge is back up to the target** (never less than level + 2%, the hysteresis, so a target at or under the level cannot start and
+  stop at one charge; never more than 100). Decided to charge back to the *target*, not just over the level: that is what "Target" reads as, and it avoids hovering at the
+  level; the cost is a grid charge from 14% to 20% at whatever the rate is (about 1.2 kWh for the owner's 20.4 kWh battery), so it is a safety net, not a plan.
+  It sits after the Auto decision and before the VPP plan and the owner's battery boosts, which can still override it (a hold or a discharge boost the owner chose
+  wins; a VPP discharge only starts at target + 2%, so it cannot clash with a level under the target). Manual zones and self-use gaps are not touched. The
+  decision is recorded with cause `auto` and the reason "Charging to 20%: the battery is below its Never below 15%" (or "Charging back to ..." while it recovers),
+  and the app logs a warning when it starts. **Unproven / worth knowing:** whether the inverter lets the charge fall below its own minimum at all (the owner's
+  `MinDischargePercent` may be 20, in which case the level is rarely reached; not read from the inverter); the plan itself is **not told** about the level, so a plan
+  that wants to discharge below it is overridden each pass, not avoided; the 7-day projection ignores it. Page: see [Frontend/README.md](Frontend/README.md)
+  ("Outside zones", "Auto zones"). Tests: `NeverBelowTests` (16; a mutation check made 7 of them fail), `batteryZones.test.js`, `useBatteryRules.test.js`.
+  **Deploy order: Functions first** (both DTO copies must know the fields or a save drops them), then the NetDaemon app, then the website; the website before the
+  app shows the sliders but nothing acts on them.
 - **The battery page no longer re-saves the zone rules every time it loads them (fixed 2026-12-04, built, not deployed).** `useBatteryRules.js` cleared its
   `loading` flag in `finally`, synchronously, but its deep watcher flushes after that, so each load looked like an edit and was `POST`ed straight back: about
   150 "Battery zone rules updated via SignalR" lines an hour in the add-on log, each forcing a re-plan (and the 13:31:09 pass on 2026-12-04). A failed load
@@ -811,8 +830,8 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   `vppEarningsPence` (× 100p, an estimate from the inverter's readings, not the meter's), written by both the hourly
   push and the backfill (which waits for the stored events, or a fresh cache folder would wipe them). The battery page
   shows events as bands on its chart, a notice for the next one, and a "VPP" column in the cost table.
-- **Auto zones** (owner, 2026-12-01): a third zone action, `"auto"`, whose target is the least charge kept
-  ("Keep at least N%"); a manual zone overlapping it wins (`FindBestZone`). Inside one,
+- **Auto zones** (owner, 2026-12-01): a third zone action, `"auto"`, whose target is the charge it keeps
+  ("Target N%", default 20; since 2026-12-04 it also has a "Never below N%", default 15, see "Never below" below); a manual zone overlapping it wins (`FindBestZone`). Inside one,
   [AutoPlanner](Backend/App/Services/Energy/Auto/AutoPlanner.cs) (pure, `AutoPlannerTests`) plans half-hour slots to
   the end of tomorrow by dynamic programming over the charge in 0.1 kWh steps: self-use, charge, hold, export, or
   **feed-in first** (SolaX "Feedin Priority", `BatteryState.FeedInPriority`: solar to the house, then the grid up to the

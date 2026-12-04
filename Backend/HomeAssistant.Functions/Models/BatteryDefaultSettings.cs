@@ -21,11 +21,21 @@ public static class BatteryDefaultSettings
             return "defaultAutoMinPercent must be between 0 and 100";
         }
 
+        if (dto.DefaultAutoNeverBelowPercent is < 0 or > 100)
+        {
+            return "defaultAutoNeverBelowPercent must be between 0 and 100";
+        }
+
+        if (dto.Rules.Any(r => r.NeverBelowPercent is < 0 or > 100))
+        {
+            return "neverBelowPercent must be between 0 and 100";
+        }
+
         return null;
     }
 
     /// <summary>True when a save carries neither field, as one from an older page does.</summary>
-    public static bool IsOmitted(BatteryZoneRulesDto dto) => dto.DefaultBehaviour == null && dto.DefaultAutoMinPercent == null;
+    public static bool IsOmitted(BatteryZoneRulesDto dto) => dto.DefaultBehaviour == null && dto.DefaultAutoMinPercent == null && dto.DefaultAutoNeverBelowPercent == null;
 
     /// <summary>Fills the omitted fields of <paramref name="incoming"/> from what is stored (nothing stored: leaves them unset).</summary>
     public static void CopyStored(BatteryZoneRulesDto? stored, BatteryZoneRulesDto incoming)
@@ -37,5 +47,6 @@ public static class BatteryDefaultSettings
 
         incoming.DefaultBehaviour ??= stored.DefaultBehaviour;
         incoming.DefaultAutoMinPercent ??= stored.DefaultAutoMinPercent;
+        incoming.DefaultAutoNeverBelowPercent ??= stored.DefaultAutoNeverBelowPercent;
     }
 }
