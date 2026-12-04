@@ -35,7 +35,7 @@ Defined in `.deployment/deploy-config.json`.
 |---|---|---|
 | `backend` | `azure-functions` | Slot `homeassistant-prod-functions` |
 | `frontend` | `azure-static-web-app` | `delightful-plant-0656dfa03.4.azurestaticapps.net`, served at `https://homeassistant.everymilesoftware.com` |
-| `hardware` | `dotnet-publish` | Copied to `\\192.168.1.188\config\netdaemon6` (the Samba share add-on, **by IP**), and uploaded to `/api/app-release/upload` for OTA |
+| `hardware` | `dotnet-publish` | Copied to `\\192.168.1.188\config\netdaemon6` (the Samba share add-on, **by IP**), with the NetDaemon add-on stopped around the copy (`preCopyCommands`/`postCopyCommands`, since 2026-12-04; see "Why a website update did nothing" below), and uploaded to `/api/app-release/upload` for OTA |
 
 The frontend build receives `VITE_API_URL` (templated from the backend task's URL) and
 `VITE_FUNCTION_KEY` (from the stored secret). The hardware task runs `nd-codegen` as a
@@ -492,10 +492,19 @@ Everything below makes that visible next time. **Kevin's house is probably unaff
 swaps the folder (a rename, not an overwrite) and restarts the add-on.
 
 **What to do:** stop the add-on before copying (`node tools/ha/addon.cjs c6a2317c_netdaemon6 stop`, copy, `start`, as the manual
-procedure above always did), or do not copy at all and use the website's update (upload the zip, press Update now). **Fix for the
-Deployment repo (not changed here):** the `hardware` task should stop the add-on before the copy and start it after (the
-`tools/ha/addon.cjs` calls above, or the websocket `supervisor/api` it uses), and only then upload the zip. Until then, a deploy
-by copying must be followed by an add-on restart.
+procedure above always did), or do not copy at all and use the website's update (upload the zip, press Update now).
+
+**Fixed in the Deployment repo on 2026-12-04 (commit `6d125a1`, not yet used for a real deploy):** a `dotnet-publish` task takes
+`preCopyCommands` and `postCopyCommands`, run from this repo's root around the copy, and this repo's production `hardware` task
+(in the git-ignored `.deployment/deploy-config.json`, so only on the machine that deploys) now has
+`node tools/ha/addon.cjs c6a2317c_netdaemon6 stop` before and `... start` after. The post-copy commands run even if a pre-copy
+command or the copy fails, and on Ctrl+C, so the add-on is not left stopped; if `start` itself fails the task fails and says to
+start it by hand. The same change made a failed copy fail the task (`Copy-Item` errors used to be ignored and "Files copied
+successfully!" printed anyway). A machine whose `deploy-config.json` lacks the two lists still copies over the running add-on.
+Why it matters, 2026-12-04: the add-on restarted at 13:34:19 while a copy was still running and came up with
+`TypeLoadException: Could not load type 'System.Reactive.Subjects.SubjectBase'1'` in NetDaemon's `EntityStateCache`, so the app read
+stale entity states for seven minutes and sent a false "inverter is ignoring the battery" alert; and at 15:27 a copy finished with
+nothing restarting the add-on, so the old build ran over the new files until a manual restart at 15:36.
 
 #### What the app and the website do now (2026-12-03, committed, not deployed)
 

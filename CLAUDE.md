@@ -1679,7 +1679,8 @@ cookie. Two consequences:
   `boot` with its version, shown in the settings menu. Anything else that must restart the add-on goes through the same
   class, not `hassio.addon_restart` via `IHaContext` (which would be retried).
 - **Copying a build over the running add-on breaks the running process; update through the website or stop the add-on first (found 2026-12-03).**
-  The Deployment repo's `hardware` task copies to the share without stopping the add-on. The running .NET process has
+  The Deployment repo's `hardware` task copied to the share without stopping the add-on; since 2026-12-04 it stops it before
+  the copy and starts it after (`preCopyCommands`/`postCopyCommands` in the git-ignored `deploy-config.json`; DEPLOYMENT.md). The running .NET process has
   `HomeAssistant.dll` mapped, so the next method it has not yet run, or the logger itself, fails with `BadImageFormatException`
   and SignalR swallows it: the `update-available` handler silently did nothing on both of the owner's presses that day
   (evidence and fix in DEPLOYMENT.md → "Why a website update did nothing"). Built, not deployed: `InstalledFiles` notices
