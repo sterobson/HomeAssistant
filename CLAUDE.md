@@ -960,12 +960,16 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   `AutoPlanner.PlanActions` used `soc >= CapacityKwh`, so a battery held at 100% that had drifted to 99% (20.2 of 20.4 kWh) looked like it had
   0.2 kWh of room and was topped up in the last 7.6p slot; the inverter takes nothing at 99% (0 W for 29 minutes under Force Charge, seen
   2026-12-05 and 06), which tripped the not-charging alert (Push notifications, below). Now `ChargeTaper.FullForChargingPercent` (98.5, kept beside
-  the alert's 97 in `ChargeTaper`) and over offers no "charge", so the slot holds or self-uses. Only the plan's `PlanActions` changed: `Execute` (replays)
-  keeps every action, and the top-step epsilon, the feed-in 99% gate (`FeedInGate.MinimumChargePercent`) and the controller's own charge targets (zones,
-  boosts, Never below) are untouched, so a zone or boost can still send Force Charge at 99% (not seen to happen). Replay Mar-Nov 2026
-  (275 days, Release, 2026-12-06): **identical before and after**, Auto £641.66, perfect forecasts £672.76, 293.3 kWh solar lost, 261 cycles. That is
-  expected, not proof of no effect: the replay model has no drift from 100% to 99%, so it never sits in the band. **Unmeasured:** whether Force
-  Charge at 98% charges; 98.5 is a chosen threshold between the 97% (3.2 kW) and 99% (0 W) points. Tests: `ChargeTaperTests`.
+  the alert's 97 in `ChargeTaper`) and over offers no "charge", so the slot holds or self-uses. **Feed-in first no longer grid-charges there either** (`Simulate`'s `FeedIn` branch): removing "charge" alone
+  left the DP buying the same 0.2 kWh as "sending solar to the grid first" (found by a test that asserts the slot buys nothing under any name; the
+  sun's excess still goes in). `PlanActions`' offer of feed-in from 99% and the controller's `FeedInGate` are unchanged; `Execute` (replays) keeps every action
+  but its `Simulate` has the new feed-in model; the top-step epsilon and the controller's own charge targets (zones, boosts, Never below) are untouched, so a
+  zone or boost can still send Force Charge at 99% (not seen to happen). Replay Mar-Nov 2026 (275 days, Release, 2026-12-06, input regenerated offline that day,
+  cost = imports - exports so negative is income): **before** Auto -£641.66, perfect forecasts -£672.76, 293.3 kWh solar lost, 261 cycles; **after** Auto -£641.93,
+  perfect -£673.06, 292.7 kWh lost, 261 cycles, so 27p and 30p more income and 0.6 kWh less lost over the 275 days. With only "charge" removed the replay was
+  identical to the penny, which is what showed feed-in was standing in for it. The replay's slots do reach the band (a full battery at the end of the cheap
+  window with the sun to come), where feed-in's phantom grid charge is gone. **Unmeasured:** whether Force Charge at 98% charges; 98.5 is a chosen threshold
+  between the 97% (3.2 kW) and 99% (0 W) points, and the model still lets self-use and feed-in take solar into the last 1.5%. Tests: `ChargeTaperTests`.
 - **The stored prices of a past day are written by `BatteryHistoryBackfillService.BackfillPricingAsync` only when the sensors' history prices the whole day** (2026-12-03, HOME-ASSISTANT.md
   gotcha 55; built, committed, **not deployed**). It used to rewrite the **whole month** of the requested date on every start-up (7 times), and for any day the
   recorder (about 10 days) and `OctopusReader` (a week) could not see it posted one flat price (the first rate it had), so every month back to February 2026 is flat

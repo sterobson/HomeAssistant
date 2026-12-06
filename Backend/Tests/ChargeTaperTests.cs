@@ -45,6 +45,20 @@ public sealed class ChargeTaperTests
     }
 
     [TestMethod]
+    [DataRow(20.196)] // 99.0% exactly, what the page reads
+    [DataRow(20.2)]
+    [DataRow(20.3)]
+    public void ABatteryAt99Percent_BuysNothingInTheLastCheapSlot_UnderAnyName(double soc)
+    {
+        // Feed-in first is the other way the model charges from the grid (it fills any room below 100% at full rate), so removing "charge"
+        // alone let the plan buy the same 0.2 kWh as "sending solar to the grid first", which the inverter does not do at 99% either.
+        PlannedSlot first = AutoPlanner.Plan(LastCheapSlotThenTheDay(), Battery, soc).Slots[0];
+
+        first.Action.ShouldBeOneOf(AutoAction.Hold, AutoAction.SelfUse);
+        first.SocEndKwh.ShouldBeLessThanOrEqualTo(first.SocStartKwh + 1e-9);
+    }
+
+    [TestMethod]
     public void ABatteryAtTheLimit_IsNotChargedButOneBelowItIs()
     {
         // 98.5% of 20.4 kWh is 20.094: the plan's 0.1 kWh steps put 20.1 over it and 20.0 under it.
