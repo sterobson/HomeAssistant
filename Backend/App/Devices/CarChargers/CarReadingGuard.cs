@@ -81,7 +81,9 @@ internal sealed class CarReadingGuard
 
     private readonly object _lock = new();
     private bool _stale;
-    private bool _contradicted;
+
+    /// <summary>The meter has been seen to disagree with the charger's claim and has not agreed since: the reading stays ignored (see <see cref="Observe"/>).</summary>
+    private bool _ignoring;
     private bool _meterSeesCar;
     private DateTimeOffset? _agreeSince;
     private DateTimeOffset? _lowSince;
@@ -90,7 +92,11 @@ internal sealed class CarReadingGuard
     public static bool IsStale(DateTimeOffset now, DateTimeOffset? lastReportedAt) => lastReportedAt is { } at && now - at > StaleAfter;
 
     /// <summary>
-    /// Looks at the charger's reading.
+    /// Looks at the charger's reading. <b>Disbelief is sticky</b>: once the meter has contradicted the claim, the reading stays ignored until
+    /// the meter agrees with it again (the load back at <see cref="AgreesAtFraction"/> of the claim for <see cref="SeenFor"/>) or the claim
+    /// falls under <see cref="MinClaimWatts"/> from a charger that is reporting. A load that merely climbs back over a third of the claim does not
+    /// restore it: at 16:20 on 2026-12-06 an oven took the house to 2.5 kW against a frozen claim of 6.4 kW, which a "no longer under a
+    /// third" rule would have read as the car again, holding the battery while the oven was bought at 35.6p.
     /// </summary>
     /// <param name="now">The time now.</param>
     /// <param name="amps">The charger's current as Home Assistant holds it (a frozen value when the charger has gone quiet).</param>
@@ -112,21 +118,23 @@ internal sealed class CarReadingGuard
             double claimed = amps > CarChargeDamper.ThresholdAmps ? amps.Value * Volts : 0;
             bool big = claimed >= MinClaimWatts;
 
-            // Learn that the meter sees this car: a fresh, big claim that the load covers, for 30 s. Kept for the life of the app.
-            if (!stale)
+            // How long the load has covered the claim (90% of it): what the meter must show to see the car, and to see it again.
+            bool agreeing = big && loadWatts is { } seen && seen >= claimed * AgreesAtFraction;
+            if (agreeing)
             {
-                if (big && loadWatts is { } seen && seen >= claimed * AgreesAtFraction)
-                {
-                    _agreeSince ??= now;
-                    if (now - _agreeSince.Value >= SeenFor)
-                    {
-                        _meterSeesCar = true;
-                    }
-                }
-                else
-                {
-                    _agreeSince = null;
-                }
+                _agreeSince ??= now;
+            }
+            else
+            {
+                _agreeSince = null;
+            }
+
+            bool agreedLongEnough = _agreeSince is { } since0 && now - since0 >= SeenFor;
+
+            // Learn that the meter sees this car, from a fresh claim only (a frozen one proves nothing). Kept for the life of the app.
+            if (!stale && agreedLongEnough)
+            {
+                _meterSeesCar = true;
             }
 
             bool low = big && _meterSeesCar && loadWatts is { } load && load < claimed * ContradictedBelowFraction;
@@ -140,27 +148,37 @@ internal sealed class CarReadingGuard
             }
 
             bool contradicted = low && now - _lowSince!.Value >= ContradictedFor;
-            if (contradicted != _contradicted)
+            bool meterLost = stale && big && _meterSeesCar && loadWatts == null;
+            if (contradicted || meterLost)
             {
-                events |= contradicted ? CarReadingEvent.ContradictedByMeter : CarReadingEvent.MeterAgreesAgain;
-                _contradicted = contradicted;
+                if (!_ignoring && contradicted)
+                {
+                    events |= CarReadingEvent.ContradictedByMeter;
+                }
+
+                _ignoring = true;
+            }
+            else if (_ignoring && (agreedLongEnough || (!stale && !big)))
+            {
+                _ignoring = false;
+                events |= CarReadingEvent.MeterAgreesAgain;
             }
 
-            bool believed = !contradicted;
+            bool believed = !_ignoring;
             string? note = null;
             if (stale)
             {
                 string since = reportedSince != null && lastReportedAt.HasValue ? reportedSince(lastReportedAt.Value) : "a while ago";
 
-                // The claim is old: it stands only while the meter is known to see the car, still reads, and does not contradict it.
-                believed = big && _meterSeesCar && loadWatts != null && !contradicted;
+                // The claim is old: it stands only while the meter is known to see the car, still reads, and has not contradicted it.
+                believed = big && _meterSeesCar && !_ignoring;
                 note = believed
                     ? $"the car charger has not reported since {since}, but the meter does not contradict its last reading"
                     : $"the car charger has not reported since {since}, so its reading is ignored";
             }
-            else if (contradicted)
+            else if (_ignoring)
             {
-                note = $"the car charger says {claimed:F0} W but the meter shows {loadWatts!.Value:F0} W, so its reading is ignored";
+                note = $"the car charger says {claimed:F0} W but the meter shows {(loadWatts.HasValue ? loadWatts.Value.ToString("F0") : "nothing readable")} W, so its reading is ignored";
             }
 
             TimeSpan? again = null;
@@ -174,11 +192,11 @@ internal sealed class CarReadingGuard
                 }
             }
 
-            if (big && believed)
+            if (big && (believed || _ignoring))
             {
-                // A steady current sends no change, and the meter's disagreement is only seen by looking.
+                // A steady current sends no change, and the meter's disagreement (or its agreement again) is only seen by looking.
                 TimeSpan watch = Recheck;
-                if (_lowSince is { } lowSince)
+                if (believed && _lowSince is { } lowSince)
                 {
                     TimeSpan left = ContradictedFor - (now - lowSince) + TimeSpan.FromSeconds(1);
                     if (left > TimeSpan.Zero && left < watch)

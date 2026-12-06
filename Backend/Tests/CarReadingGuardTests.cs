@@ -204,15 +204,93 @@ public sealed class CarReadingGuardTests
         await rig.PassAtAsync(lastReport.AddMinutes(9));
         rig.Current.ShouldBe(BatteryState.NormalTOU);
 
-        // The charger comes back, the car is charging (a new dispatch), and the usual 10 s start applies.
+        // The charger comes back and the car is charging (a new dispatch): once the meter has shown the claim for 30 s the reading counts
+        // again, and the usual 10 s start applies.
         DateTimeOffset back = lastReport.AddMinutes(20);
         rig.CarAmps = Amps;
         await FreshPassAsync(rig, back, 6600);
-        rig.Current.ShouldBe(BatteryState.NormalTOU);
         await FreshPassAsync(rig, back.AddSeconds(12), 6600);
+        rig.Current.ShouldBe(BatteryState.NormalTOU);
+        await FreshPassAsync(rig, back.AddSeconds(33), 6600);
+        await FreshPassAsync(rig, back.AddSeconds(48), 6600);
         rig.Current.ShouldBe(BatteryState.Stopped);
         rig.Sent.ShouldBe([BatteryState.Stopped, BatteryState.NormalTOU, BatteryState.Stopped]);
         at.ShouldBeGreaterThan(Start);
+    }
+
+    [TestMethod]
+    public async Task AReleasedStaleReading_IsNotBelievedAgain_WhenTheHouseLoadClimbsOverAThirdOfTheClaim()
+    {
+        // 16:20 on 2026-12-06: an oven took the house to 2.5 kW, more than a third of the frozen 6.4 kW. The battery must stay released for it.
+        CarLoopControlTests.Rig rig = new(Start, realPlans: false);
+        rig.PlanSays(AutoAction.SelfUse);
+        await RealChargeAsync(rig);
+        DateTimeOffset lastReport = rig.CarLastReported!.Value;
+
+        rig.MeterShows(450);
+        await rig.PassAtAsync(lastReport.AddMinutes(6));
+        await rig.PassAtAsync(lastReport.AddMinutes(9));
+        rig.Current.ShouldBe(BatteryState.NormalTOU);
+
+        for (int minutes = 10; minutes <= 15; minutes++)
+        {
+            rig.MeterShows(2650);
+            await rig.PassAtAsync(lastReport.AddMinutes(minutes));
+        }
+
+        for (int minutes = 16; minutes <= 20; minutes++)
+        {
+            rig.MeterShows(450);
+            await rig.PassAtAsync(lastReport.AddMinutes(minutes));
+        }
+
+        rig.Current.ShouldBe(BatteryState.NormalTOU);
+        rig.Sent.ShouldBe([BatteryState.Stopped, BatteryState.NormalTOU]);
+    }
+
+    [TestMethod]
+    public async Task AReleasedFreshReading_IsNotBelievedAgain_WhenTheHouseLoadClimbsOverAThirdOfTheClaim()
+    {
+        CarLoopControlTests.Rig rig = new(Start, realPlans: false);
+        rig.PlanSays(AutoAction.SelfUse);
+        DateTimeOffset at = await RealChargeAsync(rig);
+
+        await FreshPassAsync(rig, at, 300);
+        await FreshPassAsync(rig, at.AddSeconds(125), 300);
+        rig.Current.ShouldBe(BatteryState.NormalTOU);
+
+        for (int minutes = 3; minutes <= 8; minutes++)
+        {
+            await FreshPassAsync(rig, at.AddMinutes(minutes), 2650);
+        }
+
+        await FreshPassAsync(rig, at.AddMinutes(9), 450);
+        rig.Current.ShouldBe(BatteryState.NormalTOU);
+        rig.Sent.ShouldBe([BatteryState.Stopped, BatteryState.NormalTOU]);
+    }
+
+    [TestMethod]
+    public async Task ARealRestart_WithTheChargerStillSilent_IsBelievedOnceTheMeterShowsTheCarForHalfAMinute()
+    {
+        CarLoopControlTests.Rig rig = new(Start, realPlans: false);
+        rig.PlanSays(AutoAction.SelfUse);
+        await RealChargeAsync(rig);
+        DateTimeOffset lastReport = rig.CarLastReported!.Value;
+
+        rig.MeterShows(450);
+        await rig.PassAtAsync(lastReport.AddMinutes(6));
+        await rig.PassAtAsync(lastReport.AddMinutes(9));
+        rig.Current.ShouldBe(BatteryState.NormalTOU);
+
+        // A new dispatch starts the car on its own schedule while the cloud link is still down: the meter shows 6.6 kW again.
+        DateTimeOffset restart = lastReport.AddMinutes(30);
+        rig.MeterShows(6600);
+        await rig.PassAtAsync(restart);
+        await rig.PassAtAsync(restart.AddSeconds(20));
+        rig.Current.ShouldBe(BatteryState.NormalTOU);
+        await rig.PassAtAsync(restart.AddSeconds(35));
+        await rig.PassAtAsync(restart.AddSeconds(50));
+        rig.Current.ShouldBe(BatteryState.Stopped);
     }
 
     [TestMethod]
