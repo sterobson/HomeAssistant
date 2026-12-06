@@ -451,6 +451,85 @@ public sealed class NotificationEpisodeTests
         watch.Snapshot.AtStart.ShouldBe(41);
     }
 
+    /// <summary>The facts the controller reports after the charge watch has seen <paramref name="atStart"/> then <paramref name="minutes"/> minutes at <paramref name="now"/>.</summary>
+    private static InverterFacts Watched(double atStart, double now, int minutes, DateTimeOffset t0)
+    {
+        ChargeWatch watch = new();
+        watch.Observe(t0, true, atStart);
+        watch.Observe(t0.AddMinutes(minutes), true, now);
+        (DateTimeOffset? since, double? first, double? latest) = watch.Snapshot;
+        return new InverterFacts(false, false, null, null, since, first, latest);
+    }
+
+    [TestMethod]
+    public void ABatteryThatStartedItsChargeAt99Percent_IsNeverAccusedOfNotCharging()
+    {
+        // 2026-12-05 and 06: held at 100%, drifted to 99%, told to force-charge at 05:01, 0 W until 05:30. The inverter did nothing wrong.
+        DateTimeOffset t0 = Local(12, 6, 5, 1);
+
+        Decide(Inputs(t0.AddMinutes(25), new NotificationFacts(Inverter: Watched(99, 99, 25, t0)))).ShouldBeEmpty();
+        Decide(Inputs(t0.AddMinutes(25), new NotificationFacts(Inverter: Watched(97, 97, 25, t0)))).ShouldBeEmpty(); // the start of the quiet part
+    }
+
+    [TestMethod]
+    public void ABatteryThatStallsLowerDown_StillAlerts_At60And96Percent()
+    {
+        DateTimeOffset t0 = Local(12, 6, 3, 0);
+
+        foreach (double percent in new[] { 60.0, 96.0 })
+        {
+            List<NotificationCandidate> found = Decide(Inputs(t0.AddMinutes(25), new NotificationFacts(Inverter: Watched(percent, percent, 25, t0))));
+
+            found.Count.ShouldBe(1, $"a stall at {percent}% should alert");
+            found[0].Type.ShouldBe(NotificationTypes.InverterIgnoringCommands);
+        }
+    }
+
+    [TestMethod]
+    public void ANotChargingAlert_HasItsOwnTitleAndEntity_AndSaysNothingWhenItEnds()
+    {
+        DateTimeOffset t0 = Local(12, 6, 3, 0);
+        NotificationFacts stalled = new(Inverter: Watched(60, 60, 25, t0));
+
+        IReadOnlyDictionary<string, DateTimeOffset> starts = Starts(NotificationTypes.InverterIgnoringCommands, "inverter-charge", t0);
+        NotificationCandidate alert = Decide(Inputs(t0.AddMinutes(25), stalled, starts: starts)).Single();
+
+        alert.Title.ShouldBe("Battery not charging");
+        alert.Body.ShouldBe("The battery was told to charge and its charge has not risen for 20 minutes. Check the inverter.");
+        alert.Key.ShouldBe("inverterIgnoringCommands:ep:inverter-charge@202612060300");
+        NotificationDecider.ActiveEpisodeKeys(Inputs(t0.AddMinutes(25), stalled)).ShouldBe(["inverterIgnoringCommands|inverter-charge"]);
+
+        // The wish for a charge stopped (the next price): not "obeying again", which would be wrong, and not "charging again", which would be too.
+        NotificationFacts over = new(Inverter: new InverterFacts(false, false, null, null, null, null, 60));
+        Decide(Inputs(t0.AddMinutes(40), over), SentAt((alert.Key, t0.AddMinutes(25)))).ShouldBeEmpty();
+    }
+
+    [TestMethod]
+    public void AWriteGuardEpisode_StillSaysTheInverterIsObeyingAgain_BesideAStallThatSaysNothing()
+    {
+        string revert = "inverterIgnoringCommands:ep:inverter@202612052330";
+        string stall = "inverterIgnoringCommands:ep:inverter-charge@202612060300";
+        NotificationFacts healthy = new(Inverter: new InverterFacts(false, false, null, null, null, null, 80));
+
+        List<NotificationCandidate> found = Decide(Inputs(Local(12, 6, 9), healthy), SentAt((revert, Local(12, 5, 23, 35)), (stall, Local(12, 6, 3, 25))));
+
+        found.Count.ShouldBe(1);
+        found[0].Title.ShouldBe("The inverter is obeying again");
+        found[0].Key.ShouldBe($"{revert}:cleared");
+    }
+
+    [TestMethod]
+    public void ARevertingInverter_IsReportedAsTheInverter_EvenWhileTheChargeAlsoStalls()
+    {
+        DateTimeOffset t0 = Local(12, 6, 3, 0);
+        InverterFacts both = Reverting(chargeSince: t0) with { ChargeAtStart = 60, ChargeNow = 60 };
+
+        NotificationCandidate alert = Decide(Inputs(t0.AddMinutes(25), new NotificationFacts(Inverter: both))).Single();
+
+        alert.Title.ShouldBe("Inverter ignoring the battery");
+        alert.Key.ShouldContain(":ep:inverter@");
+    }
+
     [TestMethod]
     public void RoomNaming_UsesTheDisplayNameAndAStableKey()
     {

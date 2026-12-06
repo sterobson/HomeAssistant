@@ -1,3 +1,4 @@
+using HomeAssistant.Services.Energy;
 using HomeAssistant.Services.Energy.Vpp;
 using HomeAssistant.Shared.Climate;
 using HomeAssistant.Shared.Notifications;
@@ -322,42 +323,67 @@ public static partial class NotificationDecider
 
     private sealed record Episode(string Entity, string Title, string Body, string Url, string? Detail = null, bool Bypass = false);
 
+    /// <summary>The episode entity for the write guard's revert and the lock state: the inverter is the thing at fault, so it says it is obeying again.</summary>
+    internal const string InverterEntity = "inverter";
+
+    /// <summary>The episode entity for a battery that was told to charge and did not: a different cause, its own wording, and no "obeying again".</summary>
+    internal const string ChargeStallEntity = "inverter-charge";
+
+    /// <summary>
+    /// A battery told to force-charge for <see cref="NotChargingAfter"/> whose charge has not risen a point. Not when the charge began within the
+    /// taper of full (<see cref="ChargeTaper.NoStallAlertFromPercent"/>): there the battery takes next to nothing and a point in 20 minutes is
+    /// not to be expected, so a full battery, held at 100% and drifted to 99%, was accused of ignoring the inverter at 05:21 on 2026-12-05 and 06
+    /// (HOME-ASSISTANT.md gotcha 61). A real stall lower down still alerts.
+    /// </summary>
     internal static bool IsNotCharging(NotificationInputs inputs, InverterFacts facts) =>
         facts.ChargeWantedSince is { } since && inputs.Now - since >= NotChargingAfter && facts.ChargeAtStart is { } atStart && facts.ChargeNow is { } now
-        && now - atStart < 1;
+        && atStart < ChargeTaper.NoStallAlertFromPercent && now - atStart < 1;
 
     private static List<Episode> InverterEpisodes(NotificationInputs inputs)
     {
         InverterFacts? inverter = inputs.FactsOrNone.Inverter;
-        if (inverter == null || !(inverter.IgnoringCommands || inverter.Locked || IsNotCharging(inputs, inverter)))
+        if (inverter == null)
         {
             return [];
         }
 
-        string body;
-        if (inverter.IgnoringCommands)
+        // It breaks through quiet hours only while a charge is wanted: a night's charge can still be saved at 23:45, not at 07:00.
+        if (inverter.IgnoringCommands || inverter.Locked)
         {
-            string wanted = DescribeState(inverter.Wanted);
-            body = $"The inverter is ignoring the battery. It reverted {wanted} within 30 seconds" + (inverter.Locked ? " and its lock state is Locked. " : ". ") +
-                "Unlock it in Home Assistant or the SolaX app.";
-        }
-        else if (inverter.Locked)
-        {
-            body = "The inverter's lock state is Locked, so it is likely to ignore the battery's commands. Unlock it in Home Assistant or the SolaX app.";
-        }
-        else
-        {
-            body = "The battery was told to charge and its charge has not risen for 20 minutes. Check the inverter.";
+            string body;
+            if (inverter.IgnoringCommands)
+            {
+                string wanted = DescribeState(inverter.Wanted);
+                body = $"The inverter is ignoring the battery. It reverted {wanted} within 30 seconds" + (inverter.Locked ? " and its lock state is Locked. " : ". ") +
+                    "Unlock it in Home Assistant or the SolaX app.";
+            }
+            else
+            {
+                body = "The inverter's lock state is Locked, so it is likely to ignore the battery's commands. Unlock it in Home Assistant or the SolaX app.";
+            }
+
+            return [new Episode(InverterEntity, "Inverter ignoring the battery", body, BatteryUrl, Bypass: inverter.ChargeWanted)];
         }
 
-        // It breaks through quiet hours only while a charge is wanted: a night's charge can still be saved at 23:45, not at 07:00.
-        return [new Episode("inverter", "Inverter ignoring the battery", body, BatteryUrl, Bypass: inverter.ChargeWanted)];
+        if (IsNotCharging(inputs, inverter))
+        {
+            return [new Episode(ChargeStallEntity, "Battery not charging",
+                "The battery was told to charge and its charge has not risen for 20 minutes. Check the inverter.", BatteryUrl, Bypass: inverter.ChargeWanted)];
+        }
+
+        return [];
     }
 
-    /// <summary>(5) The inverter ignoring commands (reverting them, locked, or the battery not charging when told to).</summary>
+    /// <summary>
+    /// (5) The inverter ignoring commands (reverting them, locked) and the battery not charging when told to. Only the first two say "obeying again"
+    /// when they end: a stall ends because the wish for a charge stopped (the next price, the charge target), not because the battery charged, so
+    /// "charging again" would be as wrong as the old text, and the alert simply stands as sent.
+    /// </summary>
     internal static List<NotificationCandidate> InverterNotifications(NotificationInputs inputs, IReadOnlyDictionary<string, DateTimeOffset> sent) =>
         Episodes(inputs, sent, NotificationTypes.InverterIgnoringCommands, InverterEpisodes(inputs), InverterReminderEvery,
-            followUp: _ => ("The inverter is obeying again", "The inverter is obeying the battery's commands again."), ThreeHours);
+            followUp: entity => entity == InverterEntity
+                ? ("The inverter is obeying again", "The inverter is obeying the battery's commands again.")
+                : null, ThreeHours);
 
     /// <summary>(6) The battery reaches its floor while importing at a non-cheap rate, and the cheap rate is still ahead.</summary>
     internal static NotificationCandidate? BatteryFloorBeforeCheap(NotificationInputs inputs)
@@ -541,7 +567,7 @@ public static partial class NotificationDecider
     /// has one). Keys: <c>type:ep:entity@start</c>, <c>…:rN</c> for the Nth reminder, <c>…:cleared</c>.
     /// </summary>
     private static List<NotificationCandidate> Episodes(NotificationInputs inputs, IReadOnlyDictionary<string, DateTimeOffset> sent, string type,
-        List<Episode> active, TimeSpan? reminderEvery, Func<string, (string Title, string Body)>? followUp, int ttlSeconds)
+        List<Episode> active, TimeSpan? reminderEvery, Func<string, (string Title, string Body)?>? followUp, int ttlSeconds)
     {
         List<NotificationCandidate> found = [];
         foreach (Episode episode in active)
@@ -571,7 +597,7 @@ public static partial class NotificationDecider
 
     /// <summary>For each entity that was alerted about and is no longer reported: one message, however many outages it left behind.</summary>
     private static List<NotificationCandidate> Cleared(NotificationInputs inputs, IReadOnlyDictionary<string, DateTimeOffset> sent, string type,
-        List<Episode> active, Func<string, (string Title, string Body)> followUp, int ttlSeconds)
+        List<Episode> active, Func<string, (string Title, string Body)?> followUp, int ttlSeconds)
     {
         string prefix = $"{type}:ep:";
         HashSet<string> stillActive = [.. active.Select(e => e.Entity)];
@@ -605,7 +631,12 @@ public static partial class NotificationDecider
                 continue;
             }
 
-            (string title, string body) = followUp(group.Key);
+            if (followUp(group.Key) is not { } message)
+            {
+                continue; // an entity with no "it is fine again" message
+            }
+
+            (string title, string body) = message;
             found.Add(new NotificationCandidate(type, $"{pending[0].Key}:cleared", title, body, BatteryOrHeating(type),
                 ttlSeconds, AlsoMarkSent: [.. pending.Skip(1).Select(a => $"{a.Key}:cleared")]));
         }
