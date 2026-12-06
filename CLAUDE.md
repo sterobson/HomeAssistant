@@ -956,6 +956,16 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
     first: the house is importing 1000 W"). The published plan can still show a "Sending solar to the grid first" slot the gate
     then declines; the chart shows the plan, the decision strip shows what was done.
   - A decision stored as `"2"` (08:20:36, gotcha 52) is fixed by writing the names explicitly (`StateName`); its cause was not found.
+- **The plan treats 98.5% of capacity as full for charging** (2026-12-06, built, tested with fakes, **not deployed**; HOME-ASSISTANT.md gotcha 61).
+  `AutoPlanner.PlanActions` used `soc >= CapacityKwh`, so a battery held at 100% that had drifted to 99% (20.2 of 20.4 kWh) looked like it had
+  0.2 kWh of room and was topped up in the last 7.6p slot; the inverter takes nothing at 99% (0 W for 29 minutes under Force Charge, seen
+  2026-12-05 and 06), which tripped the not-charging alert (Push notifications, below). Now `ChargeTaper.FullForChargingPercent` (98.5, kept beside
+  the alert's 97 in `ChargeTaper`) and over offers no "charge", so the slot holds or self-uses. Only the plan's `PlanActions` changed: `Execute` (replays)
+  keeps every action, and the top-step epsilon, the feed-in 99% gate (`FeedInGate.MinimumChargePercent`) and the controller's own charge targets (zones,
+  boosts, Never below) are untouched, so a zone or boost can still send Force Charge at 99% (not seen to happen). Replay Mar-Nov 2026
+  (275 days, Release, 2026-12-06): **identical before and after**, Auto £641.66, perfect forecasts £672.76, 293.3 kWh solar lost, 261 cycles. That is
+  expected, not proof of no effect: the replay model has no drift from 100% to 99%, so it never sits in the band. **Unmeasured:** whether Force
+  Charge at 98% charges; 98.5 is a chosen threshold between the 97% (3.2 kW) and 99% (0 W) points. Tests: `ChargeTaperTests`.
 - **The stored prices of a past day are written by `BatteryHistoryBackfillService.BackfillPricingAsync` only when the sensors' history prices the whole day** (2026-12-03, HOME-ASSISTANT.md
   gotcha 55; built, committed, **not deployed**). It used to rewrite the **whole month** of the requested date on every start-up (7 times), and for any day the
   recorder (about 10 days) and `OctopusReader` (a week) could not see it posted one flat price (the first rate it had), so every month back to February 2026 is flat
@@ -1558,6 +1568,13 @@ Where each reads from:
 - Inverter: `BatteryControlService.GetInverterFacts()` (`BatteryWriteGuard` outage, lock state, and a `ChargeWatch`: told to
   force-charge for 20 minutes and the charge has not risen a point). It is the one alert that **breaks through quiet hours**,
   and only while a charge is wanted.
+  **The not-charging alert (2026-12-06, built, not deployed; HOME-ASSISTANT.md gotcha 61):** a charge that began at 97% or more
+  (`ChargeTaper.NoStallAlertFromPercent`) is never accused, because a battery at 99% takes 0 W under Force Charge and the alert had
+  fired at 05:21 on 2026-12-05 and 06 for a full battery; a stall at 96% or lower still alerts. It is its own episode, entity
+  `inverter-charge`, titled "Battery not charging", and **sends no follow-up**: it ends because the wish for a charge stopped, not
+  because the battery charged, so neither "obeying again" nor "charging again" would be true. The write-guard and lock episodes keep
+  entity `inverter`, their title and "obeying again"; a revert and a stall at once are reported as the revert only. A stall alert
+  sent before this build has the old `inverter` key, and if its episode was not yet cleared when the build starts it gets one "obeying again".
 - Heating: `HeatingControlService.PublishHeatingFacts` after each room-state upload (silent thermometers, flagged valve
   faults, relay unavailable in relay mode); the relay must be unavailable 10 minutes. Device batteries: `DeviceBatteryPushService`
   hands each day's readings to `DeviceBatteryLevelStore`; a cell is low when two daily readings in a row are ≤ 20%, and stays
