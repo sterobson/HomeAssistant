@@ -67,6 +67,23 @@ internal sealed class CarChargeDamper
         }
     }
 
+    /// <summary>
+    /// The charger's reading cannot be believed (<see cref="CarReadingGuard"/>): the car does not count as charging at once, without the
+    /// 30 s wait, which is for a reading that dips, not for one that is known to be wrong. A reading that comes back above the threshold
+    /// then has to last <see cref="OnAfter"/> like any other start.
+    /// </summary>
+    public bool Distrust()
+    {
+        lock (_lock)
+        {
+            _started = true;
+            _raw = false;
+            _steady = false;
+            _rawSince = _clock.GetUtcNow();
+            return false;
+        }
+    }
+
     /// <summary>How long until the answer changes if the reading stays as it is, or null when it is not about to.</summary>
     public TimeSpan? ChangesIn
     {

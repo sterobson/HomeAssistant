@@ -11,6 +11,14 @@ public interface ICarCharger
     double? ChargerCurrent { get; }
 
     /// <summary>
+    /// When the charger last reported anything: the newest update among its fast-changing sensors (grid, house, CT and EV power, and the
+    /// current), which change every few seconds while it is online. Null when that cannot be told (a house without those sensors, or none
+    /// reading a value), and the charger's readings are then taken as they always were. Home Assistant keeps an offline Hypervolt's entities at
+    /// their last value with no report at all, so a stale reading looks valid (<see cref="CarReadingGuard"/>, 2026-12-06).
+    /// </summary>
+    DateTimeOffset? LastReportedAt { get; }
+
+    /// <summary>
     /// True when the car reads plugged in, false when not, null when unknown or the house has no such sensor. Read from Home Assistant on
     /// every call, never cached: the battery controller asks on every pass.
     /// </summary>

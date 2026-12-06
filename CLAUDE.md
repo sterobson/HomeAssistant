@@ -735,6 +735,23 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   Super Eco then leaves the car alone while the battery self-uses, and whether Octopus starts a dispatch with the mode in Eco), and that the sensor's
   attributes change as the unit tests assume. **Deploy order: Functions first** (both `DeviceSettingsDto` fields, or a save drops them), then the
   NetDaemon app on the house, then the website (which changed only to stop re-saving the rules, below).
+- **A car charger reading only counts while it is fresh, and while the meter shows it** (owner, 2026-12-06; built, tested with fakes, committed on
+  `claude/car-reading-stale-fix-3b7c53`, **not deployed**, never tried on the real charger; HOME-ASSISTANT.md gotcha 62). The Hypervolt lost its cloud link at 13:13
+  and Home Assistant kept every entity at its last value (27.7 A) until 16:57; the car really charged until 16:00, then the battery was held for the hour after
+  (0.577 kWh imported at 35.6p, with the battery on 99%). [CarReadingGuard](Backend/App/Devices/CarChargers/CarReadingGuard.cs) (pure, `CarReadingGuardTests`) runs on every pass before
+  the damper: **(1) stale** when the newest `LastUpdated` among `sensor.hypervolt_grid_power`, `house_power`, `ct_power`, `ev_power` and the current
+  (`HypervoltPro3.LastReportedAt`; null, so trusted as before, for a house without those sensors) is over **5 minutes** old (recorder, 10 days: their gaps have a median under 2 s
+  and 12 s at p99.9; the only gaps over 3 minutes were real outages, the shortest of the rest 12.6 min); **(2) contradicted** when a claim of 2 kW or more
+  (current x 230 V) is met by a house load (`FeedInGate.HouseLoadW`) under a third of it for 2 minutes (794 minutes of real charging: load 1.01 times the claim at p1; the only
+  low stretches outside the incident were 10-20 s at session edges). **A stale reading is not simply "not charging"**: the car charged for 2 h 47 min after the link died, so
+  releasing the battery at the 5-minute mark would have fed it 6.6 kW; while stale the last claim stands only while the meter still shows a fitting load, and with no
+  meter reading or a claim under 2 kW it does not. The meter is trusted only after this run of the app has seen it agree with a fresh claim for 30 s, so a house whose car
+  is not behind the meter (Kevin's: unverified) is never judged by it, and then a stale reading releases the battery. A disbelieved reading goes to the damper as
+  `Distrust()` (no 30 s wait) and the headroom for the battery's charge current ignores it. The decision reason ends "(the car charger has not reported since 13:13, so its reading is ignored)"
+  or "(the car charger says N W but the meter shows M W ...)", and the log says once when the charger goes quiet and when it is back, and once per contradiction. `IsPluggedIn`, `ChargeMode` and
+  `IsSwitchOn` read null while the charger is quiet, which `CarSurplusMode` and `VppCarPause` already take as unknown. A planned-dispatch car slot does not depend on the charger and still holds.
+  **Unproven:** the thresholds are from one charger and ten days; what `LastUpdated` shows after a HA restart with the charger offline; `ReadCarKwhAsync` still integrates the frozen current (about 6 kWh of phantom car on 6 Dec).
+  **Deploy order:** the NetDaemon app only (no DTO changed).
 - **An Auto zone has a "Target %" and a "Never below %"** (owner, 2026-12-04: "Target % will default to 20%, Never below % will default to 15%. If the battery
   gets below that then it will import to charge it"; built, tested with fakes, **not deployed**, never run on a real inverter). *Target* is the existing
   `targetPercent` (its label changed from "Keep at least"; **since later that day it is the plan's soft aim, not its floor: see "The target is soft" below**). *Never below* is new: `BatteryZoneRule.NeverBelowPercent` on each Auto zone

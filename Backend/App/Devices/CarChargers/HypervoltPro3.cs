@@ -34,7 +34,52 @@ internal class HypervoltPro3 : ICarCharger, ICarChargerControl, IDisposable
     private List<IDisposable> _subscriptions = [];
     private readonly SemaphoreSlim _rebindLock = new(1, 1);
 
+    /// <summary>
+    /// The charger's sensors that change every few seconds while it is online (recorder, 2026-11-26 to 12-06: a change every 1 s at the median and
+    /// 12 s at the 99.9th percentile). Used only to tell when it has gone quiet; the current is added to them, and a house without any of them
+    /// has no freshness to judge. Not the voltage, the session energy or the switch, which can hold one value for hours.
+    /// </summary>
+    internal static readonly string[] FreshnessEntityIds =
+    [
+        "sensor.hypervolt_grid_power", "sensor.hypervolt_house_power", "sensor.hypervolt_ct_power", "sensor.hypervolt_ev_power",
+    ];
+
+    private readonly TimeProvider _time;
+
     public double? ChargerCurrent => _chargerCurrentSensor?.State;
+
+    /// <summary>
+    /// The newest update among the fast-changing sensors that hold a value (an unknown or unavailable one proves nothing about the charger,
+    /// and one just reloaded reads fresh); null when no companion sensor has one, so a house without them is judged as before.
+    /// </summary>
+    public DateTimeOffset? LastReportedAt
+    {
+        get
+        {
+            DateTimeOffset? newest = null;
+            bool companion = false;
+            foreach (string id in _chargerCurrentSensor == null ? FreshnessEntityIds : [.. FreshnessEntityIds, _chargerCurrentSensor.EntityId])
+            {
+                EntityState? state = _ha.GetState(id);
+                if (state == null || state.State is null or "unknown" or "unavailable" || state.LastUpdated is not { } updated)
+                {
+                    continue;
+                }
+
+                companion |= id != _chargerCurrentSensor?.EntityId;
+                DateTimeOffset at = new(DateTime.SpecifyKind(updated, updated.Kind == DateTimeKind.Unspecified ? DateTimeKind.Utc : updated.Kind));
+                if (newest == null || at > newest)
+                {
+                    newest = at;
+                }
+            }
+
+            return companion ? newest : null;
+        }
+    }
+
+    /// <summary>True when the charger has gone quiet, so what its other entities say (plugged in, mode, switch) is as old as its current.</summary>
+    private bool IsStale => CarReadingGuard.IsStale(_time.GetUtcNow(), LastReportedAt);
 
     public event Func<Task>? PlannedDispatchesChanged;
 
@@ -43,8 +88,10 @@ internal class HypervoltPro3 : ICarCharger, ICarChargerControl, IDisposable
     private readonly object _dispatchLock = new();
     private IDisposable? _dispatchWatch;
 
-    public HypervoltPro3(IHaContext ha, HistoryService historyService, IDeviceSettingsPersistenceService settingsPersistence, ILogger<HypervoltPro3> logger)
+    public HypervoltPro3(IHaContext ha, HistoryService historyService, IDeviceSettingsPersistenceService settingsPersistence, ILogger<HypervoltPro3> logger,
+        TimeProvider time)
     {
+        _time = time;
         _ha = ha;
         _historyService = historyService;
         _settingsPersistence = settingsPersistence;
@@ -162,12 +209,15 @@ internal class HypervoltPro3 : ICarCharger, ICarChargerControl, IDisposable
     internal string? ModeEntityId =>
         _configuredModeId ?? (_ha.GetState(FallbackModeEntityId) != null ? FallbackModeEntityId : null);
 
+    // The three below read null while the charger has gone quiet: an offline Hypervolt keeps every entity at its last value (2026-12-06), and
+    // their own timestamps prove nothing (a plug and a mode may not change for days). Null is what CarSurplusMode and VppCarPause already
+    // take as unknown: no export held back for a car that may be unplugged, and no "off" sent to a charger that cannot hear it.
     public bool? IsPluggedIn
     {
         get
         {
             string? id = PluggedEntityId;
-            return id == null ? null : _ha.GetState(id)?.State switch
+            return id == null || IsStale ? null : _ha.GetState(id)?.State switch
             {
                 "on" => true,
                 "off" => false,
@@ -181,7 +231,7 @@ internal class HypervoltPro3 : ICarCharger, ICarChargerControl, IDisposable
         get
         {
             string? id = ModeEntityId;
-            string? state = id == null ? null : _ha.GetState(id)?.State;
+            string? state = id == null || IsStale ? null : _ha.GetState(id)?.State;
             return state is null or "unavailable" or "unknown" ? null : state;
         }
     }
@@ -194,7 +244,7 @@ internal class HypervoltPro3 : ICarCharger, ICarChargerControl, IDisposable
         get
         {
             string? id = SwitchEntityId;
-            return id == null ? null : _ha.GetState(id)?.State switch
+            return id == null || IsStale ? null : _ha.GetState(id)?.State switch
             {
                 "on" => true,
                 "off" => false,
