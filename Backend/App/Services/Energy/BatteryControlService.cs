@@ -129,6 +129,9 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     private readonly CarChargeDamper _carDamper;
     private IDisposable? _carDamperWake;
 
+    /// <summary>Decides whether the charger's current can be believed at all: not when it has gone quiet, nor when the meter does not show it (<see cref="CarReadingGuard"/>, 2026-12-06).</summary>
+    private readonly CarReadingGuard _carGuard = new();
+
     /// <summary>Whether, on the last pass, a plugged-in car's charger followed surplus (so the plans were told a forced export would go into the car).</summary>
     private bool _previousCarAbsorbsExport;
 
@@ -680,8 +683,12 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             // The car counts as charging once its current has been above 1 A for 10 s, until it has been under for 30 s (2026-12-04): a Super
             // Eco charger started the car for a few seconds at a time and the inverter followed every one. No reading ahead of time wakes
             // a steady current, so a pass is scheduled for the moment the answer would change.
-            bool isCarCharging = _carDamper.Observe(_carCharger.ChargerCurrent);
-            ScheduleCarDamperWake(_carDamper.ChangesIn);
+            // First the charger's reading must be believable (2026-12-06): Home Assistant kept an offline Hypervolt's 27.7 A for 3 h 44 min.
+            CarReading carReading = _carGuard.Observe(_timeProvider.GetUtcNow(), _carCharger.ChargerCurrent, _carCharger.LastReportedAt,
+                FeedInGate.HouseLoadW(_homeBattery.LivePower), FormatLocalTime);
+            LogCarReading(carReading);
+            bool isCarCharging = carReading.Believed ? _carDamper.Observe(carReading.Amps) : _carDamper.Distrust();
+            ScheduleCarDamperWake(Soonest(_carDamper.ChangesIn, carReading.CheckAgainIn));
 
             // Whether a forced export would go into the car (plugged in, charger following surplus), read live on every pass, never kept.
             bool carAbsorbsExport = ReadCarAbsorbsExport();
@@ -692,7 +699,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             ReportInverterLock();
 
             // Set the battery's max charging current, which is 50A minus whatever the car is drawing
-            double hypervoltCurrent = _carCharger.ChargerCurrent ?? 0;
+            double hypervoltCurrent = carReading.Amps ?? 0;
             _homeBattery.SetMaxChargeCurrentHeadroom((int)hypervoltCurrent);
 
             // Resolve zones from current rules + pricing slots and find the active zone
@@ -925,7 +932,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                 _writeGuard.NoteSent(desiredHomeBatteryState, passAt);
                 ScheduleWriteGuardWake(passAt + BatteryWriteGuard.ReadBackAfter, passAt);
                 RecordDecision(desiredHomeBatteryState, zoneDesiredState, vppPlan, activeZone, zoneOwnTargetPercent,
-                    effectiveTargetPercent, homeBatteryChargePct, isCarCharging, autoSlot, overrideReason, feedInGateReason, carPauseNote, neverBelowReason);
+                    effectiveTargetPercent, homeBatteryChargePct, isCarCharging, autoSlot, overrideReason, feedInGateReason, carPauseNote, neverBelowReason, carReading.Note);
                 _overrideDecisionKey = overrideKey;
 
                 _logger.LogInformation(
@@ -963,7 +970,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                 // a hold while the car had already stopped the battery, a cancel that leaves things as they were): the strip
                 // still needs its row, so record it. Nothing is sent to the inverter.
                 RecordDecision(desiredHomeBatteryState, zoneDesiredState, vppPlan, activeZone, zoneOwnTargetPercent,
-                    effectiveTargetPercent, homeBatteryChargePct, isCarCharging, autoSlot, overrideReason, feedInGateReason, carPauseNote, neverBelowReason);
+                    effectiveTargetPercent, homeBatteryChargePct, isCarCharging, autoSlot, overrideReason, feedInGateReason, carPauseNote, neverBelowReason, carReading.Note);
                 _overrideDecisionKey = overrideKey;
             }
 
@@ -1201,6 +1208,43 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
         {
             _logger.LogDebug(ex, "Could not read whether the car is plugged in and in a surplus mode");
             return false;
+        }
+    }
+
+    private string FormatLocalTime(DateTimeOffset at) => TimeZoneInfo.ConvertTime(at, _timeProvider.LocalTimeZone).ToString("HH:mm", CultureInfo.InvariantCulture);
+
+    private static TimeSpan? Soonest(TimeSpan? first, TimeSpan? second) =>
+        first == null ? second : second == null ? first : first < second ? first : second;
+
+    /// <summary>Says once, in the log, when the charger goes quiet or comes back, and when the meter stops or starts agreeing with its claim.</summary>
+    private void LogCarReading(CarReading reading)
+    {
+        if (reading.Event == CarReadingEvent.None)
+        {
+            return;
+        }
+
+        if (reading.Event.HasFlag(CarReadingEvent.WentStale))
+        {
+            _logger.LogWarning("The car charger has not reported since {Since}: its reading ({Amps} A) is {Treated}",
+                reading.LastReportedAt.HasValue ? FormatLocalTime(reading.LastReportedAt.Value) : "unknown", (reading.ClaimedWatts / CarReadingGuard.Volts).ToString("F1"),
+                reading.Believed ? "kept only while the meter does not contradict it" : "ignored");
+        }
+
+        if (reading.Event.HasFlag(CarReadingEvent.ReportingAgain))
+        {
+            _logger.LogInformation("The car charger is reporting again");
+        }
+
+        if (reading.Event.HasFlag(CarReadingEvent.ContradictedByMeter))
+        {
+            _logger.LogWarning("The car charger reports {Claimed} W but the grid shows {Load} W: ignoring the charger's reading",
+                reading.ClaimedWatts.ToString("F0"), reading.LoadWatts?.ToString("F0") ?? "unknown");
+        }
+
+        if (reading.Event.HasFlag(CarReadingEvent.MeterAgreesAgain))
+        {
+            _logger.LogInformation("The meter shows the car's draw again: the charger's reading counts");
         }
     }
 
@@ -1578,7 +1622,8 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     /// </summary>
     private void RecordDecision(BatteryState state, BatteryState zoneState, VppPlan plan, ResolvedZone? activeZone,
         double zoneOwnTargetPercent, double effectiveTargetPercent, double? soc, bool isCarCharging, PlannedSlot? autoSlot,
-        string? overrideReason = null, string? feedInGateReason = null, string? carPauseNote = null, string? neverBelowReason = null)
+        string? overrideReason = null, string? feedInGateReason = null, string? carPauseNote = null, string? neverBelowReason = null,
+        string? carReadingNote = null)
     {
         bool vppHeldAnExportZone = activeZone?.Action == BatteryZoneAction.Export && effectiveTargetPercent > zoneOwnTargetPercent
             && soc > zoneOwnTargetPercent && state != BatteryState.ForceDischarging;
@@ -1627,6 +1672,12 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             reason = activeZone is { IsDefault: true }
                 ? "No zone covers this time and no Auto plan could be made: normal self-use"
                 : "No battery rule active: normal self-use";
+        }
+
+        if (carReadingNote != null)
+        {
+            // A reading that is old or that the meter contradicts is being ignored: the record says so, whatever else decided.
+            reason = $"{reason} ({carReadingNote})";
         }
 
         BatteryDecisionDto decision = new()

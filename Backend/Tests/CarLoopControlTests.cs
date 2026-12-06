@@ -37,7 +37,7 @@ public sealed class CarLoopControlTests
 
     private static DateTimeOffset At(int hour, int minute) => new(2026, 12, 4, hour, minute, 0, TimeSpan.Zero);
 
-    private sealed class Rig
+    internal sealed class Rig
     {
         public FakeTimeProvider Time { get; } = new();
         public IHomeBattery Battery { get; } = Substitute.For<IHomeBattery>();
@@ -50,9 +50,22 @@ public sealed class CarLoopControlTests
         public IHaContext Ha { get; } = Substitute.For<IHaContext>();
         public DeviceSettingsDto Held { get; } = new() { Battery = new BatterySettingsDto { UsageBoosts = [] } };
         public List<BatteryState> Sent { get; } = [];
+
+        /// <summary>The decisions the controller posted (each is flushed in the background, so wait for them).</summary>
+        public List<BatteryDecisionDto> Posted { get; } = [];
         public BatteryState Current { get; set; } = BatteryState.NormalTOU;
         public double Soc { get; set; } = 70;
         public double CarAmps { get; set; }
+
+        /// <summary>When the charger last reported (null: unknown, so its reading is taken as fresh, as for a house without the sensors).</summary>
+        public DateTimeOffset? CarLastReported { get; set; }
+
+        /// <summary>What the inverter's live power says (null: unreadable). The house load is solar + import - export - battery charge.</summary>
+        public LivePowerReading? Live { get; set; }
+
+        /// <summary>The house drawing this much, all of it imported, with the battery idle.</summary>
+        public void MeterShows(double watts) => Live = new LivePowerReading(0, 0, watts, 0);
+
         public BatteryControlService Sut { get; }
 
         /// <param name="realPlans">The real <see cref="AutoPlanService"/> (the planner as it runs), otherwise a fake whose plan the test sets.</param>
@@ -105,8 +118,18 @@ public sealed class CarLoopControlTests
                 Current = call.Arg<BatteryState>();
             });
             Car.ChargerCurrent.Returns(_ => (double?)CarAmps);
+            Car.LastReportedAt.Returns(_ => CarLastReported);
+            Battery.LivePower.Returns(_ => Live);
             Decisions.PostPlanAsync(Arg.Any<string>(), Arg.Any<BatteryPlanDto>()).Returns(true);
-            Decisions.PostDecisionsAsync(Arg.Any<string>(), Arg.Any<List<BatteryDecisionDto>>()).Returns(true);
+            Decisions.PostDecisionsAsync(Arg.Any<string>(), Arg.Any<List<BatteryDecisionDto>>()).Returns(call =>
+            {
+                lock (Posted)
+                {
+                    Posted.AddRange(call.Arg<List<BatteryDecisionDto>>());
+                }
+
+                return Task.FromResult(true);
+            });
 
             Sut = provider.GetRequiredService<BatteryControlService>();
             Sut.MarkAsInitialized();
