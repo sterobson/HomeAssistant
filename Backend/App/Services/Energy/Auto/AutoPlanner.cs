@@ -566,12 +566,15 @@ public static class AutoPlanner
     /// feed-in first only on a full battery, because the controller sends that mode only then (<see cref="FeedInGate"/>: below it the inverter
     /// grid-charges at the peak rate, so it is sent self-use instead), and the model of it below full is a grid charge that ties with
     /// "charge" and so was chosen where charging was meant, only to be refused by the gate; and "charge" on a full battery, which
-    /// takes nothing and so is only "hold" under another name (the plan read "charging" while it bought the house's power).
+    /// takes nothing and so is only "hold" under another name (the plan read "charging" while it bought the house's power). Full here
+    /// is <see cref="ChargeTaper.FullForChargingPercent"/> and over, not only exactly 100%: the battery, held at 100%, drifts to 99%, and
+    /// Force Charge at 99% draws 0 W, so a top-up there was 29 minutes of useless command and, tripping the not-charging alert, a 05:21
+    /// push notification on 2026-12-05 and 06 (HOME-ASSISTANT.md gotcha 61).
     /// Replays of the past (<see cref="Execute"/>) keep every action the rule allows.
     /// </summary>
     private static AutoAction[] PlanActions(AutoSlot slot, AutoAction[] allowed, double soc, AutoBattery battery)
     {
-        bool full = soc >= battery.CapacityKwh - 1e-6;
+        bool full = soc >= (battery.CapacityKwh * ChargeTaper.FullForChargingPercent / 100) - 1e-6;
         bool nearlyFull = soc >= (battery.CapacityKwh * FeedInGate.MinimumChargePercent / 100) - 1e-6;
 
         // Below the soft target the battery never exports or feeds in first (2026-12-04): those send its energy to the grid, and nothing
