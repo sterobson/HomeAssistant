@@ -134,6 +134,12 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     private IDisposable? _powerDownWake;
     private DateTimeOffset? _powerDownWakeAt;
 
+    // The trimmed export (2026-12-08): the watts the last pass held a forced export to by remote control (null: not trimming). While
+    // it is set the inverter itself reads self-use, so that reading is taken as force discharging by the rules above it.
+    private readonly IRemoteExport? _remoteExport;
+    private int? _trimmedExportW;
+    private IDisposable? _remoteExportWake;
+
     /// <summary>Steadies "the car is charging" so a few seconds of current cannot flip the inverter (<see cref="CarChargeDamper"/>, 2026-12-04).</summary>
     private readonly CarChargeDamper _carDamper;
     private IDisposable? _carDamperWake;
@@ -203,8 +209,10 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                                  IForecastTuning? forecastTuning = null,
                                  ICarChargerVppPause? carPause = null,
                                  IPowerDownExport? powerDown = null,
-                                 IHappyHours? happyHours = null)
+                                 IHappyHours? happyHours = null,
+                                 IRemoteExport? remoteExport = null)
     {
+        _remoteExport = remoteExport;
         _powerDown = powerDown;
         _happyHours = happyHours;
         _carPause = carPause;
@@ -752,7 +760,12 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
 
             DateTime now = _timeProvider.GetLocalNow().DateTime;
             int currentMinutes = now.Hour * 60 + now.Minute;
-            BatteryState currentHomeBatteryState = _homeBattery.GetHomeBatteryState();
+            // What the inverter's mode reads, and what it is doing: under a trimmed export it reads self-use while the remote control
+            // exports, so the rules (and their hysteresis) see the export, and only the write guard sees the mode.
+            BatteryState inverterMode = _homeBattery.GetHomeBatteryState();
+            BatteryState currentHomeBatteryState = _trimmedExportW != null && inverterMode == BatteryState.NormalTOU
+                ? BatteryState.ForceDischarging
+                : inverterMode;
             ReportInverterLock();
 
             // Set the battery's max charging current, which is 50A minus whatever the car is drawing
@@ -1001,8 +1014,18 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             // judged only 30 s after it was sent, and nothing is sent again for the same state before then.
             DateTimeOffset passAt = _timeProvider.GetUtcNow();
             _chargeWatch.Observe(passAt, desiredHomeBatteryState == BatteryState.ForceCharging, homeBatteryChargePct);
-            WriteAssessment assessment = _writeGuard.Assess(desiredHomeBatteryState, currentHomeBatteryState, passAt);
-            ReportWriteAssessment(assessment, desiredHomeBatteryState, currentHomeBatteryState);
+
+            // A forced export at a time that has had a Power Down is held under the limit by remote control, over self-use; every
+            // other export is the inverter's own force discharge. This also stops the remote control once it is not wanted, before
+            // any new mode is sent.
+            int? previousTrimW = _trimmedExportW;
+            _trimmedExportW = await UpdateRemoteExportAsync(desiredHomeBatteryState, inverterMode, vppPlan, homeBatteryChargePct,
+                overrideFloorPercent, passAt);
+            bool trimChanged = _trimmedExportW != previousTrimW;
+            BatteryState command = _trimmedExportW != null ? BatteryState.NormalTOU : desiredHomeBatteryState;
+
+            WriteAssessment assessment = _writeGuard.Assess(command, inverterMode, passAt);
+            ReportWriteAssessment(assessment, command, inverterMode);
             if (assessment.WakeAt.HasValue)
             {
                 ScheduleWriteGuardWake(assessment.WakeAt.Value, passAt);
@@ -1010,21 +1033,21 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
 
             PowerDownNote? powerDownNote = powerDownNow == null ? null : new PowerDownNote(powerDownNow, powerDownStoppedCharge);
 
-            if (desiredHomeBatteryState != currentHomeBatteryState && assessment.Verdict != WriteVerdict.Send)
+            if (command != inverterMode && assessment.Verdict != WriteVerdict.Send)
             {
                 // Held back, so no write, no decision record and no "Battery state changed" line: each of those would
                 // otherwise repeat for every revert, which is how 2,938 of them piled up overnight.
                 _logger.LogDebug("Not sending {DesiredHomeBatteryState} to the inverter ({Verdict}); triggered by {TriggeredBy}",
-                    desiredHomeBatteryState, assessment.Verdict, trigger);
+                    command, assessment.Verdict, trigger);
             }
-            else if (desiredHomeBatteryState != currentHomeBatteryState)
+            else if (command != inverterMode)
             {
-                _homeBattery.SetHomeBatteryState(desiredHomeBatteryState);
-                _writeGuard.NoteSent(desiredHomeBatteryState, passAt);
+                _homeBattery.SetHomeBatteryState(command);
+                _writeGuard.NoteSent(command, passAt);
                 ScheduleWriteGuardWake(passAt + BatteryWriteGuard.ReadBackAfter, passAt);
                 RecordDecision(desiredHomeBatteryState, zoneDesiredState, vppPlan, activeZone, zoneOwnTargetPercent,
                     effectiveTargetPercent, homeBatteryChargePct, isCarCharging, autoSlot, overrideReason, feedInGateReason, carPauseNote, neverBelowReason, carReading.Note,
-                    powerDownNote);
+                    powerDownNote, _trimmedExportW);
                 _overrideDecisionKey = overrideKey;
                 _powerDownDecisionKey = powerDownKey;
 
@@ -1045,8 +1068,8 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                     : activeZone != null
                         ? $"{activeZone.Action} to {effectiveTargetPercent:F0}% ({activeZone.StartMinutes / 60:00}:{activeZone.StartMinutes % 60:00}-{activeZone.EndMinutes % 1440 / 60:00}:{activeZone.EndMinutes % 1440 % 60:00})"
                         : "none",
-                    StateName(currentHomeBatteryState),
-                    StateName(desiredHomeBatteryState),
+                    StateName(inverterMode),
+                    StateName(command),
                     currentUnitPriceRate?.ToString("F3"),
                     _previousUnitPriceRate?.ToString("F3"),
                     hypervoltCurrent.ToString("F0"),
@@ -1057,14 +1080,14 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                 );
             }
 
-            else if (overrideChanged || powerDownChanged)
+            else if (overrideChanged || powerDownChanged || trimChanged)
             {
                 // An override started, changed or ended without the commanded state changing (a "don't export" over self-use,
-                // a hold while the car had already stopped the battery, a cancel that leaves things as they were): the strip
-                // still needs its row, so record it. Nothing is sent to the inverter.
+                // a hold while the car had already stopped the battery, a cancel that leaves things as they were), or a trimmed
+                // export started or ended over self-use: the strip still needs its row, so record it. No mode is sent.
                 RecordDecision(desiredHomeBatteryState, zoneDesiredState, vppPlan, activeZone, zoneOwnTargetPercent,
                     effectiveTargetPercent, homeBatteryChargePct, isCarCharging, autoSlot, overrideReason, feedInGateReason, carPauseNote, neverBelowReason, carReading.Note,
-                    powerDownNote);
+                    powerDownNote, _trimmedExportW);
                 _overrideDecisionKey = overrideKey;
                 _powerDownDecisionKey = powerDownKey;
             }
@@ -1558,15 +1581,90 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
 
         if (state == BatteryState.ForceDischarging)
         {
-            // Said only while it is true: a trim the inverter has not given up yet is named as it is.
-            double reading = _homeBattery.MaximumExportRateW;
-            double full = ResolveExportLimitW();
-            return reading > 0 && reading < full - 1
-                ? $"{window}: exporting, but the export limit still reads {reading / 1000:0.##} kW of {full / 1000:0.##} kW"
-                : $"{window}: exporting at the full {full / 1000:0.##} kW limit";
+            return $"{window}: exporting at the full {ResolveExportLimitW() / 1000:0.##} kW limit";
         }
 
         return reason.StartsWith("Power Down", StringComparison.Ordinal) ? reason : $"{window}: {reason}";
+    }
+
+    /// <summary>
+    /// Starts, keeps or stops the remote control export for this pass, and returns the watts it is trimmed to, or null when the
+    /// export (if any) is the inverter's own. It only runs over self-use, so that is what the inverter falls back to; until the
+    /// mode reads self-use the trim is decided but nothing is exported by remote control.
+    /// </summary>
+    private async Task<int?> UpdateRemoteExportAsync(BatteryState desired, BatteryState inverterMode, VppPlan vppPlan, double? soc,
+        double floorPercent, DateTimeOffset now)
+    {
+        if (_remoteExport == null)
+        {
+            return null;
+        }
+
+        int? watts = null;
+
+        // Remote control is not held to the inverter's minimum charge (solax_modbus 2026.01.2), so it is not used without a reading
+        // or at the discharge floor; the zones' and the plan's own targets end the export before that.
+        if (_powerDown != null && desired == BatteryState.ForceDischarging && vppPlan.Action != VppPlanAction.Discharge
+            && soc > floorPercent)
+        {
+            // The reading itself, not the fallback used for sizing: an export must not be set from a guessed limit.
+            watts = await _powerDown.TrimmedExportWAsync(now, _homeBattery.MaximumExportRateW);
+        }
+
+        if (watts != null && !_remoteExport.CanExport(now))
+        {
+            watts = null;
+        }
+
+        await _remoteExport.UpdateAsync(inverterMode == BatteryState.NormalTOU ? watts : null);
+
+        // It may just have been judged not to have taken.
+        if (watts != null && !_remoteExport.CanExport(now))
+        {
+            watts = null;
+        }
+
+        ScheduleRemoteExportWake(desired, watts, now);
+        return watts;
+    }
+
+    /// <summary>
+    /// Another pass in 30 s while a remote control export has to be kept going or seen to stop (the periodic pass is 10 minutes), or,
+    /// during any other export, just after the next half hour, when a trimmed time may begin.
+    /// </summary>
+    private void ScheduleRemoteExportWake(BatteryState desired, int? watts, DateTimeOffset now)
+    {
+        _remoteExportWake?.Dispose();
+        _remoteExportWake = null;
+
+        TimeSpan delay;
+        if (watts != null || _remoteExport!.NeedsAttention)
+        {
+            delay = TimeSpan.FromSeconds(30);
+        }
+        else if (desired == BatteryState.ForceDischarging && _remoteExport.Available)
+        {
+            DateTimeOffset nextHalfHour = new DateTimeOffset(now.UtcDateTime.Date, TimeSpan.Zero)
+                .AddMinutes((Math.Floor(now.UtcDateTime.TimeOfDay.TotalMinutes / 30) + 1) * 30);
+            delay = nextHalfHour - now + TimeSpan.FromSeconds(1);
+        }
+        else
+        {
+            return;
+        }
+
+        _remoteExportWake = _scheduler.Schedule(delay, async () =>
+        {
+            if (_shutdownService.ShutdownToken.IsCancellationRequested) return;
+            try
+            {
+                await SetBatteryState("checking the export");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error keeping the remote control export");
+            }
+        });
     }
 
     /// <summary>A pass just after the next joined session or booked Happy Hour starts or ends, with both plans re-made.</summary>
@@ -1622,9 +1720,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     /// </summary>
     private double ResolveExportLimitW()
     {
-        // While the app has the limit trimmed for Power Downs, everything is still sized from the full one.
-        double reading = _homeBattery.MaximumExportRateW;
-        double live = _powerDown?.FullLimitW(reading) ?? reading;
+        double live = _homeBattery.MaximumExportRateW;
         if (live > 0)
         {
             if (_exportLimitFallbackLogged)
@@ -1791,7 +1887,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     private void RecordDecision(BatteryState state, BatteryState zoneState, VppPlan plan, ResolvedZone? activeZone,
         double zoneOwnTargetPercent, double effectiveTargetPercent, double? soc, bool isCarCharging, PlannedSlot? autoSlot,
         string? overrideReason = null, string? feedInGateReason = null, string? carPauseNote = null, string? neverBelowReason = null,
-        string? carReadingNote = null, PowerDownNote? powerDownNote = null)
+        string? carReadingNote = null, PowerDownNote? powerDownNote = null, int? trimmedExportW = null)
     {
         bool vppHeldAnExportZone = activeZone?.Action == BatteryZoneAction.Export && effectiveTargetPercent > zoneOwnTargetPercent
             && soc > zoneOwnTargetPercent && state != BatteryState.ForceDischarging;
@@ -1845,6 +1941,12 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
         if (powerDownNote != null && cause is not ("boost" or "vpp"))
         {
             reason = DescribePowerDown(powerDownNote, state, reason);
+        }
+
+        if (trimmedExportW is { } watts)
+        {
+            string trimmed = $"Exporting at {watts / 1000.0:0.##} kW (the limit less {PowerDownRules.PowerDownExportTrimW} W)";
+            reason = cause == "boost" ? $"{reason}. {trimmed}" : trimmed;
         }
 
         if (carReadingNote != null)

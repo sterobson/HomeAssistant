@@ -158,7 +158,7 @@
                 <input type="checkbox" v-model="form.powerDownExportTrim" :disabled="!form.powerDownEnabled" />
                 Export 250 W less at times that have had a Power Down
               </label>
-              <small class="hint">The lower export applies only at times of day that had a session in the last 30 days, and never during a session or a VPP event. It needs the export limit entity to accept the full limit back.</small>
+              <small class="hint">The lower export applies only at times of day that had a session in the last 30 days, and never during a session or a VPP event. It uses the inverter's remote control, so switch it on only after the supervised test.</small>
               <label class="check-row">
                 <input type="checkbox" v-model="form.happyHourBooking" />
                 Book Octoplus Happy Hours automatically
@@ -487,10 +487,10 @@ const powerSensorEntities = computed(() =>
 )
 
 const form = reactive({
-  // Device settings battery.powerDown*: on unless switched off.
+  // Device settings battery.powerDown*: on unless switched off, except the export trim, which is off unless switched on.
   powerDownEnabled: true,
   powerDownSavingSessions: true,
-  powerDownExportTrim: true,
+  powerDownExportTrim: false,
   happyHourBooking: true,
   batteryChargePercentSensorId: '',
   chargerUseModeSelectorId: '',
@@ -580,7 +580,7 @@ onMounted(async () => {
       form.maxChargeCurrentAmps = b.maxChargeCurrentAmps ?? null
       form.powerDownEnabled = b.powerDownEnabled !== false
       form.powerDownSavingSessions = b.powerDownSavingSessions !== false
-      form.powerDownExportTrim = b.powerDownExportTrim !== false
+      form.powerDownExportTrim = b.powerDownExportTrim === true
       form.happyHourBooking = b.happyHourBooking !== false
     }
 

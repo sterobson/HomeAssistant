@@ -7,11 +7,10 @@ public static class PowerDownRegistration
 {
     /// <summary>
     /// Octopus Power Downs and weekend Happy Hours: joining and booking them, and the export trim tied to Power Downs (owner, 2026-12-08).
-    /// Needs <see cref="SolaxInverter"/> registered.
     /// </summary>
     public static IServiceCollection AddPowerDowns(this IServiceCollection services) =>
         services
-            .AddScoped<IExportLimitControl>(provider => provider.GetRequiredService<SolaxInverter>())
+            .AddScoped<IRemoteExport, SolaxRemoteExport>()
             .AddScoped<PowerDownService>()
             .AddScoped<IPowerDownSessions>(provider => provider.GetRequiredService<PowerDownService>())
             .AddScoped<PowerDownExport>()

@@ -684,7 +684,7 @@ public static class AutoPlanner
     {
         double solar = slot.SolarKwh * (withMargins ? b.SolarMargin : 1);
         double load = (slot.LoadKwh * (withMargins ? b.LoadMargin : 1)) + (withMargins ? slot.ReserveKwh : 0);
-        double exportCap = ExportCapKw(slot, b) * slot.Hours;
+        double exportCap = b.ExportLimitKw * slot.Hours;
         double chargeMax = b.ChargeKw * slot.Hours;
         double dischargeMax = b.DischargeKw * slot.Hours;
         double room = Math.Max(0, (b.CapacityKwh - soc) / b.ChargeEfficiency);
@@ -769,12 +769,14 @@ public static class AutoPlanner
             }
 
             case AutoAction.Export:
-                // Discharge as hard as the export limit allows once the house is covered.
-                fromBattery = Math.Min(Math.Min(dischargeMax, availableToGrid), Math.Max(0, exportCap - net));
+                // Discharge as hard as the export limit allows once the house is covered, or less where a forced export is trimmed.
+                // The trim is on the forced export only: solar surplus in the other modes goes out up to the limit.
+                double forcedCap = ForcedExportCapKw(slot, b) * slot.Hours;
+                fromBattery = Math.Min(Math.Min(dischargeMax, availableToGrid), Math.Max(0, forcedCap - net));
                 double toGrid = net + fromBattery;
                 if (toGrid >= 0)
                 {
-                    export = Math.Min(toGrid, exportCap);
+                    export = Math.Min(toGrid, forcedCap);
                     clipped = toGrid - export;
                 }
                 else
@@ -851,8 +853,8 @@ public static class AutoPlanner
     /// <summary>What a kWh exported in a joined Power Down is preferred by, over one exported at any other time.</summary>
     private const double PowerDownExportPreferencePence = 1;
 
-    /// <summary>The most a slot may export, in kW: the inverter's limit less any trim for it.</summary>
-    public static double ExportCapKw(AutoSlot slot, AutoBattery battery) => Math.Max(0, battery.ExportLimitKw - slot.ExportTrimKw);
+    /// <summary>The most a forced export in a slot may send out, in kW: the inverter's limit less any trim for it.</summary>
+    public static double ForcedExportCapKw(AutoSlot slot, AutoBattery battery) => Math.Max(0, battery.ExportLimitKw - slot.ExportTrimKw);
 
     /// <summary><see cref="ExplainAction"/>, with what a Power Down changes about it.</summary>
     private static string Explain(IReadOnlyList<AutoSlot> slots, IReadOnlyList<Outcome> outcomes, IReadOnlyList<AutoAction> actions, int t,
@@ -879,7 +881,7 @@ public static class AutoPlanner
 
         string reason = ExplainAction(slots, outcomes, actions, t, b, zone, arbitrageOk, evening);
         return actions[t] == AutoAction.Export && slot.ExportTrimKw > 0
-            ? $"{reason} (at {ExportCapKw(slot, b):0.##} kW, {slot.ExportTrimKw * 1000:F0} W under the limit: this time of day has had a Power Down recently)"
+            ? $"{reason} (at {ForcedExportCapKw(slot, b):0.##} kW, {slot.ExportTrimKw * 1000:F0} W under the limit: this time of day has had a Power Down recently)"
             : reason;
     }
 
@@ -969,7 +971,7 @@ public static class AutoPlanner
             case AutoAction.Export:
             {
                 double clipLater = outcomes.Skip(t + 1).Sum(o => o.Clipped);
-                int? solarFull = NextWhere(i => slots[i].SolarKwh * b.SolarMargin > slots[i].LoadKwh * b.LoadMargin + (ExportCapKw(slots[i], b) * slots[i].Hours));
+                int? solarFull = NextWhere(i => slots[i].SolarKwh * b.SolarMargin > slots[i].LoadKwh * b.LoadMargin + (b.ExportLimitKw * slots[i].Hours));
                 if (solarFull != null)
                 {
                     return clipLater > 0.05
@@ -1029,8 +1031,8 @@ public static class AutoPlanner
 
             case AutoAction.FeedIn:
             {
-                int? solarFull = NextWhere(i => slots[i].SolarKwh * b.SolarMargin > slots[i].LoadKwh * b.LoadMargin + (ExportCapKw(slots[i], b) * slots[i].Hours));
-                return solarFull != null || slot.SolarKwh * b.SolarMargin > slot.LoadKwh * b.LoadMargin + (ExportCapKw(slot, b) * slot.Hours)
+                int? solarFull = NextWhere(i => slots[i].SolarKwh * b.SolarMargin > slots[i].LoadKwh * b.LoadMargin + (b.ExportLimitKw * slots[i].Hours));
+                return solarFull != null || slot.SolarKwh * b.SolarMargin > slot.LoadKwh * b.LoadMargin + (b.ExportLimitKw * slot.Hours)
                     ? "Sending solar to the grid first, so the battery keeps room for the sun later"
                     : "Sending solar to the grid first";
             }

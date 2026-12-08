@@ -122,7 +122,8 @@ public class BatterySettingsDto
     public bool? PowerDownSavingSessions { get; set; }
 
     /// <summary>
-    /// Export 250 W under the inverter's limit at times of day that have had a Power Down in the last 30 days. <c>null</c> means yes.
+    /// Export 250 W under the inverter's limit at times of day that have had a Power Down in the last 30 days, by SolaX Modbus remote
+    /// control. <c>null</c> means no: it is switched on once the supervised test has been watched.
     /// </summary>
     public bool? PowerDownExportTrim { get; set; }
 
