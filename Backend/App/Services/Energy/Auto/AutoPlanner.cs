@@ -1,3 +1,4 @@
+using HomeAssistant.Services.Energy.Octoplus;
 using System.Collections.Generic;
 using System.Linq;
 
@@ -71,11 +72,16 @@ public abstract record SlotRule
 /// (divided by <see cref="AutoPlanner.LoadMargin"/> first, so the planned use holds exactly this much), kept apart so it can be
 /// shown and explained.</param>
 /// <param name="BoostTotalKwh">The whole size of the boost(s) using energy in this slot, for the reasons ("your 4 kWh boost").</param>
+/// <param name="ExportTrimKw">How far under the inverter's export limit this slot exports (<see cref="PowerDownRules.PowerDownExportTrimW"/> at a time
+/// of day that has had a Power Down recently, otherwise 0; never in a VPP export event or a joined session).</param>
+/// <param name="PowerDown">A Power Down the house has joined covers this slot: nothing is bought to charge the battery in it unless it
+/// is at its floor, each kWh imported is weighed as costing the session's points too, and surplus energy is preferably exported in it.</param>
 /// <param name="ReserveKwh">Energy the battery must still be able to give in this slot beyond the forecast (the margin on a VPP event,
 /// <see cref="AutoPlanner.WithVppMargin"/>, 2026-12-03): planned as extra use, never shown as use.</param>
 public record AutoSlot(DateTimeOffset Start, double Hours, double ImportPence, double ExportPence, double SolarKwh, double LoadKwh,
     bool IsVppExport, bool CarCharging, SlotRule Rule, double BoostKwh = 0, double BoostTotalKwh = 0, double ReserveKwh = 0,
-    bool CarPaused = false, bool OctopusDispatch = false, bool CarAbsorbsExport = false);
+    bool CarPaused = false, bool OctopusDispatch = false, bool CarAbsorbsExport = false, double ExportTrimKw = 0,
+    PowerDownWindow? PowerDown = null, double FreeImportKwh = 0);
 
 /// <param name="SolarMargin">Forecast solar is planned as this share of itself.</param>
 /// <param name="LoadMargin">Forecast use is planned as this share of itself.</param>
@@ -233,7 +239,56 @@ public static class AutoPlanner
 
     /// <param name="displayZone">The house's time zone, for the times in the reasons; UTC if null.</param>
     public static AutoPlan Plan(IReadOnlyList<AutoSlot> slots, AutoBattery battery, double socKwh, AutoAction? currentAction = null,
-        TimeZoneInfo? displayZone = null)
+        TimeZoneInfo? displayZone = null) =>
+        PlanSlots(VppFirst(slots, battery, socKwh, currentAction, displayZone), battery, socKwh, currentAction, displayZone);
+
+    /// <summary>How long before a VPP export event a joined Power Down can be asked to give way to the charge for it.</summary>
+    private static readonly TimeSpan VppPreparationHorizon = TimeSpan.FromHours(24);
+
+    /// <summary>
+    /// A VPP export event always comes first (owner, 2026-12-08). Nothing of a Power Down applies in the event itself. Before it, a
+    /// session must never block or delay buying what the event needs: if the plan made with no sessions at all would charge in a session
+    /// ahead of an event, that session and any other before the event are dropped, so the plan is the event's own.
+    /// </summary>
+    private static IReadOnlyList<AutoSlot> VppFirst(IReadOnlyList<AutoSlot> slots, AutoBattery battery, double socKwh,
+        AutoAction? currentAction, TimeZoneInfo? displayZone)
+    {
+        if (!slots.Any(s => s.PowerDown != null))
+        {
+            return slots;
+        }
+
+        List<AutoSlot> result = [.. slots.Select(s => s.IsVppExport ? s with { PowerDown = null } : s)];
+        if (!result.Any(s => s.IsVppExport) || !result.Any(s => s.PowerDown != null))
+        {
+            return result;
+        }
+
+        AutoPlan without = PlanSlots([.. result.Select(s => s with { PowerDown = null })], battery, socKwh, currentAction, displayZone);
+        for (int i = result.Count - 1; i >= 0; i--)
+        {
+            if (result[i].PowerDown == null || without.Slots[i].Action != AutoAction.Charge)
+            {
+                continue;
+            }
+
+            int next = result.FindIndex(i + 1, s => s.IsVppExport);
+            if (next < 0 || result[next].Start - result[i].Start > VppPreparationHorizon)
+            {
+                continue;
+            }
+
+            for (int k = 0; k < next; k++)
+            {
+                result[k] = result[k] with { PowerDown = null };
+            }
+        }
+
+        return result;
+    }
+
+    private static AutoPlan PlanSlots(IReadOnlyList<AutoSlot> slots, AutoBattery battery, double socKwh, AutoAction? currentAction,
+        TimeZoneInfo? displayZone)
     {
         // The epsilon matters: 20.4 / 0.1 is 203.99999999999997 in doubles, so without it the top step was 20.3 kWh and a full
         // battery (20.4) was clamped to it, its last 0.1 kWh invisible to the plan (a hold looked the same as self-use there).
@@ -520,6 +575,21 @@ public static class AutoPlanner
     /// <summary>The actions a slot allows: a battery rule outside the Auto zone decides for it; the car must never be fed from the battery; a VPP export event discharges.</summary>
     private static AutoAction[] Allowed(AutoSlot slot, double soc, AutoBattery battery)
     {
+        AutoAction[] actions = AllowedByRules(slot, soc);
+
+        // In a joined Power Down nothing is bought that need not be (owner, 2026-12-08): no charging, and no feed-in first (which
+        // grid-charges), unless the battery is down at its floor. The owner's own charge boost still wins.
+        if (slot.PowerDown != null && slot.Rule is not SlotRule.OwnerOverride { ByMode: true } && soc > battery.FloorKwh + 1e-6)
+        {
+            AutoAction[] kept = [.. actions.Where(a => a is not (AutoAction.Charge or AutoAction.FeedIn))];
+            return kept.Length > 0 ? kept : [slot.CarCharging ? AutoAction.Hold : AutoAction.SelfUse];
+        }
+
+        return actions;
+    }
+
+    private static AutoAction[] AllowedByRules(AutoSlot slot, double soc)
+    {
         AutoAction[] actions;
         if (slot.Rule is SlotRule.OwnerOverride owner)
         {
@@ -543,7 +613,9 @@ public static class AutoPlanner
             actions = slot.IsVppExport && slot.Rule is not SlotRule.Free ? [AutoAction.Export] : ActionsFor(slot.Rule, soc);
         }
 
-        if (slot.CarCharging)
+        // A booked Happy Hour: the grid is free, so the battery fills or waits, and never feeds the house or the grid in it. A battery
+        // rule or an owner's override that fixes the slot is left as it is (the controller follows those, not the plan).
+        if (slot.CarCharging || (slot.FreeImportKwh > 0 && IsFreeSlot(slot)))
         {
             AutoAction[] safe = [.. actions.Where(a => a is AutoAction.Charge or AutoAction.Hold)];
             return safe.Length > 0 ? safe : [AutoAction.Hold];
@@ -612,7 +684,7 @@ public static class AutoPlanner
     {
         double solar = slot.SolarKwh * (withMargins ? b.SolarMargin : 1);
         double load = (slot.LoadKwh * (withMargins ? b.LoadMargin : 1)) + (withMargins ? slot.ReserveKwh : 0);
-        double exportCap = b.ExportLimitKw * slot.Hours;
+        double exportCap = ExportCapKw(slot, b) * slot.Hours;
         double chargeMax = b.ChargeKw * slot.Hours;
         double dischargeMax = b.DischargeKw * slot.Hours;
         double room = Math.Max(0, (b.CapacityKwh - soc) / b.ChargeEfficiency);
@@ -714,12 +786,24 @@ public static class AutoPlanner
         }
 
         double socEnd = soc + (toBattery * b.ChargeEfficiency) - (fromBattery / b.DischargeEfficiency);
-        double cost = (import * slot.ImportPence) - (export * slot.ExportPence);
+        // In a booked Happy Hour the import up to the allowance costs nothing. The slot keeps its price, so nothing else (the cheapest
+        // import ahead, the value of charge left at the end) takes a free hour for a cheap tariff.
+        double billed = Math.Max(0, import - slot.FreeImportKwh);
+        double cost = (billed * slot.ImportPence) - (export * slot.ExportPence);
         double decision = cost;
         if (slot.IsVppExport)
         {
             cost -= Math.Max(0, export - import) * VppPencePerKwh;
             decision = cost;
+        }
+
+        // A joined Power Down pays points for using less than usual: every kWh imported in it is weighed as costing those points too. Exports
+        // count as well only for an export meter point signed up to Saving Sessions, and only past what the house normally exports then,
+        // neither of which is known; so an export gets no more than a tie-break, enough to put surplus energy into the session and never
+        // enough to sell what would have to be bought back. A decision cost only: points are not on the bill.
+        if (slot.PowerDown is { } powerDown)
+        {
+            decision += (import * powerDown.PencePerKwh) - (export * Math.Min(powerDown.PencePerKwh, PowerDownExportPreferencePence));
         }
 
         // The owner's rule (2026-12-01): don't import then export just for a few pence. Battery energy sent to the
@@ -740,7 +824,7 @@ public static class AutoPlanner
         // evening, which is only a loss (the same import, later, and 11% of the price gone to the charge and discharge).
         if (eveningPence > 0)
         {
-            decision += import * eveningPence;
+            decision += billed * eveningPence;
         }
 
         // Wear: every kWh taken from the battery costs some of its life.
@@ -764,8 +848,43 @@ public static class AutoPlanner
         return new Outcome(soc, Math.Clamp(socEnd, 0, b.CapacityKwh), import, export, clipped, cost, decision);
     }
 
-    /// <summary>Why a slot does what it does, in words for the battery page: what the energy it moves is for.</summary>
+    /// <summary>What a kWh exported in a joined Power Down is preferred by, over one exported at any other time.</summary>
+    private const double PowerDownExportPreferencePence = 1;
+
+    /// <summary>The most a slot may export, in kW: the inverter's limit less any trim for it.</summary>
+    public static double ExportCapKw(AutoSlot slot, AutoBattery battery) => Math.Max(0, battery.ExportLimitKw - slot.ExportTrimKw);
+
+    /// <summary><see cref="ExplainAction"/>, with what a Power Down changes about it.</summary>
     private static string Explain(IReadOnlyList<AutoSlot> slots, IReadOnlyList<Outcome> outcomes, IReadOnlyList<AutoAction> actions, int t,
+        AutoBattery b, TimeZoneInfo zone, bool[] arbitrageOk, IReadOnlyList<EveningStretch> evening)
+    {
+        AutoSlot slot = slots[t];
+        if (slot.PowerDown is { } session)
+        {
+            string window = $"Power Down {TimeZoneInfo.ConvertTime(session.Start, zone):HH:mm}-{TimeZoneInfo.ConvertTime(session.End, zone):HH:mm}";
+            if (actions[t] == AutoAction.Export && !slot.IsVppExport)
+            {
+                return $"{window}: exporting at the full {b.ExportLimitKw:0.##} kW limit";
+            }
+
+            return $"{window}: {ExplainAction(slots, outcomes, actions, t, b, zone, arbitrageOk, evening)}";
+        }
+
+        if (slot.FreeImportKwh > 0 && IsFreeSlot(slot))
+        {
+            return actions[t] == AutoAction.Charge
+                ? "Happy Hour: charging while grid power is free"
+                : "Happy Hour: grid power is free, so the battery waits";
+        }
+
+        string reason = ExplainAction(slots, outcomes, actions, t, b, zone, arbitrageOk, evening);
+        return actions[t] == AutoAction.Export && slot.ExportTrimKw > 0
+            ? $"{reason} (at {ExportCapKw(slot, b):0.##} kW, {slot.ExportTrimKw * 1000:F0} W under the limit: this time of day has had a Power Down recently)"
+            : reason;
+    }
+
+    /// <summary>Why a slot does what it does, in words for the battery page: what the energy it moves is for.</summary>
+    private static string ExplainAction(IReadOnlyList<AutoSlot> slots, IReadOnlyList<Outcome> outcomes, IReadOnlyList<AutoAction> actions, int t,
         AutoBattery b, TimeZoneInfo zone, bool[] arbitrageOk, IReadOnlyList<EveningStretch> evening)
     {
         AutoSlot slot = slots[t];
@@ -850,7 +969,7 @@ public static class AutoPlanner
             case AutoAction.Export:
             {
                 double clipLater = outcomes.Skip(t + 1).Sum(o => o.Clipped);
-                int? solarFull = NextWhere(i => slots[i].SolarKwh * b.SolarMargin > slots[i].LoadKwh * b.LoadMargin + (b.ExportLimitKw * slots[i].Hours));
+                int? solarFull = NextWhere(i => slots[i].SolarKwh * b.SolarMargin > slots[i].LoadKwh * b.LoadMargin + (ExportCapKw(slots[i], b) * slots[i].Hours));
                 if (solarFull != null)
                 {
                     return clipLater > 0.05
@@ -881,6 +1000,12 @@ public static class AutoPlanner
                         : $"Charging at {slot.ImportPence:F1}p for the VPP export event at {At(vpp.Value)}";
                 }
 
+                int? session = NextWhere(i => slots[i].PowerDown != null && actions[i] == AutoAction.Export);
+                if (session != null && slots[session.Value].Start - slot.Start <= BoostReasonHorizon && slot.ImportPence < slots[session.Value].ImportPence)
+                {
+                    return $"Charging at {slot.ImportPence:F1}p for the Power Down at {At(session.Value)}";
+                }
+
                 int? boost = NextBoost();
                 if (boost != null)
                 {
@@ -904,8 +1029,8 @@ public static class AutoPlanner
 
             case AutoAction.FeedIn:
             {
-                int? solarFull = NextWhere(i => slots[i].SolarKwh * b.SolarMargin > slots[i].LoadKwh * b.LoadMargin + (b.ExportLimitKw * slots[i].Hours));
-                return solarFull != null || slot.SolarKwh * b.SolarMargin > slot.LoadKwh * b.LoadMargin + (b.ExportLimitKw * slot.Hours)
+                int? solarFull = NextWhere(i => slots[i].SolarKwh * b.SolarMargin > slots[i].LoadKwh * b.LoadMargin + (ExportCapKw(slots[i], b) * slots[i].Hours));
+                return solarFull != null || slot.SolarKwh * b.SolarMargin > slot.LoadKwh * b.LoadMargin + (ExportCapKw(slot, b) * slot.Hours)
                     ? "Sending solar to the grid first, so the battery keeps room for the sun later"
                     : "Sending solar to the grid first";
             }

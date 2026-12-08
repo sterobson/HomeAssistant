@@ -2,14 +2,17 @@ using HomeAssistant.Devices.Meters;
 using HomeAssistant.Services;
 using HomeAssistant.Shared;
 using HomeAssistantGenerated;
+using NetDaemon.HassModel.Entities;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
 namespace HomeAssistant.Devices.Batteries;
 
-public class SolaxInverter : IHomeBattery, ISolarPanels
+public class SolaxInverter : IHomeBattery, ISolarPanels, IExportLimitControl
 {
     /// <summary>The use-mode option, as solax_modbus lists it on this X1-IES (read from HA, 2026-12-01).</summary>
     internal const string FeedInPriorityMode = "Feedin Priority";
@@ -51,6 +54,31 @@ public class SolaxInverter : IHomeBattery, ISolarPanels
     public int MaxChargeCurrentAmps { get; private set; }
 
     public double MaximumExportRateW => _exportLimitW?.State ?? 0;
+
+    public string? ExportLimitEntityId => _exportLimitW?.EntityId;
+
+    public ExportLimitReading ReadExportLimit(string entityId)
+    {
+        EntityState? state = _ha.GetState(entityId);
+        double? value = double.TryParse(state?.State, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed) ? parsed : null;
+        double? max = state?.AttributesJson is { ValueKind: JsonValueKind.Object } attributes
+            && attributes.TryGetProperty("max", out JsonElement m) && m.ValueKind == JsonValueKind.Number
+            ? m.GetDouble()
+            : null;
+        return new ExportLimitReading(value, max);
+    }
+
+    public async Task<bool> SetExportLimitAsync(string entityId, int watts)
+    {
+        // Confirmed, never through the retry layer: PowerDownExport decides on every look what to send.
+        if (_ha is IConfirmedServiceCaller caller)
+        {
+            return await caller.CallServiceConfirmedAsync("number", "set_value", ServiceTarget.FromEntity(entityId), new { value = watts });
+        }
+
+        _ha.CallService("number", "set_value", ServiceTarget.FromEntity(entityId), new { value = watts });
+        return true;
+    }
 
     public LivePowerReading? LivePower => _totalPvPowerSensor == null || _gridImportPower == null || _gridExportPower == null
         ? null

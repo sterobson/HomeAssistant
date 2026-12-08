@@ -3,6 +3,7 @@ using HomeAssistant.Devices.Batteries;
 using HomeAssistant.Devices.CarChargers;
 using HomeAssistant.Devices.Meters;
 using HomeAssistant.Services.Energy.Auto;
+using HomeAssistant.Services.Energy.Octoplus;
 using HomeAssistant.Services.Energy.Overrides;
 using HomeAssistant.Services.Energy.Vpp;
 using HomeAssistant.Services.Notifications;
@@ -125,6 +126,14 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     private IDisposable? _carPauseWake;
     private readonly ICarChargerVppPause? _carPause;
 
+    // Octopus Power Downs (2026-12-08): the key of the joined session a decision was last recorded under (null: none), because a
+    // decision is recorded when a session starts or ends even if the commanded state does not change; and the wake-up at the next.
+    private readonly IPowerDownExport? _powerDown;
+    private readonly IHappyHours? _happyHours;
+    private string? _powerDownDecisionKey;
+    private IDisposable? _powerDownWake;
+    private DateTimeOffset? _powerDownWakeAt;
+
     /// <summary>Steadies "the car is charging" so a few seconds of current cannot flip the inverter (<see cref="CarChargeDamper"/>, 2026-12-04).</summary>
     private readonly CarChargeDamper _carDamper;
     private IDisposable? _carDamperWake;
@@ -192,8 +201,12 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                                  WebSynchronisationConfiguration webConfiguration,
                                  IAutoPlanService autoPlans,
                                  IForecastTuning? forecastTuning = null,
-                                 ICarChargerVppPause? carPause = null)
+                                 ICarChargerVppPause? carPause = null,
+                                 IPowerDownExport? powerDown = null,
+                                 IHappyHours? happyHours = null)
     {
+        _powerDown = powerDown;
+        _happyHours = happyHours;
         _carPause = carPause;
         _autoPlans = autoPlans;
         _forecastTuning = forecastTuning;
@@ -338,6 +351,50 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                 _logger.LogError(ex, "Error handling a change to Octopus's planned dispatches");
             }
         };
+
+        // A Power Down appeared or was joined: the plans were made without it, so re-make both.
+        if (_powerDown != null)
+        {
+            _powerDown.Changed += async () =>
+            {
+                try
+                {
+                    _forceProjection = true;
+                    _forceAutoPlan = true;
+                    await SetBatteryState("Power Down sessions changed");
+                }
+                catch (ObjectDisposedException)
+                {
+                    _logger.LogDebug("Ignoring Power Down callback - app context has been disposed");
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Error handling a change to the Power Down sessions");
+                }
+            };
+        }
+
+        // A Happy Hour was booked or dropped: re-make both plans, which buy differently around a free hour.
+        if (_happyHours != null)
+        {
+            _happyHours.Changed += async () =>
+            {
+                try
+                {
+                    _forceProjection = true;
+                    _forceAutoPlan = true;
+                    await SetBatteryState("Booked Happy Hours changed");
+                }
+                catch (ObjectDisposedException)
+                {
+                    _logger.LogDebug("Ignoring Happy Hour callback - app context has been disposed");
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Error handling a change to the booked Happy Hours");
+                }
+            };
+        }
 
         // Home battery capacity has changed
         _homeBattery.OnBatteryChargePercentChanged(async _ =>
@@ -888,6 +945,38 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                 _neverBelowCharging = false;
             }
 
+            // In a joined Power Down nothing is bought that need not be: a charge from a rule or an older plan waits, unless the battery
+            // is down at its floor. A VPP export event always comes first (owner, 2026-12-08): in one the session counts for nothing, and
+            // with one ahead no charge is stopped, since it may be what the event needs. Never below and the owner's boosts still win.
+            DateTimeOffset powerDownAt = _timeProvider.GetUtcNow();
+            PowerDownSession? powerDownNow = _powerDown?.Running(powerDownAt);
+            bool vppAhead = false;
+            if (powerDownNow != null)
+            {
+                IReadOnlyList<VppEvent> soon = _vppEvents.EventsBetween(powerDownAt, powerDownAt + TimeSpan.FromHours(24)) ?? [];
+                vppAhead = PowerDownRules.VppExportBetween(soon, powerDownAt, powerDownAt + TimeSpan.FromHours(24));
+                if (PowerDownRules.VppExportBetween(soon, powerDownAt, powerDownAt.AddTicks(1)))
+                {
+                    powerDownNow = null;
+                }
+            }
+
+            bool powerDownStoppedCharge = false;
+            if (powerDownNow != null && !vppAhead && neverBelowReason == null
+                && desiredHomeBatteryState is BatteryState.ForceCharging or BatteryState.FeedInPriority)
+            {
+                double powerDownFloor = isAuto && activeZone!.NeverBelowPercent > 0 ? activeZone.NeverBelowPercent : VppDefaultFloorPercent;
+                if (homeBatteryChargePct > powerDownFloor)
+                {
+                    desiredHomeBatteryState = isCarCharging ? BatteryState.Stopped : BatteryState.NormalTOU;
+                    powerDownStoppedCharge = true;
+                }
+            }
+
+            string powerDownKey = powerDownNow?.Id ?? string.Empty;
+            bool powerDownChanged = powerDownKey != (_powerDownDecisionKey ?? string.Empty);
+            SchedulePowerDownWake();
+
             BatteryState zoneDesiredState = desiredHomeBatteryState;
             desiredHomeBatteryState = ApplyVppPlan(vppPlan, desiredHomeBatteryState, currentHomeBatteryState, homeBatteryChargePct, isCarCharging);
 
@@ -919,6 +1008,8 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                 ScheduleWriteGuardWake(assessment.WakeAt.Value, passAt);
             }
 
+            PowerDownNote? powerDownNote = powerDownNow == null ? null : new PowerDownNote(powerDownNow, powerDownStoppedCharge);
+
             if (desiredHomeBatteryState != currentHomeBatteryState && assessment.Verdict != WriteVerdict.Send)
             {
                 // Held back, so no write, no decision record and no "Battery state changed" line: each of those would
@@ -932,8 +1023,10 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                 _writeGuard.NoteSent(desiredHomeBatteryState, passAt);
                 ScheduleWriteGuardWake(passAt + BatteryWriteGuard.ReadBackAfter, passAt);
                 RecordDecision(desiredHomeBatteryState, zoneDesiredState, vppPlan, activeZone, zoneOwnTargetPercent,
-                    effectiveTargetPercent, homeBatteryChargePct, isCarCharging, autoSlot, overrideReason, feedInGateReason, carPauseNote, neverBelowReason, carReading.Note);
+                    effectiveTargetPercent, homeBatteryChargePct, isCarCharging, autoSlot, overrideReason, feedInGateReason, carPauseNote, neverBelowReason, carReading.Note,
+                    powerDownNote);
                 _overrideDecisionKey = overrideKey;
+                _powerDownDecisionKey = powerDownKey;
 
                 _logger.LogInformation(
                     "Battery state changed:\n" +
@@ -964,14 +1057,16 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                 );
             }
 
-            else if (overrideChanged)
+            else if (overrideChanged || powerDownChanged)
             {
                 // An override started, changed or ended without the commanded state changing (a "don't export" over self-use,
                 // a hold while the car had already stopped the battery, a cancel that leaves things as they were): the strip
                 // still needs its row, so record it. Nothing is sent to the inverter.
                 RecordDecision(desiredHomeBatteryState, zoneDesiredState, vppPlan, activeZone, zoneOwnTargetPercent,
-                    effectiveTargetPercent, homeBatteryChargePct, isCarCharging, autoSlot, overrideReason, feedInGateReason, carPauseNote, neverBelowReason, carReading.Note);
+                    effectiveTargetPercent, homeBatteryChargePct, isCarCharging, autoSlot, overrideReason, feedInGateReason, carPauseNote, neverBelowReason, carReading.Note,
+                    powerDownNote);
                 _overrideDecisionKey = overrideKey;
+                _powerDownDecisionKey = powerDownKey;
             }
 
             // The 7-day projection goes last, once the battery has been told what to do: it must never delay that.
@@ -1448,6 +1543,77 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
         return slots;
     }
 
+    /// <summary>A joined Power Down running now, and whether it stopped a charge.</summary>
+    private sealed record PowerDownNote(PowerDownSession Session, bool StoppedCharge);
+
+    /// <summary>The decision record's reason during a joined Power Down.</summary>
+    private string DescribePowerDown(PowerDownNote note, BatteryState state, string reason)
+    {
+        TimeZoneInfo zone = _timeProvider.LocalTimeZone;
+        string window = $"Power Down {TimeZoneInfo.ConvertTime(note.Session.Start, zone):HH:mm}-{TimeZoneInfo.ConvertTime(note.Session.End, zone):HH:mm}";
+        if (note.StoppedCharge)
+        {
+            return $"{window}: not charging from the grid";
+        }
+
+        if (state == BatteryState.ForceDischarging)
+        {
+            // Said only while it is true: a trim the inverter has not given up yet is named as it is.
+            double reading = _homeBattery.MaximumExportRateW;
+            double full = ResolveExportLimitW();
+            return reading > 0 && reading < full - 1
+                ? $"{window}: exporting, but the export limit still reads {reading / 1000:0.##} kW of {full / 1000:0.##} kW"
+                : $"{window}: exporting at the full {full / 1000:0.##} kW limit";
+        }
+
+        return reason.StartsWith("Power Down", StringComparison.Ordinal) ? reason : $"{window}: {reason}";
+    }
+
+    /// <summary>A pass just after the next joined session or booked Happy Hour starts or ends, with both plans re-made.</summary>
+    private void SchedulePowerDownWake()
+    {
+        if (_powerDown == null && _happyHours == null)
+        {
+            return;
+        }
+
+        DateTimeOffset now = _timeProvider.GetUtcNow();
+        DateTimeOffset? next = _powerDown?.NextBoundaryAfter(now);
+        foreach (DateTimeOffset boundary in (_happyHours?.Booked ?? []).SelectMany(w => new[] { w.Start, w.End }))
+        {
+            if (boundary > now && (next == null || boundary < next))
+            {
+                next = boundary;
+            }
+        }
+
+        if (next == _powerDownWakeAt)
+        {
+            return;
+        }
+
+        _powerDownWake?.Dispose();
+        _powerDownWakeAt = next;
+        if (next == null)
+        {
+            return;
+        }
+
+        _powerDownWake = _scheduler.Schedule(next.Value - now + TimeSpan.FromSeconds(1), async () =>
+        {
+            try
+            {
+                _forceProjection = true;
+                _forceAutoPlan = true;
+                await SetBatteryState("Power Down or Happy Hour starting or ending");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error handling the start or end of a Power Down");
+            }
+        });
+    }
+
     /// <summary>
     /// The inverter's export limit, read live from the entity named in device settings. Falls back to
     /// <see cref="VppDefaultExportLimitW"/> (the owner's 3.68 kW) when it cannot be read: not configured, unavailable, or
@@ -1456,7 +1622,9 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     /// </summary>
     private double ResolveExportLimitW()
     {
-        double live = _homeBattery.MaximumExportRateW;
+        // While the app has the limit trimmed for Power Downs, everything is still sized from the full one.
+        double reading = _homeBattery.MaximumExportRateW;
+        double live = _powerDown?.FullLimitW(reading) ?? reading;
         if (live > 0)
         {
             if (_exportLimitFallbackLogged)
@@ -1623,7 +1791,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     private void RecordDecision(BatteryState state, BatteryState zoneState, VppPlan plan, ResolvedZone? activeZone,
         double zoneOwnTargetPercent, double effectiveTargetPercent, double? soc, bool isCarCharging, PlannedSlot? autoSlot,
         string? overrideReason = null, string? feedInGateReason = null, string? carPauseNote = null, string? neverBelowReason = null,
-        string? carReadingNote = null)
+        string? carReadingNote = null, PowerDownNote? powerDownNote = null)
     {
         bool vppHeldAnExportZone = activeZone?.Action == BatteryZoneAction.Export && effectiveTargetPercent > zoneOwnTargetPercent
             && soc > zoneOwnTargetPercent && state != BatteryState.ForceDischarging;
@@ -1672,6 +1840,11 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             reason = activeZone is { IsDefault: true }
                 ? "No zone covers this time and no Auto plan could be made: normal self-use"
                 : "No battery rule active: normal self-use";
+        }
+
+        if (powerDownNote != null && cause is not ("boost" or "vpp"))
+        {
+            reason = DescribePowerDown(powerDownNote, state, reason);
         }
 
         if (carReadingNote != null)

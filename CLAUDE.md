@@ -1516,6 +1516,110 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   filling battery health at 03:00 and after 90 s at start-up), then the frontend,
   then enter each house's token on the website.
 
+## Octopus Power Downs (built 2026-12-08, not deployed, never run against the real house)
+
+The owner asked (2026-12-08) for every Power Down offered to the house's region to be joined, and for the export to be trimmed
+around them. Code in [Services/Energy/Octoplus](Backend/App/Services/Energy/Octoplus/); tests in `PowerDownTests`, all with fakes.
+**Nothing has called the join service or written the export limit.**
+
+- **The export trim cannot work on this house until the owner changes one thing** (HOME-ASSISTANT.md gotcha 63): the export-limit
+  number reads 3680 W but accepts at most 2500, so Home Assistant would refuse both 3430 and the restore. The app therefore does
+  **not** trim, and logs why once ("Not trimming the export for Power Downs ..."). The fix is enabling the disabled
+  `number.solax_inverter_config_max_export` and setting it to 3680 (a write to HA, the owner's to make; 3680 and no higher, so
+  that nothing can raise the limit past what it is today). Joining and the in-session behaviour do not depend on it.
+- **Joining** (`PowerDownService`): every minute and when an Octoplus event entity changes. Entities are found by pattern
+  (`event.octopus_energy_*_octoplus_power_down_events` and `..._saving_session_events`), so a house without them is untouched, and
+  a house with them gets auto-join by default. Joins each session offered for its region (`target_regions` empty or holding
+  `account_region_id`) that has not started, once, through the Power Down service when both entities list it, with no retry layer.
+  Only the id appearing in `joined_events` confirms it; an accepted join still unlisted after 20 minutes is warned about and sent
+  again; a refused one is retried after 2, 5, then every 15 minutes (6 tries) while still offered.
+- **History**: every session seen (offered for the region, joined or not) is kept 35 days in `power-downs.json` in the cache folder,
+  seeded from `joined_events`. Sessions offered before this was deployed and not joined are not in it (the integration drops them), so
+  the trim starts from the first session the app sees. Seeding from the recorder is not built.
+- **The rules** (`PowerDownRules`, owner's): export 250 W under the limit at a local (Europe/London) half hour that has had a session on
+  that date or in the 30 days before; the full limit at every other time, during a joined session and during a VPP export event. "Had a
+  session" counts any offered, joined or not. An offered session that is running but **not** joined does not lift the trim. It is a limit
+  on all export at those times, solar included. A session that does not start on a half hour would lose its last part half hour
+  from the rule (none seen).
+- **How export is capped** (`PowerDownExport`, `ExportTrim`): by writing the inverter's export-limit number
+  (`battery.exportLimitNumberId`), only when the wanted value changes. Rejected: the discharge current (a closed loop against house
+  load) and the integration's remote control (a mode of its own that the app does not manage). Safeguards: never trims unless the
+  entity's `max` is at least the current limit; saves the full value to `export-limit.json` **before** the first write; never writes
+  above it; restores at once at start-up, at the end of a trimmed time, a minute before a joined session or VPP event, and when switched
+  off, and tries to on shutdown; the record is cleared only when the full value is read back 45 s or more after the write (the
+  integration shows a written value at once, whatever the inverter did); retries a restore three times 45 s apart, then every 5 minutes
+  for ever, with Warnings; a value it did not write is taken as the owner's and left alone. **If the cache folder is lost while
+  trimmed, the app would take the trimmed value as the full one**: check the number in HA after such a loss. While trimmed, everything
+  sized from the export limit (plan, projection, VPP sizing, what-if) still uses the full value.
+- **The plan**: `AutoSlot.ExportTrimKw` lowers that slot's export cap (the same rules, only while the trim is possible).
+  `AutoSlot.PowerDown` (a joined session): no "charge" or "feed-in first" unless the battery is at its floor, and each kWh imported
+  is weighed as costing the session's points too (800 points are £1), in the decision cost only, so the plan keeps charge for it
+  (it may top up at the day rate just before a session to avoid importing in it). **An export gets only a 1p tie-break**, not the points:
+  surplus energy goes out in the session, but nothing the evening needs is sold. Counted in full, 189 points a kWh or more would have
+  made it export in a session and buy back at 35.6p, a loss of about 24p a kWh if exports do not count for this house
+  (`HighPoints_NeverSellEnergyTheEveningNeeds`). If the owner confirms the export meter point is signed up, counting it fully is a
+  small change. "Full limit" is a cap: nothing forces an export. The controller also stops a rule's or older plan's grid charge
+  during a joined session (Never below, VPP and the owner's boosts still win), re-plans when sessions change and at their start and
+  end, and prefixes decision reasons with "Power Down HH:mm-HH:mm".
+- **A VPP export event always comes before a Power Down** (owner, 2026-12-08). Order: (1) in the event's half hours there is no
+  session and no trim at all (`PowerDownPlan.JoinedBetween` with the events, and the planner drops `PowerDown` from VPP slots), so the
+  event's full-limit export, overlay and 112p pricing are exactly as without one; (2) before the event, `AutoPlanner.VppFirst` plans once
+  with no sessions at all, and if that plan would charge in a session within 24 hours of an event, the sessions before the event are
+  dropped, so the session never blocks or delays what the event needs; with enough already in the battery the session still counts;
+  (3) the controller's own "no charge in a session" guard stands aside whenever an export event is within 24 hours. The session is
+  still joined when it overlaps an event.
+- **Settings** (battery setup, both `DeviceSettingsDto` copies; null means on): `battery.powerDownEnabled` (the whole feature),
+  `battery.powerDownSavingSessions` (a Saving Session under an id of its own; in integration 19.2.1 the two entities are one list, so it
+  changes nothing today), `battery.powerDownExportTrim`.
+- **What the trim is worth is doubtful, and it has a risk.** Octopus's terms (read 2026-12-08): with an export meter point signed up to
+  Saving Sessions, reward is on the **net** change (import and export together) against the same half hour on the last 10 weekdays
+  without a session (4 weekend days), so exporting 250 W less on baseline days would add about 0.125 kWh a half hour to the measured
+  saving, at the cost of the 12p it would have earned. The Happy Hours terms (clause 6.2) name "artificial load inflation during baseline
+  periods for Power Down Saving Sessions" as grounds for disqualification. **The owner should read that before the trim is enabled**;
+  `powerDownExportTrim` switches it off on its own. Joining nearly every weekday also leaves few days without a session for a baseline.
+  Sources: <https://octopus.energy/Octoplus-terms-and-conditions/>, <https://octopus.energy/blog/saving-sessions-faqs/>. Not verified:
+  whether this house's export meter point is signed up.
+- **Not built**: a push notification on a join; a status-page row.
+- **Deploy order**: Functions (or a save drops the three settings), then the NetDaemon app, then the website.
+
+## Octoplus weekend Happy Hours (built 2026-12-08, not deployed, never run against the real house)
+
+The owner approved (2026-12-08) booking Happy Hours and planning around them. A successful Power Down (less import than the baseline in
+at least one half hour) earns a token; tokens buy one-hour weekend slots in which all import is free up to 16 kWh an hour (the standing
+charge still applies). Usually two tokens an hour and up to two hours a weekend, announced Thursdays; tokens expire at 23:59 on
+14 February 2027 (Octopus's page, read 2026-12-08). Code in [Services/Energy/Octoplus](Backend/App/Services/Energy/Octoplus/)
+(`HappyHourRules`, `HappyHourService`); tests in `HappyHourTests`, all with fakes. **The booking service has never been called.** It stays
+idle until a Power Down succeeds: the hours sensor read 0, nothing was listed, and the house had joined no session since August.
+
+- **Booking** (`HappyHourService`): every minute and on changes to `event.octopus_energy_*_octoplus_power_up_events` and
+  `sensor.octopus_energy_*_octoplus_weekend_happy_hours` (a house without them is untouched), after 5 minutes from start. Books through
+  `octopus_energy.join_octoplus_weekend_happy_hour_event` while the sensor is above 0 (it reads **bookable hours at two tokens each**,
+  HOME-ASSISTANT.md gotcha 65), one at a time, at most two a weekend counting hours booked by hand. Skips slots marked full, over a VPP
+  export event or a joined Power Down, or starting within 5 minutes. Picks the slot where free import is worth most (battery room at
+  its start in the 7-day projection, up to 5 kW for the hour, plus the car where a charge is expected then, or it is plugged in and the
+  slot is within a day), the earliest of equals. The projection's room is a forecast made days ahead.
+- **A booking spends tokens and no way to cancel one is known**, so: the attempt is saved to `happy-hours.json` before it is sent; only
+  a refused one (error or no answer from Home Assistant) is sent again, 30 minutes apart, 3 times at most; one accepted but never listed
+  is never re-sent, is warned about, and still counts as spent.
+- **Free only once listed.** The plan treats an hour as free only when the app asked for it **and** Octopus lists it among the account's
+  events (a code-less entry with the same start and end). **An hour booked by hand is not planned for.** An hour that stops being listed
+  stops being free. Not seen yet: what a booked entry looks like, so whether its id is the offered one (either is accepted).
+- **The plan**: `AutoSlot.FreeImportKwh` (16 kWh x the slot's length). In those slots only "charge" or "hold" (no discharge, no export
+  from the battery), import up to the allowance costs nothing, and the slot keeps its tariff price so a free hour is not taken for a
+  cheap tariff: the following night is still bought. The plan buys less beforehand to leave room. Only Auto acts on it; a manual zone, a
+  self-use gap or a boost keeps its own rule, and **the car is not switched on for the free hour**. The controller re-plans on a booking
+  and at the hour's start and end.
+- **Order: VPP export event, then Power Down, then Happy Hour.** Slots overlapping either are not booked, and where one arrives later the
+  half hours it covers are not free. A VPP event's preparation is never blocked by a free hour.
+- **Not verified**: whether export during a Happy Hour counts for anything (the plan exports no battery energy in it; solar surplus
+  still exports); whether free energy sold later is within the terms (the plan may sell it at 12p as it would any other charge);
+  whether stored cost history shows the hour as free (it uses the rate sensor, so expect it not to).
+- **Setting** `battery.happyHourBooking` (both `DeviceSettingsDto` copies; null means on), a checkbox in battery setup. Switching it off
+  stops booking, not the use of an hour already booked.
+- **Baselines**: the import and export `*_octoplus_power_down_baseline` sensors (enabled 2026-12-08) read unknown with null `baselines`,
+  with nothing joined. Not used. Look at them with `tools/ha/octoplus.cjs` once a session is joined.
+- **Deploy order**: Functions (or a save drops the setting), then the NetDaemon app, then the website.
+
 ## Status page (built 2026-12-02, not yet deployed)
 
 `/status` in the web app answers "is everything OK?": one green, amber, red or grey row per check (the house app and its

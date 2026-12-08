@@ -5,6 +5,7 @@ using HomeAssistant.Devices.Meters;
 using HomeAssistant.Services;
 using HomeAssistant.Services.Energy;
 using HomeAssistant.Services.Energy.Auto;
+using HomeAssistant.Services.Energy.Octoplus;
 using HomeAssistant.Services.Energy.Vpp;
 using HomeAssistant.Shared;
 using HomeAssistant.Shared.Energy;
@@ -69,7 +70,7 @@ public sealed class CarLoopControlTests
         public BatteryControlService Sut { get; }
 
         /// <param name="realPlans">The real <see cref="AutoPlanService"/> (the planner as it runs), otherwise a fake whose plan the test sets.</param>
-        public Rig(DateTimeOffset now, bool realPlans)
+        public Rig(DateTimeOffset now, bool realPlans, IPowerDownExport? powerDown = null, IHappyHours? happyHours = null)
         {
             Settings.GetSettingsAsync().Returns(_ => Task.FromResult(Held));
             if (realPlans)
@@ -78,7 +79,7 @@ public sealed class CarLoopControlTests
                 sunlight.GetAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult<IReadOnlyDictionary<DateTime, double>?>(null));
                 Plans = new AutoPlanService(sunlight, Substitute.For<IEnergyHistoryApiClient>(),
                     new HistoryService(new HomeAssistantConfiguration(), Substitute.For<ILogger<HistoryService>>()),
-                    Ha, Settings, new WebSynchronisationConfiguration(), Time, Substitute.For<ILogger<AutoPlanService>>());
+                    Ha, Settings, new WebSynchronisationConfiguration(), Time, Substitute.For<ILogger<AutoPlanService>>(), happyHours: happyHours);
             }
             else
             {
@@ -101,6 +102,16 @@ public sealed class CarLoopControlTests
             services.AddSingleton(Vpp);
             services.AddSingleton(Decisions);
             services.AddSingleton(Plans);
+            if (powerDown != null)
+            {
+                services.AddSingleton(powerDown);
+            }
+
+            if (happyHours != null)
+            {
+                services.AddSingleton(happyHours);
+            }
+
             services.AddSingleton(new WebSynchronisationConfiguration { HouseId = "TEST" });
             services.AddSingleton(Time);
             services.AddSingleton<TimeProvider>(Time);

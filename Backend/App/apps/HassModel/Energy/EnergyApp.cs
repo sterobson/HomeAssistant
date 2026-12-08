@@ -2,6 +2,7 @@ using HomeAssistant.Services;
 using HomeAssistant.Services.Energy;
 using HomeAssistant.Services.Energy.Auto;
 using HomeAssistant.Services.Energy.Health;
+using HomeAssistant.Services.Energy.Octoplus;
 using HomeAssistant.Services.Energy.Tariffs;
 using HomeAssistant.Services.Energy.Vpp;
 using HomeAssistant.Services.Notifications;
@@ -30,6 +31,9 @@ internal class EnergyApp
         BatteryScenarioService batteryScenarioService,
         BatteryHealthService batteryHealthService,
         TariffWhatIfService tariffWhatIfService,
+        PowerDownService powerDownService,
+        PowerDownExport powerDownExport,
+        HappyHourService happyHourService,
         IGracefulShutdownService shutdownService)
     {
         CancellationToken shutdownToken = shutdownService.ShutdownToken;
@@ -42,6 +46,13 @@ internal class EnergyApp
 
         // Before the battery controller starts, so its first pass already knows any stored event.
         vppEventService.Start();
+
+        // Joins Octopus Power Downs, and puts back at once any export trim an earlier run left on the inverter.
+        powerDownExport.Start();
+        powerDownService.Start();
+
+        // Books Octoplus weekend Happy Hours when there are tokens for one.
+        happyHourService.Start();
 
         // Fetches this house's push send key from the Functions app, now and whenever it announces one (it does once this
         // app has reported its public key, which VppEventService's first poll does).
