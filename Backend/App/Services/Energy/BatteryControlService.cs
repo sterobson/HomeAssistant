@@ -55,6 +55,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     /// <summary>Tunes the plan's forecasts from how wrong they have been (2026-12-02); null in tests that do not need it.</summary>
     private readonly IForecastTuning? _forecastTuning;
     private ForecastTuningDto? _publishedTuning;
+    private string _publishedSessionsKey = string.Empty;
     private AutoPlan? _publishedAutoPlan;
     private AutoProjection? _publishedProjection;
 
@@ -2049,10 +2050,17 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
         // The tuning status is a new object whenever the factors, the measured days or the switches change (rare: about once a day).
         ForecastTuningDto? tuning = _forecastTuning?.Status;
         bool tuningChanged = tuning != _publishedTuning;
-        if (!changed && !autoChanged && !stale && !projectionChanged && !inverterChanged && !zonesChanged && !tuningChanged)
+        // Octoplus sessions are drawn whether or not there is an event or an Auto zone. Held back like the inverter warning until the
+        // first pass has made the plan and projection, so the stored plan is not replaced by an emptier one.
+        List<OctoplusSessionDto> sessions = BuildSessions();
+        string sessionsKey = string.Join(";", sessions.Select(s => $"{s.Kind}|{s.Start}|{s.End}|{s.PointsPerKwh}|{s.Joined}"));
+        bool sessionsChanged = _inverterPublishReady && sessionsKey != _publishedSessionsKey;
+        if (!changed && !autoChanged && !stale && !projectionChanged && !inverterChanged && !zonesChanged && !tuningChanged && !sessionsChanged)
         {
             return;
         }
+
+        _publishedSessionsKey = sessionsKey;
 
         _publishedTuning = tuning;
         _publishedAutoZonesKey = autoZonesKey;
@@ -2062,7 +2070,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
         _publishedAutoPlan = auto;
         _publishedProjection = projection;
 
-        BatteryPlanDto plan = new() { GeneratedAt = now.UtcDateTime.ToString("O"), Inverter = inverter, Tuning = tuning };
+        BatteryPlanDto plan = new() { GeneratedAt = now.UtcDateTime.ToString("O"), Inverter = inverter, Tuning = tuning, Sessions = sessions };
         if (auto != null && _homeBattery.BatteryCapacitykWh > 0)
         {
             double capacity = _homeBattery.BatteryCapacitykWh;
@@ -2109,6 +2117,21 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
         }
 
         _ = _decisionApi.PostPlanAsync(_webConfiguration.HouseId, plan);
+    }
+
+    /// <summary>The Octoplus sessions the battery page draws, from the earliest.</summary>
+    private List<OctoplusSessionDto> BuildSessions()
+    {
+        static OctoplusSessionDto Session(string kind, DateTimeOffset start, DateTimeOffset end, int? points, bool joined) =>
+            new() { Kind = kind, Start = start.UtcDateTime.ToString("O"), End = end.UtcDateTime.ToString("O"), PointsPerKwh = points, Joined = joined };
+
+        return
+        [
+            .. (_powerDown?.Sessions ?? []).Select(s => Session("powerDown", s.Start, s.End, s.PointsPerKwh, s.Joined))
+                .Concat((_happyHours?.PowerUps ?? []).Select(w => Session("powerUp", w.Start, w.End, null, true)))
+                .Concat((_happyHours?.Booked ?? []).Select(w => Session("happyHour", w.Start, w.End, null, true)))
+                .OrderBy(s => s.Start, StringComparer.Ordinal)
+        ];
     }
 
     /// <summary>

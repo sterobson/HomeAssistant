@@ -1624,9 +1624,13 @@ around them. Code in [Services/Energy/Octoplus](Backend/App/Services/Energy/Octo
     start and end.
   - Not known: what a joined entry looks like on this house (none seen), and whether a Power Up is listed there as soon as it is
     joined. The FAQ also says not to use "boost" in the Octopus app during a smart-charging session.
+- **Pink bands on the battery page** (owner, 2026-12-08): Power Downs (offered or joined), joined Power Ups and booked Happy
+  Hours, published as `sessions` on `battery-plan` (`BuildSessions`; re-published when they change, with or without a VPP event
+  or an Auto zone). Seen only against a stub API; see [Frontend/README.md](Frontend/README.md). A Power Up only offered is not
+  shown: it cannot be told from a Happy Hour on offer.
 - **Not built**: a push notification on a join; a status-page row.
-- **Deploy order**: Functions (or a save drops the three settings), then the NetDaemon app, then the website. The supervised
-  test comes before the trim is switched on.
+- **Deploy order**: Functions (or a save drops the three settings, and the plan's `sessions` are dropped), then the NetDaemon
+  app, then the website. The supervised test comes before the trim is switched on.
 
 ## Octoplus weekend Happy Hours (built 2026-12-08, not deployed, never run against the real house)
 

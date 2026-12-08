@@ -209,7 +209,7 @@ prompts for it.
 days: `{ decisions: [{ at, state, cause, reason, zoneRuleId, vppEventStart, batteryPercent }] }`, oldest first, the
 first possibly from before `from`) and `getPlan()` (`GET battery-plan`: `{ generatedAt, event, points: [{ at,
 reservePercent, holdPercent, reserveCapped }], eventExceedsBattery }`, or `null` on 204; `points` is empty when the event
-is in an Auto zone). A 404 from either reads as nothing, without a toast.
+is in an Auto zone; it also carries the Octoplus `sessions`, see Charts). A 404 from either reads as nothing, without a toast.
 
 `batteryApi.getVppEvents(from, to)` (since 2026-12-01) reads the Axle VPP grid events (`GET vpp-events`, optional
 ISO 8601 UTC `from`/`to`; the API defaults to 31 days ago → 2 days ahead). A 404 reads as no events, so a frontend
@@ -502,6 +502,22 @@ bar in the event hour and the owner read the VPP income as a cost (2026-12-01). 
 the chart reserves above the plot (`layout.padding.top`) so it never sits on the zones' labels or edge icons. It has no
 event hooks, so the zone interactions are unchanged. The battery line still uses the browser's own clock, so the two
 agree only when the browser is in UK time.
+
+**Octoplus sessions as pink bands** (owner, 2026-12-08; built, **not deployed**; checked in the browser against a stub API at
+375x812 and desktop width, light and dark, never against a real house). `GET battery-plan` carries `sessions: [{ kind
+("powerDown" | "powerUp" | "happyHour"), start, end, pointsPerKwh, joined }]`; an older app or server sends none and nothing
+is drawn. The pure logic is [utils/octoplusSessions.js](src/utils/octoplusSessions.js) (tested). The colour is
+`--color-octoplus` (`index.html`, one value for every theme). A session the house is in has a filled band with solid edges;
+a Power Down only offered is paler and dashed, and says "(not joined)". Only Power Downs are ever shown as offered.
+- **Day chart** (Battery %, hourly energy, hourly cost): `BatteryChart`'s `sessionBands` prop and `octoplusSessionPlugin`,
+  drawn like the VPP bands and fainter on the energy and cost charts. Short names sit in their own row above the VPP
+  labels; `placePills` slides one right rather than cover the one before it, and leaves it out when it would no longer be
+  over its band.
+- **Above the chart**: one line for each session on the shown day, e.g. "Power Down 17:00–18:00, 144 points/kWh". Not on
+  the daily, monthly or yearly views.
+- **"Next 7 days"**: bands behind the lines, one legend entry for the three kinds, and the session's text in the hour's
+  tooltip (`outlookModel` takes the sessions). The week strip has no mark for them.
+- Usage boosts are also pink (`#e84393`). The two are told apart by the labels and edges, not by colour.
 
 **What the battery did, and the VPP plan** (since 2026-12-01; owner: "so we can see WHY we imported before an
 export"). `BatteryView.vue` loads the controller's decisions for the shown day's Europe/London midnight-to-midnight

@@ -21,6 +21,7 @@
 // browser's zone.
 
 import { HOUSE_TIME_ZONE, parseInstant, vppBandsForDay, wallClock } from './vppEvents.js'
+import { sessionBandsBetween, sessionLabel } from './octoplusSessions.js'
 import { localDayWindow } from './batteryDecisions.js'
 import { plannedActionLabel, slotBatteryKwh } from './autoPlan.js'
 import { BOOST_WORD } from './boostWord.js'
@@ -176,7 +177,7 @@ function longDate(dateKey) {
  *   `battery` starts at now (slot null) and has a point at each hour's end; `solar` has one per hour, at its middle
  *   (carrying its slot too, so the tooltip is the same whichever the pointer is nearest).
  */
-export function outlookModel(projection, vppEvents = [], currentPercent = null, now = new Date(), timeZone = HOUSE_TIME_ZONE, boosts = []) {
+export function outlookModel(projection, vppEvents = [], currentPercent = null, now = new Date(), timeZone = HOUSE_TIME_ZONE, boosts = [], sessions = []) {
   const shown = projectionToShow(projection, now, timeZone)
   if (!shown) return null
   const days = dayStarts(now, timeZone)
@@ -218,11 +219,20 @@ export function outlookModel(projection, vppEvents = [], currentPercent = null, 
     if (to > from) boostBands.push({ id: boost.id, startMs: from, endMs: to, kwh: boost.kwh })
   }
 
+  // Octoplus sessions on the axis, and on each hour that touches one so its tooltip can name it.
+  const sessionBands = sessionBandsBetween(sessions, startMs, endMs)
+  for (const point of [...battery, ...solar]) {
+    if (!point.slot) continue
+    const during = sessionBands.filter(b => b.startMs < point.slot.end.getTime() && b.endMs > point.slot.start.getTime())
+    if (during.length > 0) point.sessions = during.map(b => b.session)
+  }
+
   return {
     startMs,
     endMs,
     battery,
     solar,
+    sessionBands,
     days: days.map(d => ({ key: d.key, label: dayLabel(d.key), startMs: d.startMs, middayMs: (Math.max(d.startMs, startMs) + d.endMs) / 2 })),
     bands,
     maxSolarKwh,
@@ -263,6 +273,7 @@ export function outlookTooltipLines(point, formatTime = t => t, timeZone = HOUSE
   const pounds = Math.abs(slot.costPence) / 100
   lines.push(slot.costPence < 0 ? `Net income £${pounds.toFixed(2)}` : `Net cost £${pounds.toFixed(2)}`)
   if (slot.vpp) lines.push('In a VPP export event')
+  for (const session of point.sessions || []) lines.push(sessionLabel(session, formatTime, timeZone))
   return lines
 }
 

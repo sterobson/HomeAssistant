@@ -53,6 +53,13 @@
       </div>
     </div>
 
+    <div v-if="sessionNotices.length > 0 && !isYearlyMode && !isMonthlyMode" class="vpp-notices">
+      <div v-for="notice in sessionNotices" :key="notice.key" :class="['vpp-notice', 'session-notice', { 'vpp-notice-opted-out': !notice.joined }]">
+        <span class="vpp-notice-dot" aria-hidden="true"></span>
+        {{ notice.text }}
+      </div>
+    </div>
+
     <div class="chart-wrapper">
       <BatteryChart
         :pricing-data="pricingData"
@@ -71,6 +78,7 @@
         :chart-mode="chartMode"
         :pending-rule-ids="savingRuleIds"
         :vpp-bands="vppBands"
+        :session-bands="sessionBands"
         :boost-bands="boostBands"
         :override-bands="overrideBands"
         :decision-segments="decisionSegments"
@@ -223,6 +231,7 @@ import {
   vppExportKwh,
   VPP_ESTIMATE_NOTE
 } from '../utils/vppEvents.js'
+import { normaliseSessions, sessionBandsForDay, sessionLabel } from '../utils/octoplusSessions.js'
 import {
   decisionSegmentsForDay,
   decisionsQueryRange,
@@ -1015,6 +1024,16 @@ const forecastTuning = ref(null)
 const dispatchStretches = ref([])
 const plannedImportRuns = computed(() => dispatchRunsForDay(dispatchStretches.value, pricingData.value, dateString.value, now.value))
 
+// Octoplus sessions (the same response's `sessions`): pink bands on the day's chart and the overview, and a line above the
+// chart for each on the day shown (utils/octoplusSessions.js).
+const octoplusSessions = ref([])
+const sessionBands = computed(() => sessionBandsForDay(octoplusSessions.value, dateString.value))
+const sessionNotices = computed(() => sessionBands.value.map(band => ({
+  key: band.kind + band.start.toISOString(),
+  text: sessionLabel(band, formatTimeDisplay),
+  joined: band.joined
+})))
+
 async function loadBatteryPlan() {
   if (!houseId) return
   const sequence = ++planLoadSequence
@@ -1027,6 +1046,7 @@ async function loadBatteryPlan() {
     inverterProblem.value = inverterWarning(response)
     forecastTuning.value = normaliseTuning(response)
     dispatchStretches.value = normaliseDispatchPrices(response)
+    octoplusSessions.value = normaliseSessions(response)
   } catch {
     // Keep the plan already shown
   }
@@ -1091,7 +1111,7 @@ const outlookMode = computed(() => (chartMode.value === 'energy' ? 'energy' : ch
 const outlookDays = computed(() => dailyProjectionTotals(shownProjection.value, now.value))
 const outlook = computed(() =>
   outlookModel(shownProjection.value, vppEvents.value, Number.isFinite(liveBatteryPercent.value) ? liveBatteryPercent.value : null, now.value,
-    undefined, liveBoosts.value)
+    undefined, liveBoosts.value, octoplusSessions.value)
 )
 // The cheap-rate window of every day of the overview: the published days' own, the later days a repeat of the latest of them
 const outlookPriceBands = computed(() =>
@@ -1625,6 +1645,10 @@ function handleDelete(ruleId) {
   border-radius: 2px;
   flex-shrink: 0;
   background: var(--color-warning, #f39c12);
+}
+
+.session-notice .vpp-notice-dot {
+  background: var(--color-octoplus, #e0529c);
 }
 
 .vpp-notice-import .vpp-notice-dot {

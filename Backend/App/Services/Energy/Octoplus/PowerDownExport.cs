@@ -22,6 +22,9 @@ public interface IPowerDownExport
     /// <summary>Whether the owner has switched the trim on. While it is off, the remote control is not the app's to touch.</summary>
     Task<bool> TrimEnabledAsync();
 
+    /// <summary>The sessions remembered, joined or not, from the earliest.</summary>
+    IReadOnlyList<PowerDownSession> Sessions { get; }
+
     /// <summary>The joined session running now, or null.</summary>
     PowerDownSession? Running(DateTimeOffset now);
 
@@ -62,6 +65,8 @@ public sealed class PowerDownExport : IPowerDownExport
     }
 
     public event Action? Changed;
+
+    public IReadOnlyList<PowerDownSession> Sessions => _sessions.Sessions;
 
     public async Task<PowerDownPlan> GetPlanAsync(DateTimeOffset now)
     {

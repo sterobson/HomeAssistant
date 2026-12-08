@@ -1,7 +1,10 @@
 using HomeAssistant.Devices.Batteries;
 using HomeAssistant.Services.Energy.Auto;
 using HomeAssistant.Services.Energy.Octoplus;
+using HomeAssistant.Services.Energy;
 using HomeAssistant.Services.Energy.Vpp;
+using HomeAssistant.Shared;
+using HomeAssistant.Shared.Energy;
 using NSubstitute;
 using Shouldly;
 using System;
@@ -271,5 +274,56 @@ public sealed class OctoplusPricingTests
         }
 
         rig.Posted.ToArray().ShouldContain(d => d.Reason.Contains("Power Up 11:00-12:00: charging"));
+    }
+}
+
+/// <summary>The sessions the battery page draws, as they leave the app with the plan.</summary>
+[TestClass]
+public sealed class OctoplusSessionPublishingTests
+{
+    private static readonly DateTimeOffset Nine = PowerDownFixtures.Utc(12, 8, 9);
+    private static readonly DateTimeOffset Five = PowerDownFixtures.Utc(12, 8, 17);
+
+    private static List<OctoplusSessionDto> LastSent(CarLoopControlTests.Rig rig) => rig.Decisions.ReceivedCalls()
+        .Where(c => c.GetMethodInfo().Name == nameof(rig.Decisions.PostPlanAsync))
+        .Select(c => (BatteryPlanDto)c.GetArguments()[1]!)
+        .ToArray() is { Length: > 0 } sent ? sent[^1].Sessions : [];
+
+    private static async Task WaitFor(Func<bool> condition)
+    {
+        for (int i = 0; i < 200 && !condition(); i++)
+        {
+            await Task.Delay(10);
+        }
+
+        condition().ShouldBeTrue();
+    }
+
+    [TestMethod]
+    public async Task SessionsGoOutWithThePlan_WithNoVppEventOrAutoZone_AndAgainWhenTheyChange()
+    {
+        List<PowerDownSession> downs = [];
+        IPowerDownExport powerDown = Substitute.For<IPowerDownExport>();
+        powerDown.Sessions.Returns(_ => downs.ToList());
+        HappyHourBookings bookings = new();
+        CarLoopControlTests.Rig rig = new(Nine, realPlans: false, powerDown, bookings);
+        rig.Sut.SetCurrentRules(new BatteryZoneRules());
+        rig.Sut.Start();
+        await rig.PassAtAsync(Nine);
+        LastSent(rig).ShouldBeEmpty();
+
+        downs.Add(PowerDownFixtures.Session(Five));
+        powerDown.Changed += Raise.Event<Action>();
+
+        await WaitFor(() => LastSent(rig).Count == 1);
+        OctoplusSessionDto offered = LastSent(rig).Single();
+        (offered.Kind, offered.PointsPerKwh, offered.Joined).ShouldBe(("powerDown", 144, false));
+        offered.Start.ShouldStartWith("2026-12-08T17:00:00");
+        offered.End.ShouldStartWith("2026-12-08T18:00:00");
+
+        bookings.Set([new HappyHourWindow(Five.AddDays(5), Five.AddDays(5).AddHours(1))], [new PowerUpWindow(Nine.AddHours(4), Nine.AddHours(5))]);
+
+        await WaitFor(() => LastSent(rig).Count == 3);
+        LastSent(rig).Select(s => (s.Kind, s.Joined)).ShouldBe([("powerUp", true), ("powerDown", false), ("happyHour", true)]);
     }
 }
