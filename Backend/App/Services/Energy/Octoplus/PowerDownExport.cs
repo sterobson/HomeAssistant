@@ -19,6 +19,9 @@ public interface IPowerDownExport
     /// </summary>
     Task<int?> TrimmedExportWAsync(DateTimeOffset now, double fullLimitW);
 
+    /// <summary>Whether the owner has switched the trim on. While it is off, the remote control is not the app's to touch.</summary>
+    Task<bool> TrimEnabledAsync();
+
     /// <summary>The joined session running now, or null.</summary>
     PowerDownSession? Running(DateTimeOffset now);
 
@@ -99,12 +102,20 @@ public sealed class PowerDownExport : IPowerDownExport
         }
     }
 
-    private async Task<bool> TrimEnabledAsync()
+    public async Task<bool> TrimEnabledAsync()
     {
-        BatterySettingsDto? battery = (await _settings.GetSettingsAsync())?.Battery;
+        try
+        {
+            BatterySettingsDto? battery = (await _settings.GetSettingsAsync())?.Battery;
 
-        // Off unless chosen, until the owner has watched the supervised test (tools/ha/remote-export-test.cjs).
-        return (battery?.PowerDownEnabled ?? true) && battery?.PowerDownExportTrim == true;
+            // Off unless chosen, until the owner has watched the supervised test (tools/ha/remote-export-test.cjs).
+            return (battery?.PowerDownEnabled ?? true) && battery?.PowerDownExportTrim == true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not read whether the export trim is on; taking it as off");
+            return false;
+        }
     }
 
     public PowerDownSession? Running(DateTimeOffset now) =>

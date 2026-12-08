@@ -1595,7 +1595,14 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     private async Task<int?> UpdateRemoteExportAsync(BatteryState desired, BatteryState inverterMode, VppPlan vppPlan, double? soc,
         double floorPercent, DateTimeOffset now)
     {
-        if (_remoteExport == null)
+        if (_remoteExport == null || _powerDown == null)
+        {
+            return null;
+        }
+
+        // With the trim switched off the remote control is left alone, for this house or anyone else using it: only an export of
+        // the app's own is still seen off.
+        if (!_remoteExport.NeedsAttention && !await _powerDown.TrimEnabledAsync())
         {
             return null;
         }
@@ -1604,8 +1611,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
 
         // Remote control is not held to the inverter's minimum charge (solax_modbus 2026.01.2), so it is not used without a reading
         // or at the discharge floor; the zones' and the plan's own targets end the export before that.
-        if (_powerDown != null && desired == BatteryState.ForceDischarging && vppPlan.Action != VppPlanAction.Discharge
-            && soc > floorPercent)
+        if (desired == BatteryState.ForceDischarging && vppPlan.Action != VppPlanAction.Discharge && soc > floorPercent)
         {
             // The reading itself, not the fallback used for sizing: an export must not be set from a guessed limit.
             watts = await _powerDown.TrimmedExportWAsync(now, _homeBattery.MaximumExportRateW);

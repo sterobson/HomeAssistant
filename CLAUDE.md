@@ -1554,8 +1554,11 @@ around them. Code in [Services/Energy/Octoplus](Backend/App/Services/Energy/Octo
     exporting within about two and a half minutes, a dead Home Assistant within about half a minute (the inverter's duration). All
     calls are confirmed ones, with no retry layer. The limit is the live reading; unreadable means no trim.
   - **Stopped explicitly**: mode Disabled, autorepeat 0, trigger; done only once the power control sensor reads Disabled and no
-    autorepeat is left; sent again after 45 s three times, then every 5 minutes. At start-up, remote control left on is switched off
-    once (afterwards a use by someone else is left alone), and a shutdown stops the app's own export.
+    autorepeat is left; sent again after 45 s three times, then every 5 minutes. A shutdown stops the app's own export.
+  - **With the trim off the app never touches remote control**, so a house using it for something else is left alone. With it on,
+    remote control left on when the app starts is switched off (three tries, then an error in the log and left alone); a use by
+    someone else after that first look is not touched. One left running by a restart with the trim since switched off ends by
+    itself within two minutes.
   - **Checked**: 45 s after a start, two looks in a row with power control Disabled or the grid meter under half the number stop it,
     and for 30 minutes the export is the ordinary full-limit Force Discharge (also after three refused sends). `BatteryWriteGuard`
     judges the use mode sent underneath, as always.

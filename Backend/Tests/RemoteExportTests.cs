@@ -257,6 +257,22 @@ public sealed class SolaxRemoteExportTests
     }
 
     [TestMethod]
+    public async Task AtStartup_AStopThatNeverTakes_IsTriedThreeTimesAndThenLeft()
+    {
+        Rig rig = new();
+        rig.Fake.LeaveOn();
+        rig.Fake.Takes = false;
+
+        foreach (int seconds in new[] { 0, 46, 92, 138, 600, 3600 })
+        {
+            await rig.At(seconds, null);
+        }
+
+        rig.Presses.ShouldBe(3);
+        rig.Sut.NeedsAttention.ShouldBeFalse();
+    }
+
+    [TestMethod]
     public async Task AtStartup_WithItOff_NothingIsSent_AndALaterUseBySomeoneElseIsLeftAlone()
     {
         Rig rig = new();
@@ -373,7 +389,7 @@ public sealed class TrimmedExportControlTests
     private static readonly DateTimeOffset Five = PowerDownFixtures.Utc(12, 8, 17);
 
     private static (CarLoopControlTests.Rig Rig, FakeRemoteControl Fake) Make(DateTimeOffset now, FakeRemoteControl? fake = null,
-        IReadOnlyList<VppEvent>? events = null, params PowerDownSession[] more)
+        IReadOnlyList<VppEvent>? events = null, bool trimOn = true, params PowerDownSession[] more)
     {
         fake ??= new FakeRemoteControl();
         FakeRemoteControl remote = fake;
@@ -387,7 +403,7 @@ public sealed class TrimmedExportControlTests
 
         PowerDownExport powerDown = new(
             new PowerDownFixtures.FakeSessions([PowerDownFixtures.Session(Five.AddDays(-1)), .. more]), vpp,
-            new FakeDeviceSettingsPersistenceService { Settings = PowerDownFixtures.TrimOn() }, available,
+            new FakeDeviceSettingsPersistenceService { Settings = trimOn ? PowerDownFixtures.TrimOn() : new() }, available,
             new PowerDownFixtures.LondonTime { Now = now }, Substitute.For<ILogger<PowerDownExport>>());
 
         CarLoopControlTests.Rig rig = new(now, realPlans: false, powerDown, remoteExport: time => remote.Export(time)) { Soc = 80 };
@@ -437,7 +453,48 @@ public sealed class TrimmedExportControlTests
         BatteryDecisionDto decision = await DecisionAsync(rig, d => d.Reason.StartsWith("Exporting at", StringComparison.Ordinal));
         decision.Reason.ShouldBe("Exporting at 3.43 kW (the limit less 250 W)");
         decision.State.ShouldBe("ForceDischarging");
-        rig.Scheduler.ReceivedCalls().ShouldNotBeEmpty();
+    }
+
+    private static int HalfMinuteWakes(CarLoopControlTests.Rig rig) => rig.Scheduler.ReceivedCalls()
+        .Count(c => c.GetMethodInfo().Name == "Schedule" && c.GetArguments().OfType<TimeSpan>().Any(t => t == TimeSpan.FromSeconds(30)));
+
+    [TestMethod]
+    public async Task APassIsDueIn30Seconds_WhileTrimming_AndUntilTheStopIsSeen()
+    {
+        // The periodic pass is 10 minutes and the export lapses after 2, so these wakes are what keep it going.
+        (CarLoopControlTests.Rig rig, _) = Make(Five);
+        rig.PlanSays(AutoAction.Export);
+        await rig.PassAtAsync(Five);
+        HalfMinuteWakes(rig).ShouldBe(1);
+
+        rig.Scheduler.ClearReceivedCalls();
+        await rig.PassAtAsync(Five.AddSeconds(30));
+        HalfMinuteWakes(rig).ShouldBe(1);
+
+        rig.PlanSays(AutoAction.SelfUse);
+        rig.Scheduler.ClearReceivedCalls();
+        await rig.PassAtAsync(Five.AddSeconds(60));
+        HalfMinuteWakes(rig).ShouldBe(1, "the stop has not been read back yet");
+
+        await rig.PassAtAsync(Five.AddSeconds(90));
+        rig.Scheduler.ClearReceivedCalls();
+        await rig.PassAtAsync(Five.AddSeconds(120));
+        HalfMinuteWakes(rig).ShouldBe(0);
+    }
+
+    [TestMethod]
+    public async Task WithTheTrimOff_TheRemoteControlIsNeverTouched_EvenIfItIsOn()
+    {
+        FakeRemoteControl inUse = new();
+        inUse.LeaveOn();
+        (CarLoopControlTests.Rig rig, FakeRemoteControl fake) = Make(Five, inUse, trimOn: false);
+        rig.PlanSays(AutoAction.Export);
+        (await rig.PassAtAsync(Five)).ShouldBe(BatteryState.ForceDischarging);
+
+        rig.PlanSays(AutoAction.SelfUse);
+        await rig.PassAtAsync(Five.AddSeconds(30));
+
+        fake.Calls.ShouldBeEmpty();
     }
 
     [TestMethod]
@@ -455,7 +512,7 @@ public sealed class TrimmedExportControlTests
     [TestMethod]
     public async Task AnExportInAJoinedSession_IsTheInvertersOwnForceDischarge()
     {
-        (CarLoopControlTests.Rig rig, FakeRemoteControl fake) = Make(Five, more: PowerDownFixtures.Session(Five, joined: true, id: "2"));
+        (CarLoopControlTests.Rig rig, FakeRemoteControl fake) = Make(Five, more: [PowerDownFixtures.Session(Five, joined: true, id: "2")]);
         rig.PlanSays(AutoAction.Export);
 
         (await rig.PassAtAsync(Five)).ShouldBe(BatteryState.ForceDischarging);

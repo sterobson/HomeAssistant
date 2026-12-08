@@ -21,8 +21,8 @@ public interface IRemoteExport
     bool NeedsAttention { get; }
 
     /// <summary>
-    /// Called on every pass. A number of watts starts the export at that rate or keeps it going; null stops what the app started,
-    /// and, once after a start, whatever an earlier run left on.
+    /// Called on each pass while the trim is on, and until a stop is seen to take. A number of watts starts the export at that rate
+    /// or keeps it going; null stops what the app started, and, on the first call after a start, whatever an earlier run left on.
     /// </summary>
     Task UpdateAsync(int? watts);
 }
@@ -91,6 +91,9 @@ public sealed class SolaxRemoteExport : IRemoteExport
     private DateTimeOffset _failedUntil = DateTimeOffset.MinValue;
     private DateTimeOffset? _stopSentAt;
     private int _stopTries;
+
+    // Whether the stop under way is of an export this run made: that one is pursued until it takes.
+    private bool _stoppingOwn;
     private bool _startupChecked;
 
     public SolaxRemoteExport(IHaContext ha, TimeProvider time, IGracefulShutdownService shutdown, ILogger<SolaxRemoteExport> logger)
@@ -222,6 +225,7 @@ public sealed class SolaxRemoteExport : IRemoteExport
         if (_watts != null)
         {
             _logger.LogInformation("Stopping the remote control export");
+            _stoppingOwn = true;
             await SendStopAsync(now);
             return;
         }
@@ -231,6 +235,14 @@ public sealed class SolaxRemoteExport : IRemoteExport
             if (now - sentAt >= BetweenLooks && Stopped())
             {
                 _logger.LogInformation("The inverter's remote control is off");
+                _stopSentAt = null;
+                _stopTries = 0;
+            }
+            else if (!_stoppingOwn && _stopTries >= 3 && now - sentAt >= JudgeAfter)
+            {
+                // Not an export this run made, and it will not go: say so and leave it, rather than press for ever.
+                _logger.LogError("The inverter's remote control could not be switched off (power control {Mode}): check it in Home Assistant",
+                    _ha.GetState(PowerControlSensor)?.State);
                 _stopSentAt = null;
                 _stopTries = 0;
             }
@@ -253,6 +265,7 @@ public sealed class SolaxRemoteExport : IRemoteExport
         if (!Stopped() || _ha.GetState(ModeSelect)?.State != Disabled)
         {
             _logger.LogWarning("The inverter's remote control was left on: switching it off");
+            _stoppingOwn = false;
             await SendStopAsync(now);
         }
     }
