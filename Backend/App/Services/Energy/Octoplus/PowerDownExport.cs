@@ -33,7 +33,7 @@ public interface IPowerDownExport
 }
 
 /// <summary>
-/// Keeps the inverter's export limit where the owner's rules put it (2026-12-08): <see cref="PowerDownRules.TrimW"/> under its full
+/// Keeps the inverter's export limit where the owner's rules put it (2026-12-08): <see cref="PowerDownRules.PowerDownExportTrimW"/> under its full
 /// value at times of day that have had a Power Down in the last <see cref="PowerDownRules.RememberDays"/> days, and the full
 /// value at every other time, during a joined session and during a VPP export event. It writes the limit only when the wanted
 /// value changes, never trims unless the entity would accept the full value back, and keeps a record on disk until the full
@@ -217,8 +217,8 @@ public sealed class PowerDownExport : IPowerDownExport
             return;
         }
 
-        _logger.LogInformation("Trimming the export limit to {Watts} W ({TrimW} W under {FullW} W): this time of day has had a Power Down in the last {Days} days",
-            watts, PowerDownRules.TrimW, _record.FullW, PowerDownRules.RememberDays);
+        _logger.LogInformation("Trimming the export limit to {Watts} W ({PowerDownExportTrimW} W under {FullW} W): this time of day has had a Power Down in the last {Days} days",
+            watts, PowerDownRules.PowerDownExportTrimW, _record.FullW, PowerDownRules.RememberDays);
         if (!await SendAsync(entityId, watts))
         {
             _logger.LogWarning("Home Assistant did not accept {Watts} W for {Entity}", watts, entityId);
@@ -323,9 +323,9 @@ public sealed class PowerDownExport : IPowerDownExport
             {
                 ExportLimitReading reading = _control.ReadExportLimit(entityId);
                 double full = FullLimitW(reading.ValueW ?? 0);
-                if (full > PowerDownRules.TrimW * 2 && reading.MaxW >= full)
+                if (full > PowerDownRules.PowerDownExportTrimW * 2 && reading.MaxW >= full)
                 {
-                    trimKw = PowerDownRules.TrimW / 1000.0;
+                    trimKw = PowerDownRules.PowerDownExportTrimW / 1000.0;
                 }
             }
 

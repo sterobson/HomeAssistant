@@ -70,14 +70,14 @@ public static class ExportTrim
 
         if (record == null)
         {
-            if (!wantTrim || value is not { } full || full <= PowerDownRules.TrimW * 2)
+            if (!wantTrim || value is not { } full || full <= PowerDownRules.PowerDownExportTrimW * 2)
             {
                 return new ExportTrimStep(ExportTrimKind.Nothing);
             }
 
             int fullW = (int)Math.Round(full);
             return maxW is { } max && max >= fullW
-                ? new ExportTrimStep(ExportTrimKind.Trim, fullW - PowerDownRules.TrimW)
+                ? new ExportTrimStep(ExportTrimKind.Trim, PowerDownRules.TrimmedLimitW(fullW))
                 : new ExportTrimStep(ExportTrimKind.Blocked);
         }
 

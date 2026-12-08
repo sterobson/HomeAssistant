@@ -72,7 +72,7 @@ public abstract record SlotRule
 /// (divided by <see cref="AutoPlanner.LoadMargin"/> first, so the planned use holds exactly this much), kept apart so it can be
 /// shown and explained.</param>
 /// <param name="BoostTotalKwh">The whole size of the boost(s) using energy in this slot, for the reasons ("your 4 kWh boost").</param>
-/// <param name="ExportTrimKw">How far under the inverter's export limit this slot exports (<see cref="PowerDownRules.TrimW"/> at a time
+/// <param name="ExportTrimKw">How far under the inverter's export limit this slot exports (<see cref="PowerDownRules.PowerDownExportTrimW"/> at a time
 /// of day that has had a Power Down recently, otherwise 0; never in a VPP export event or a joined session).</param>
 /// <param name="PowerDown">A Power Down the house has joined covers this slot: nothing is bought to charge the battery in it unless it
 /// is at its floor, each kWh imported is weighed as costing the session's points too, and surplus energy is preferably exported in it.</param>

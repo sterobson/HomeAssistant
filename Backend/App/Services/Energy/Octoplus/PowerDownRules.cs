@@ -35,8 +35,14 @@ public record PowerDownPlan(IReadOnlyList<PowerDownSession> Sessions, double Tri
 /// <summary>The owner's rules for Power Downs (2026-12-08). Pure, so they can be tested.</summary>
 public static class PowerDownRules
 {
-    /// <summary>How much under the inverter's export limit the app exports at times that have had a Power Down recently.</summary>
-    public const int TrimW = 250;
+    /// <summary>
+    /// The export is reduced <b>by</b> this much, never <b>to</b> it (owner, 2026-12-08): a 3680 W export limit becomes 3430 W at times
+    /// that have had a Power Down recently.
+    /// </summary>
+    public const int PowerDownExportTrimW = 250;
+
+    /// <summary>The export limit while trimmed: the full limit less <see cref="PowerDownExportTrimW"/>.</summary>
+    public static int TrimmedLimitW(int fullLimitW) => fullLimitW - PowerDownExportTrimW;
 
     /// <summary>A session counts towards its time of day for this many local days.</summary>
     public const int RememberDays = 30;

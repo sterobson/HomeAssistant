@@ -273,6 +273,16 @@ public sealed class PowerDownRuleTests
     }
 
     [TestMethod]
+    public void TheTrimTakes250WOffTheLimit_ItDoesNotCapTheExportAt250W()
+    {
+        PowerDownRules.TrimmedLimitW(3680).ShouldBe(3430);
+        ExportTrim.Decide(wantTrim: true, valueW: 3680, maxW: 3680, record: null, PowerDownFixtures.Utc(12, 8, 17))
+            .ShouldBe(new ExportTrimStep(ExportTrimKind.Trim, 3430));
+        AutoPlanner.ExportCapKw(new AutoSlot(PowerDownFixtures.Utc(12, 8, 17), 0.5, 35.6, 12, 0, 0, false, false, new SlotRule.Free(),
+            ExportTrimKw: PowerDownRules.PowerDownExportTrimW / 1000.0), new AutoBattery(20.4, 3, 5, 8, 3.68)).ShouldBe(3.43, 1e-9);
+    }
+
+    [TestMethod]
     public void NoTrimInAJoinedSession_OrAVppExportEvent()
     {
         DateTimeOffset today = PowerDownFixtures.Utc(12, 8, 17);
