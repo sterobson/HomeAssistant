@@ -591,8 +591,9 @@ public sealed class PowerDownPlanTests
     [TestMethod]
     public void HighPoints_NeverSellEnergyTheEveningNeeds()
     {
-        // 234 points a kWh (29p) on top of 12p would beat the 35.6p day rate if exports surely counted. That is not known for this house, so
-        // a battery that cannot cover the whole evening must not export in the session and buy back at the peak.
+        // 234 points a kWh (29p) on top of 12p would beat the 35.6p day rate if every exported kWh earned them. Only export past the house's
+        // usual export at that time does, which the app cannot measure, so a battery that cannot cover the whole evening must not export in
+        // the session and buy back at the peak.
         PowerDownWindow window = new(Five, Five.AddHours(1), PowerDownRules.PencePerKwh(234));
         List<AutoSlot> slots = Enumerable.Range(0, 20)
             .Select(i => new AutoSlot(Five.AddMinutes(30 * i), 0.5, i < 13 ? 35.6 : 7.6, 12, 0, 0.5, false, false, new SlotRule.Free(),

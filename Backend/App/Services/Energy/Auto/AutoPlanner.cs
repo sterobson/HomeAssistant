@@ -797,10 +797,10 @@ public static class AutoPlanner
             decision = cost;
         }
 
-        // A joined Power Down pays points for using less than usual: every kWh imported in it is weighed as costing those points too. Exports
-        // count as well only for an export meter point signed up to Saving Sessions, and only past what the house normally exports then,
-        // neither of which is known; so an export gets no more than a tie-break, enough to put surplus energy into the session and never
-        // enough to sell what would have to be bought back. A decision cost only: points are not on the bill.
+        // A joined Power Down pays points for using less than usual: every kWh imported in it is weighed as costing those points too. Export
+        // counts as well (Octopus measures a battery home net of export), but only the part past what the house normally exports at that
+        // time, which the app cannot measure; so an export gets no more than a tie-break, enough to put surplus energy into the session and
+        // never enough to sell what would have to be bought back. A decision cost only: points are not on the bill.
         if (slot.PowerDown is { } powerDown)
         {
             decision += (import * powerDown.PencePerKwh) - (export * Math.Min(powerDown.PencePerKwh, PowerDownExportPreferencePence));

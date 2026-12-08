@@ -1555,10 +1555,11 @@ around them. Code in [Services/Energy/Octoplus](Backend/App/Services/Energy/Octo
   `AutoSlot.PowerDown` (a joined session): no "charge" or "feed-in first" unless the battery is at its floor, and each kWh imported
   is weighed as costing the session's points too (800 points are £1), in the decision cost only, so the plan keeps charge for it
   (it may top up at the day rate just before a session to avoid importing in it). **An export gets only a 1p tie-break**, not the points:
-  surplus energy goes out in the session, but nothing the evening needs is sold. Counted in full, 189 points a kWh or more would have
-  made it export in a session and buy back at 35.6p, a loss of about 24p a kWh if exports do not count for this house
-  (`HighPoints_NeverSellEnergyTheEveningNeeds`). If the owner confirms the export meter point is signed up, counting it fully is a
-  small change. "Full limit" is a cap: nothing forces an export. The controller also stops a rule's or older plan's grid charge
+  surplus energy goes out in the session, but nothing the evening needs is sold. Export does count (below), but only the part beyond
+  what this house normally exports in that half hour, and the app cannot measure that yet (the baseline sensors read unknown). The
+  house usually exports in the evening, so counting every exported kWh could make the plan sell evening energy for points it would not
+  get, and buy it back at 35.6p (`HighPoints_NeverSellEnergyTheEveningNeeds`). Counting it needs a baseline: from the sensors once they
+  read, or from the stored hourly history. "Full limit" is a cap: nothing forces an export. The controller also stops a rule's or older plan's grid charge
   during a joined session (Never below, VPP and the owner's boosts still win), re-plans when sessions change and at their start and
   end, and prefixes decision reasons with "Power Down HH:mm-HH:mm".
 - **A VPP export event always comes before a Power Down** (owner, 2026-12-08). Order: (1) in the event's half hours there is no
@@ -1571,14 +1572,22 @@ around them. Code in [Services/Energy/Octoplus](Backend/App/Services/Energy/Octo
 - **Settings** (battery setup, both `DeviceSettingsDto` copies; null means on): `battery.powerDownEnabled` (the whole feature),
   `battery.powerDownSavingSessions` (a Saving Session under an id of its own; in integration 19.2.1 the two entities are one list, so it
   changes nothing today), `battery.powerDownExportTrim`.
-- **What the trim is worth is doubtful, and it has a risk.** Octopus's terms (read 2026-12-08): with an export meter point signed up to
-  Saving Sessions, reward is on the **net** change (import and export together) against the same half hour on the last 10 weekdays
-  without a session (4 weekend days), so exporting 250 W less on baseline days would add about 0.125 kWh a half hour to the measured
-  saving, at the cost of the 12p it would have earned. The Happy Hours terms (clause 6.2) name "artificial load inflation during baseline
-  periods for Power Down Saving Sessions" as grounds for disqualification. **The owner should read that before the trim is enabled**;
-  `powerDownExportTrim` switches it off on its own. Joining nearly every weekday also leaves few days without a session for a baseline.
-  Sources: <https://octopus.energy/Octoplus-terms-and-conditions/>, <https://octopus.energy/blog/saving-sessions-faqs/>. Not verified:
-  whether this house's export meter point is signed up.
+- **How Octopus measures a Power Down** (its FAQ, <https://octopus.energy/blog/saving-sessions-faqs>, updated 20 October 2026, read
+  2026-12-08; the owner pointed to it):
+  - Homes with solar or a battery are measured **net of export**: export counts as part of typical use, and the reward is on the change
+    across import and export together. So the trim does change the result: a session at the full limit is about 0.125 kWh a half hour
+    better than a baseline of trimmed days, at the cost of the 12p that energy would have earned.
+  - Baseline: for a weekday session, each half hour over the last 10 weekdays without a session or bank holiday; for a weekend session,
+    the last 4 weekend days. Each half hour of a session is measured on its own.
+  - Points are per kWh below the baseline (no cap stated; the rate comes with the invitation). Octopoints expire 3 years after earning.
+  - Join before the session starts or it earns nothing. Notice is usually 2 to 6 hours; Power Downs are usually between 16:00 and 19:00.
+  - Eligibility: a smart meter with 80% of half-hourly readings over the last 15 days.
+  - The page has no rule against changing use on baseline days. The Happy Hours terms (clause 6.2) do name "artificial load inflation
+    during baseline periods for Power Down Saving Sessions"; **the owner has seen this and accepts it** (2026-12-08).
+    `powerDownExportTrim` still switches the trim off on its own. Terms: <https://octopus.energy/Octoplus-terms-and-conditions/>.
+- **Power Ups are not built** (same FAQ; noted for later): import is billed as normal and what is used above the baseline is rewarded
+  in points at the import rate, with no limit; the reward counts import less export, so exporting during one reduces it; Octopus
+  suggests charging a home battery in one. It also says not to use "boost" in the Octopus app during a smart-charging session.
 - **Not built**: a push notification on a join; a status-page row.
 - **Deploy order**: Functions (or a save drops the three settings), then the NetDaemon app, then the website.
 
