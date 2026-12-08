@@ -1,3 +1,4 @@
+using HomeAssistant.Devices.Batteries;
 using HomeAssistant.Devices.CarChargers;
 using HomeAssistant.Services;
 using HomeAssistant.Services.Energy.Auto;
@@ -491,5 +492,69 @@ public sealed class HappyHourPlanTests
 
         PowerDownPlan session = new([PowerDownFixtures.Session(Eleven, joined: true)], 0);
         Built([Booked], session).ShouldAllBe(s => s.FreeImportKwh == 0);
+    }
+}
+
+/// <summary>From a booking to the inverter: the real planner and controller, with a faked battery and nothing booked.</summary>
+[TestClass]
+public sealed class HappyHourControlTests
+{
+    private static readonly DateTimeOffset Nine = PowerDownFixtures.Utc(12, 6, 9);
+    private static readonly DateTimeOffset Eleven = PowerDownFixtures.Utc(12, 6, 11);
+
+    private static HappyHourBookings Booked()
+    {
+        HappyHourBookings bookings = new();
+        bookings.Set([new HappyHourWindow(Eleven, Eleven.AddHours(1))]);
+        return bookings;
+    }
+
+    [TestMethod]
+    public async Task InABookedHour_TheControllerChargesTheBattery_AndSaysWhy()
+    {
+        CarLoopControlTests.Rig rig = new(Nine, realPlans: true, happyHours: Booked()) { Soc = 40 };
+
+        await rig.PassAtAsync(Eleven.AddMinutes(5));
+
+        rig.Current.ShouldBe(BatteryState.ForceCharging);
+        await WaitFor(() => rig.Posted.ToArray().Any(d => d.Reason.Contains("Happy Hour: charging while grid power is free")));
+    }
+
+    [TestMethod]
+    public async Task WithNothingBooked_TheSameTimeBuysNothing()
+    {
+        CarLoopControlTests.Rig rig = new(Nine, realPlans: true, happyHours: new HappyHourBookings()) { Soc = 40 };
+
+        await rig.PassAtAsync(Eleven.AddMinutes(5));
+
+        rig.Sent.ShouldNotContain(BatteryState.ForceCharging);
+    }
+
+    [TestMethod]
+    public async Task ANewBooking_ReMakesThePlan_AndWakesTheControllerAtItsStart()
+    {
+        HappyHourBookings bookings = new();
+        CarLoopControlTests.Rig rig = new(Nine, realPlans: false, happyHours: bookings);
+        rig.Sut.Start();
+        rig.PlanSays(AutoAction.SelfUse);
+        await rig.PassAtAsync(Nine);
+        rig.Plans.ClearReceivedCalls();
+        rig.Scheduler.ClearReceivedCalls();
+
+        bookings.Set([new HappyHourWindow(Eleven, Eleven.AddHours(1))]);
+
+        TimeSpan untilStart = Eleven - Nine + TimeSpan.FromSeconds(1);
+        await WaitFor(() => rig.Scheduler.ReceivedCalls().Any(c => c.GetArguments().OfType<TimeSpan>().Contains(untilStart)));
+        await rig.Plans.Received().GetPlanAsync(Arg.Any<AutoPlanRequest>(), true);
+    }
+
+    private static async Task WaitFor(Func<bool> condition)
+    {
+        for (int i = 0; i < 200 && !condition(); i++)
+        {
+            await Task.Delay(10);
+        }
+
+        condition().ShouldBeTrue();
     }
 }
