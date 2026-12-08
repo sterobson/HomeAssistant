@@ -68,10 +68,17 @@ public sealed class CarLoopControlTests
         public void MeterShows(double watts) => Live = new LivePowerReading(0, 0, watts, 0);
 
         public BatteryControlService Sut { get; }
+        public IRemoteExport? Remote { get; }
 
         /// <param name="realPlans">The real <see cref="AutoPlanService"/> (the planner as it runs), otherwise a fake whose plan the test sets.</param>
-        public Rig(DateTimeOffset now, bool realPlans, IPowerDownExport? powerDown = null, IHappyHours? happyHours = null)
+        public Rig(DateTimeOffset now, bool realPlans, IPowerDownExport? powerDown = null, IHappyHours? happyHours = null,
+            Func<TimeProvider, IRemoteExport>? remoteExport = null)
         {
+            if (remoteExport != null)
+            {
+                Remote = remoteExport(Time);
+            }
+
             Settings.GetSettingsAsync().Returns(_ => Task.FromResult(Held));
             if (realPlans)
             {
@@ -110,6 +117,11 @@ public sealed class CarLoopControlTests
             if (happyHours != null)
             {
                 services.AddSingleton(happyHours);
+            }
+
+            if (Remote != null)
+            {
+                services.AddSingleton(Remote);
             }
 
             services.AddSingleton(new WebSynchronisationConfiguration { HouseId = "TEST" });

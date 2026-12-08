@@ -89,7 +89,7 @@
     <!-- The canvas gets its own box below the toggles (the chart sizes itself to its parent, so with the toggles in the
          same parent it ran as far below it as the toggles are tall, and over whatever sits under this component) -->
     <div v-else class="chart-canvas-area" @chart-recreate="onChartRecreate">
-      <Line ref="chartRef" :key="chartKey" :data="chartData" :options="chartOptions" :plugins="[vppEventPlugin, usageBoostPlugin, batteryOverridePlugin, batteryDecisionsPlugin, zoneRenderingPlugin, zoneInteractionPlugin]" />
+      <Line ref="chartRef" :key="chartKey" :data="chartData" :options="chartOptions" :plugins="[octoplusSessionPlugin, vppEventPlugin, usageBoostPlugin, batteryOverridePlugin, batteryDecisionsPlugin, zoneRenderingPlugin, zoneInteractionPlugin]" />
     </div>
   </div>
 </template>
@@ -130,6 +130,7 @@ import {
   lineSwatch
 } from '../utils/batteryDecisionsCanvas.js'
 import { planLegendLabels } from '../utils/vppReserve.js'
+import { placePills, sessionName } from '../utils/octoplusSessions.js'
 import {
   Chart as ChartJS,
   LinearScale,
@@ -232,6 +233,12 @@ const props = defineProps({
   // Axle VPP events on this day, already mapped to minutes of the day (utils/vppEvents.js → vppBandsForDay):
   // [{ startMinutes, endMinutes, direction, optedOut }]
   vppBands: {
+    type: Array,
+    default: () => []
+  },
+  // Octoplus sessions on this day (utils/octoplusSessions.js → sessionBandsForDay):
+  // [{ kind, joined, startMinutes, endMinutes }]. Pink bands, pale and dashed when only offered; draw-only.
+  sessionBands: {
     type: Array,
     default: () => []
   },
@@ -394,6 +401,7 @@ onMounted(() => {
     // is confused with the green/red battery zones.
     vppExport: styles.getPropertyValue('--color-warning').trim() || '#f39c12',
     vppImport: styles.getPropertyValue('--color-primary').trim() || '#42a5f5',
+    octoplus: styles.getPropertyValue('--color-octoplus').trim() || '#e0529c',
     // The "what the battery did" strip: charging and discharging in the same red and green as the import and export
     // zones (which hard-code these values).
     charging: styles.getPropertyValue('--color-danger').trim() || '#e74c3c',
@@ -499,6 +507,91 @@ function vppBandPixels(chart, band) {
     right: Math.min(area.right, xScale.getPixelForValue(band.endMinutes))
   }
 }
+
+// --- Octoplus session plugin ---
+// Power Down, Power Up and Happy Hour sessions as pink bands on the same charts as the VPP events (owner, 2026-12-08):
+// filled with solid edges where the house is in them, pale with dashed edges where only offered. Each is named above the
+// plot where there is room; the page lists them in full above the chart. Draw-only, like the VPP bands.
+const hasVisibleSessionBands = computed(() =>
+  MINUTE_AXIS_MODES.includes(props.chartMode) && props.sessionBands.length > 0
+)
+
+const octoplusSessionPlugin = {
+  id: 'octoplusSessions',
+
+  beforeDatasetsDraw(chart) {
+    if (!hasVisibleSessionBands.value) return
+    const { ctx, chartArea } = chart
+    if (!chartArea || !chart.scales.x) return
+    const faint = props.chartMode !== 'battery'
+
+    ctx.save()
+    for (const band of props.sessionBands) {
+      const { left, right } = vppBandPixels(chart, band)
+      if (right <= left) continue
+      ctx.fillStyle = themeColors.value.octoplus
+      ctx.globalAlpha = band.joined ? (faint ? 0.12 : 0.28) : (faint ? 0.05 : 0.1)
+      ctx.fillRect(left, chartArea.top, right - left, chartArea.bottom - chartArea.top)
+
+      ctx.globalAlpha = band.joined ? 0.95 : 0.6
+      ctx.strokeStyle = themeColors.value.octoplus
+      ctx.lineWidth = 1.5
+      ctx.setLineDash(band.joined ? [] : [3, 3])
+      ctx.beginPath()
+      ctx.moveTo(left, chartArea.top)
+      ctx.lineTo(left, chartArea.bottom)
+      ctx.moveTo(right, chartArea.top)
+      ctx.lineTo(right, chartArea.bottom)
+      ctx.stroke()
+      ctx.setLineDash([])
+    }
+    ctx.restore()
+  },
+
+  afterDatasetsDraw(chart) {
+    if (!hasVisibleSessionBands.value) return
+    const { ctx, chartArea } = chart
+    if (!chartArea || !chart.scales.x) return
+
+    ctx.save()
+    ctx.font = 'bold 10px sans-serif'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    const drawn = props.sessionBands
+      .map(band => ({ band, text: sessionName(band.kind), ...vppBandPixels(chart, band) }))
+      .filter(p => p.right > p.left)
+      .map(p => ({ ...p, width: ctx.measureText(p.text).width + 10 }))
+    const centres = placePills(drawn, chartArea.left, chartArea.right)
+    // Above the VPP labels when the day has both
+    const pillY = chartArea.top - VPP_LABEL_SPACE * (hasVisibleVppBands.value ? 2 : 1) + 1
+
+    drawn.forEach((p, i) => {
+      if (centres[i] == null) return
+      ctx.globalAlpha = p.band.joined ? 1 : 0.7
+      ctx.fillStyle = themeColors.value.bgTertiary
+      ctx.strokeStyle = themeColors.value.octoplus
+      ctx.lineWidth = p.band.joined ? 1.5 : 1
+      ctx.setLineDash(p.band.joined ? [] : [3, 2])
+      ctx.beginPath()
+      if (ctx.roundRect) {
+        ctx.roundRect(centres[i] - p.width / 2, pillY, p.width, 14, 4)
+      } else {
+        ctx.rect(centres[i] - p.width / 2, pillY, p.width, 14)
+      }
+      ctx.fill()
+      ctx.stroke()
+      ctx.setLineDash([])
+      ctx.fillStyle = themeColors.value.textPrimary
+      ctx.fillText(p.text, centres[i], pillY + 7.5)
+    })
+    ctx.restore()
+  }
+}
+
+// Repaint when the sessions change; they are drawn by a plugin, not a dataset.
+watch(() => props.sessionBands, () => {
+  chartRef.value?.chart?.update('none')
+})
 
 const vppEventPlugin = {
   id: 'vppEvents',
@@ -2905,8 +2998,8 @@ const chartOptions = computed(() => {
     }
   },
   layout: {
-    // Room above the plot for the VPP event labels, only when a band is drawn.
-    padding: { top: hasVisibleVppBands.value ? VPP_LABEL_SPACE : 0 }
+    // Room above the plot for the VPP event and Octoplus session labels, a row each, only when a band is drawn.
+    padding: { top: VPP_LABEL_SPACE * (Number(hasVisibleVppBands.value) + Number(hasVisibleSessionBands.value)) }
   },
   scales
 }})

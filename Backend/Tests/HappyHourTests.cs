@@ -152,6 +152,21 @@ public sealed class HappyHourBookingTests
     }
 
     [TestMethod]
+    public async Task AJoinedEventTheAppDidNotAskFor_IsAPowerUp_AndABookedHourIsNot()
+    {
+        Rig rig = new();
+        rig.Entity([Rig.Offered(51, HappyHourFixtures.Sunday(11))], hours: "1");
+        await rig.CheckAsync(Minute);
+
+        rig.Entity(listed: [Rig.Listed(51, HappyHourFixtures.Sunday(11)), Rig.Listed(900, HappyHourFixtures.Sunday(15))], hours: "0");
+        await rig.CheckAsync(Minute);
+
+        rig.Bookings.Booked.ShouldBe([new HappyHourWindow(HappyHourFixtures.Sunday(11), HappyHourFixtures.Sunday(12))]);
+        rig.Bookings.PowerUps.ShouldBe([new PowerUpWindow(HappyHourFixtures.Sunday(15), HappyHourFixtures.Sunday(16))]);
+        rig.Calls.Count.ShouldBe(1);
+    }
+
+    [TestMethod]
     public async Task AJoinedEventUnderAnotherId_AtTheSameTimes_CountsAsListed()
     {
         Rig rig = new();

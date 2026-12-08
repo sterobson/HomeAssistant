@@ -93,6 +93,32 @@ public class BatteryPlanDto
     /// Empty when none. Linked into the Functions app, which stores it as it is: deploy it first or an older build drops the field.
     /// </summary>
     public List<DispatchPriceDto> DispatchPrices { get; set; } = [];
+
+    /// <summary>
+    /// The Octoplus sessions the battery page draws as bands (owner, 2026-12-08), from the earliest: Power Downs offered to the house's
+    /// region or joined (the last weeks and to come), joined Power Ups, and booked Happy Hours. Empty when none. Linked into the
+    /// Functions app, which stores it as it is: deploy it first or an older build drops the field.
+    /// </summary>
+    public List<OctoplusSessionDto> Sessions { get; set; } = [];
+}
+
+/// <summary>One Octoplus session, for the battery page.</summary>
+public class OctoplusSessionDto
+{
+    /// <summary>"powerDown", "powerUp" or "happyHour".</summary>
+    public string Kind { get; set; } = string.Empty;
+
+    /// <summary>ISO 8601 UTC.</summary>
+    public string Start { get; set; } = string.Empty;
+
+    /// <summary>ISO 8601 UTC.</summary>
+    public string End { get; set; } = string.Empty;
+
+    /// <summary>A Power Down's points for each kWh; null for the others, or where not said.</summary>
+    public int? PointsPerKwh { get; set; }
+
+    /// <summary>The house is in it. Only a Power Down is ever sent without: the others are known only once joined or booked.</summary>
+    public bool Joined { get; set; }
 }
 
 /// <summary>A stretch the plan prices at a planned smart charge's import rate, for the battery page's price line.</summary>

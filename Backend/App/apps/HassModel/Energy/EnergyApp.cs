@@ -32,7 +32,6 @@ internal class EnergyApp
         BatteryHealthService batteryHealthService,
         TariffWhatIfService tariffWhatIfService,
         PowerDownService powerDownService,
-        PowerDownExport powerDownExport,
         HappyHourService happyHourService,
         IGracefulShutdownService shutdownService)
     {
@@ -47,8 +46,7 @@ internal class EnergyApp
         // Before the battery controller starts, so its first pass already knows any stored event.
         vppEventService.Start();
 
-        // Joins Octopus Power Downs, and puts back at once any export trim an earlier run left on the inverter.
-        powerDownExport.Start();
+        // Joins Octopus Power Downs.
         powerDownService.Start();
 
         // Books Octoplus weekend Happy Hours when there are tokens for one.

@@ -134,7 +134,8 @@ the device/area registry (`list-devices.cjs`), pairing a Zigbee device with hous
 (`put-automation.cjs`, with the files in `tools/ha/automations/`) and updating a Zigbee device's firmware (`ota-update.cjs`,
 whose `--install` is the third that writes; the entity keeps showing the old version afterwards, so it asks the device), and rebuilding stored
 battery price days from Octopus's public rates (`pricing-repair.cjs`, a dry run unless `--apply --i-mean-production`: a fourth, and it writes the
-**production Functions app**, not Home Assistant). Only those four write. They read the token without printing it and already
+**production Functions app**, not Home Assistant). Only those four write, apart from `remote-export-test.cjs --apply`, which
+discharges the battery to the grid by remote control (only with the owner watching; the README's table marks every writer). They read the token without printing it and already
 dodge the history and timestamp traps. When you write a new query you'd want again, add it there
 and list it in that README.
 
@@ -1520,13 +1521,12 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
 
 The owner asked (2026-12-08) for every Power Down offered to the house's region to be joined, and for the export to be trimmed
 around them. Code in [Services/Energy/Octoplus](Backend/App/Services/Energy/Octoplus/); tests in `PowerDownTests`, all with fakes.
-**Nothing has called the join service or written the export limit.**
+**Nothing has called the join service or used the inverter's remote control.**
 
-- **The export trim cannot work on this house until the owner changes one thing** (HOME-ASSISTANT.md gotcha 63): the export-limit
-  number reads 3680 W but accepts at most 2500, so Home Assistant would refuse both 3430 and the restore. The app therefore does
-  **not** trim, and logs why once ("Not trimming the export for Power Downs ..."). The fix is enabling the disabled
-  `number.solax_inverter_config_max_export` and setting it to 3680 (a write to HA, the owner's to make; 3680 and no higher, so
-  that nothing can raise the limit past what it is today). Joining and the in-session behaviour do not depend on it.
+- **The app never writes the inverter's export-limit settings** (owner, 2026-12-08): not
+  `number.solax_inverter_export_control_user_limit` and not `config_max_export`. The first version of the trim wrote the former and
+  was removed before it ran; that number could not have been written anyway (HOME-ASSISTANT.md gotcha 63). The app decides the export
+  speed itself, by remote control (below).
 - **Joining** (`PowerDownService`): every minute and when an Octoplus event entity changes. Entities are found by pattern
   (`event.octopus_energy_*_octoplus_power_down_events` and `..._saving_session_events`), so a house without them is untouched, and
   a house with them gets auto-join by default. Joins each session offered for its region (`target_regions` empty or holding
@@ -1538,29 +1538,54 @@ around them. Code in [Services/Energy/Octoplus](Backend/App/Services/Energy/Octo
   the trim starts from the first session the app sees. Seeding from the recorder is not built.
 - **The rules** (`PowerDownRules`, owner's): export 250 W under the limit at a local (Europe/London) half hour that has had a session on
   that date or in the 30 days before; the full limit at every other time, during a joined session and during a VPP export event. "Had a
-  session" counts any offered, joined or not. An offered session that is running but **not** joined does not lift the trim. It is a limit
-  on all export at those times, solar included. A session that does not start on a half hour would lose its last part half hour
+  session" counts any offered, joined or not. An offered session that is running but **not** joined does not lift the trim. It holds only a
+  **forced export** (an Export decision from the plan, a zone or a discharge boost): solar surplus in self-use or feed-in first still
+  goes out up to the inverter's own limit. A session that does not start on a half hour would lose its last part half hour
   from the rule (none seen).
-- **How export is capped** (`PowerDownExport`, `ExportTrim`): by writing the inverter's export-limit number
-  (`battery.exportLimitNumberId`), only when the wanted value changes. Rejected: the discharge current (a closed loop against house
-  load) and the integration's remote control (a mode of its own that the app does not manage). Safeguards: never trims unless the
-  entity's `max` is at least the current limit; saves the full value to `export-limit.json` **before** the first write; never writes
-  above it; restores at once at start-up, at the end of a trimmed time, a minute before a joined session or VPP event, and when switched
-  off, and tries to on shutdown; the record is cleared only when the full value is read back 45 s or more after the write (the
-  integration shows a written value at once, whatever the inverter did); retries a restore three times 45 s apart, then every 5 minutes
-  for ever, with Warnings; a value it did not write is taken as the owner's and left alone. **If the cache folder is lost while
-  trimmed, the app would take the trimmed value as the full one**: check the number in HA after such a loss. While trimmed, everything
-  sized from the export limit (plan, projection, VPP sizing, what-if) still uses the full value.
-- **The plan**: `AutoSlot.ExportTrimKw` lowers that slot's export cap (the same rules, only while the trim is possible).
-  `AutoSlot.PowerDown` (a joined session): no "charge" or "feed-in first" unless the battery is at its floor, and each kWh imported
-  is weighed as costing the session's points too (800 points are £1), in the decision cost only, so the plan keeps charge for it
-  (it may top up at the day rate just before a session to avoid importing in it). **An export gets only a 1p tie-break**, not the points:
-  surplus energy goes out in the session, but nothing the evening needs is sold. Counted in full, 189 points a kWh or more would have
-  made it export in a session and buy back at 35.6p, a loss of about 24p a kWh if exports do not count for this house
-  (`HighPoints_NeverSellEnergyTheEveningNeeds`). If the owner confirms the export meter point is signed up, counting it fully is a
-  small change. "Full limit" is a cap: nothing forces an export. The controller also stops a rule's or older plan's grid charge
-  during a joined session (Never below, VPP and the owner's boosts still win), re-plans when sessions change and at their start and
-  end, and prefixes decision reasons with "Power Down HH:mm-HH:mm".
+- **How a trimmed export is made** (owner, 2026-12-08: SolaX Modbus remote control, "Enabled Grid Control";
+  [SolaxRemoteExport](Backend/App/Devices/Batteries/SolaxRemoteExport.cs), facts in HOME-ASSISTANT.md gotcha 66; tests
+  `RemoteExportTests`, all with fakes). **Used only while the trim applies**: a forced export at a trimmed time with no joined
+  session and no VPP event. Every other export is the inverter's own Force Discharge, unchanged.
+  - **The inverter stays in self-use (Smart Schedule) underneath**, never Force Discharge, so that however remote control ends there
+    is no forced export left behind. A trimmed time that begins during a full export sends self-use first and starts remote control
+    on the next pass, once the mode reads self-use; one that ends stops remote control and then sends Force Discharge.
+  - **Sent**: grid control, "Set", active power -(limit - 250) W (negative is export), reactive 0, duration 30 s, autorepeat 120 s,
+    timeout 0, then the trigger button, pressed again every 25 s or more by controller passes woken every 30 s. A dead app stops
+    exporting within about two and a half minutes, a dead Home Assistant within about half a minute (the inverter's duration). All
+    calls are confirmed ones, with no retry layer. The limit is the live reading; unreadable means no trim.
+  - **Stopped explicitly**: mode Disabled, autorepeat 0, trigger; done only once the power control sensor reads Disabled and no
+    autorepeat is left; sent again after 45 s three times, then every 5 minutes. A shutdown stops the app's own export.
+  - **With the trim off the app never touches remote control**, so a house using it for something else is left alone. With it on,
+    remote control left on when the app starts is switched off (three tries, then an error in the log and left alone); a use by
+    someone else after that first look is not touched. One left running by a restart with the trim since switched off ends by
+    itself within two minutes.
+  - **Checked**: 45 s after a start, two looks in a row with power control Disabled or the grid meter under half the number stop it,
+    and for 30 minutes the export is the ordinary full-limit Force Discharge (also after three refused sends). `BatteryWriteGuard`
+    judges the use mode sent underneath, as always.
+  - **Not used** without a charge reading or at or under the discharge floor (`battery.minDischargePercent`, else 20), because
+    remote control is not held to the inverter's minimum charge: there the export is the ordinary one. Also not used if an entity is
+    missing, the select does not offer grid control, or the inverter reads "Locked".
+  - While trimming, the controller treats the battery as force discharging, so a zone's hysteresis works as before. The decision
+    record says "Exporting at 3.43 kW (the limit less 250 W)".
+  - **Off unless switched on** (`battery.powerDownExportTrim`), until the owner has watched the supervised test,
+    `tools/ha/remote-export-test.cjs` (writes only with `--apply`; never run on the house). That default was the builder's choice.
+  - **Unproven** (nothing has run on the real inverter): that remote control overrides Smart Schedule and that the inverter returns
+    to it afterwards; that a Disabled write is honoured; -3430 W against the entity's 100 W step; behaviour near full (oscillation is
+    reported after disabling at 98% and over); what a locked inverter does.
+- **The plan**: `AutoSlot.ExportTrimKw` lowers the cap on that slot's forced export (the same rules, only while
+  the trim is switched on and the remote control entities are there).
+  `AutoSlot.PowerDown` (a joined session): no "charge" or "feed-in first" unless the battery is at its floor, and the points are a
+  price on the slot (owner, 2026-12-08; 800 points are £1, <https://octopus.energy/octoplus/>, read 2026-12-08): each kWh imported
+  costs `points_per_kwh / 8` pence on top and each kWh exported earns it (18p at 144 points). The plan takes the house's usual net
+  import as nothing (it cannot read the baseline ahead). **In the choice** the price applies both ways; **in the cost** only net export
+  earns, since Octopus takes no points back. **Never sell what the evening needs** (the same day's decision): in the choice an export's
+  worth, tariff and points together, is held 1p under the slot's import price, so above about 180 points the plan gives up a sale that
+  would pay on a zero baseline rather than sell energy the house buys back (`APowerDown_NeverSellsEnergyTheEveningNeeds_*`). The slot
+  keeps its tariff prices, so the cheapest import, the end value and the arbitrage and evening rules see no session. It may top up at
+  the day rate just before a session to avoid importing in it. "Full limit" is a cap: nothing forces an export. The controller also stops
+  a rule's or older plan's grid charge during a joined session (Never below, VPP and the owner's boosts still win), re-plans when
+  sessions change and at their start and end, and prefixes decision reasons with "Power Down HH:mm-HH:mm". Tests:
+  `OctoplusPricingTests`. The replay of March to November 2026 is unchanged by this (no sessions in that history).
 - **A VPP export event always comes before a Power Down** (owner, 2026-12-08). Order: (1) in the event's half hours there is no
   session and no trim at all (`PowerDownPlan.JoinedBetween` with the events, and the planner drops `PowerDown` from VPP slots), so the
   event's full-limit export, overlay and 112p pricing are exactly as without one; (2) before the event, `AutoPlanner.VppFirst` plans once
@@ -1568,19 +1593,44 @@ around them. Code in [Services/Energy/Octoplus](Backend/App/Services/Energy/Octo
   dropped, so the session never blocks or delays what the event needs; with enough already in the battery the session still counts;
   (3) the controller's own "no charge in a session" guard stands aside whenever an export event is within 24 hours. The session is
   still joined when it overlaps an event.
-- **Settings** (battery setup, both `DeviceSettingsDto` copies; null means on): `battery.powerDownEnabled` (the whole feature),
+- **Settings** (battery setup, both `DeviceSettingsDto` copies; null means on, except the trim, where null means off): `battery.powerDownEnabled` (the whole feature),
   `battery.powerDownSavingSessions` (a Saving Session under an id of its own; in integration 19.2.1 the two entities are one list, so it
   changes nothing today), `battery.powerDownExportTrim`.
-- **What the trim is worth is doubtful, and it has a risk.** Octopus's terms (read 2026-12-08): with an export meter point signed up to
-  Saving Sessions, reward is on the **net** change (import and export together) against the same half hour on the last 10 weekdays
-  without a session (4 weekend days), so exporting 250 W less on baseline days would add about 0.125 kWh a half hour to the measured
-  saving, at the cost of the 12p it would have earned. The Happy Hours terms (clause 6.2) name "artificial load inflation during baseline
-  periods for Power Down Saving Sessions" as grounds for disqualification. **The owner should read that before the trim is enabled**;
-  `powerDownExportTrim` switches it off on its own. Joining nearly every weekday also leaves few days without a session for a baseline.
-  Sources: <https://octopus.energy/Octoplus-terms-and-conditions/>, <https://octopus.energy/blog/saving-sessions-faqs/>. Not verified:
-  whether this house's export meter point is signed up.
+- **How Octopus measures a Power Down** (its FAQ, <https://octopus.energy/blog/saving-sessions-faqs>, updated 20 October 2026, read
+  2026-12-08; the owner pointed to it):
+  - Homes with solar or a battery are measured **net of export**: export counts as part of typical use, and the reward is on the change
+    across import and export together. So the trim does change the result: a session at the full limit is about 0.125 kWh a half hour
+    better than a baseline of trimmed days, at the cost of the 12p that energy would have earned.
+  - Baseline: for a weekday session, each half hour over the last 10 weekdays without a session or bank holiday; for a weekend session,
+    the last 4 weekend days. Each half hour of a session is measured on its own.
+  - Points are per kWh below the baseline (no cap stated; the rate comes with the invitation). Octopoints expire 3 years after earning.
+  - Join before the session starts or it earns nothing. Notice is usually 2 to 6 hours; Power Downs are usually between 16:00 and 19:00.
+  - Eligibility: a smart meter with 80% of half-hourly readings over the last 15 days.
+  - The page has no rule against changing use on baseline days. The Happy Hours terms (clause 6.2) do name "artificial load inflation
+    during baseline periods for Power Down Saving Sessions"; **the owner has seen this and accepts it** (2026-12-08).
+    `powerDownExportTrim` still switches the trim off on its own. Terms: <https://octopus.energy/Octoplus-terms-and-conditions/>.
+- **Power Ups** (built 2026-12-08, not deployed, never seen on the house). A Saving Session Power Up: import is billed as normal and
+  what is imported above the baseline, net of export, is paid back in points **at the import unit rate** (not a points-per-kWh
+  figure), with no limit; **each must be opted into before it starts** (the FAQ above and
+  <https://octopus.energy/Octoplus-terms-and-conditions/>, read 2026-12-08). Octopus suggests charging a home battery in one.
+  - **Joining is by hand.** The integration has no service to join one (its services on the house, read 2026-12-08: saving session,
+    power down, weekend happy hour, redeem points), so the app only plans what appears joined: a code-less entry in `events` on
+    `event.octopus_energy_*_octoplus_power_up_events` that is not a Happy Hour the app asked for (`HappyHours.JoinedPowerUps`).
+    A Happy Hour booked by hand looks the same and is planned as a Power Up. No other entity needs enabling.
+  - **The plan** (`AutoSlot.PowerUp`): in a free slot only "charge" or "hold" (a discharge would cost nothing either way), and the
+    slot's import price comes off each kWh imported and off the worth of each kWh exported; in the cost only net import is paid back.
+    A VPP export event, a joined Power Down and a Happy Hour all come first. A manual zone, self-use gap or boost keeps its own rule
+    (its cost still counts the payback), and the car is not switched on. The controller re-plans when the list changes and at each
+    start and end.
+  - Not known: what a joined entry looks like on this house (none seen), and whether a Power Up is listed there as soon as it is
+    joined. The FAQ also says not to use "boost" in the Octopus app during a smart-charging session.
+- **Pink bands on the battery page** (owner, 2026-12-08): Power Downs (offered or joined), joined Power Ups and booked Happy
+  Hours, published as `sessions` on `battery-plan` (`BuildSessions`; re-published when they change, with or without a VPP event
+  or an Auto zone). Seen only against a stub API; see [Frontend/README.md](Frontend/README.md). A Power Up only offered is not
+  shown: it cannot be told from a Happy Hour on offer.
 - **Not built**: a push notification on a join; a status-page row.
-- **Deploy order**: Functions (or a save drops the three settings), then the NetDaemon app, then the website.
+- **Deploy order**: Functions (or a save drops the three settings, and the plan's `sessions` are dropped), then the NetDaemon
+  app, then the website. The supervised test comes before the trim is switched on.
 
 ## Octoplus weekend Happy Hours (built 2026-12-08, not deployed, never run against the real house)
 
@@ -1602,7 +1652,8 @@ idle until a Power Down succeeds: the hours sensor read 0, nothing was listed, a
   a refused one (error or no answer from Home Assistant) is sent again, 30 minutes apart, 3 times at most; one accepted but never listed
   is never re-sent, is warned about, and still counts as spent.
 - **Free only once listed.** The plan treats an hour as free only when the app asked for it **and** Octopus lists it among the account's
-  events (a code-less entry with the same start and end). **An hour booked by hand is not planned for.** An hour that stops being listed
+  events (a code-less entry with the same start and end). **An hour booked by hand is not planned as free** (it is planned as a Power
+  Up, above, which is much alike). An hour that stops being listed
   stops being free. Not seen yet: what a booked entry looks like, so whether its id is the offered one (either is accepted).
 - **The plan**: `AutoSlot.FreeImportKwh` (16 kWh x the slot's length). In those slots only "charge" or "hold" (no discharge, no export
   from the battery), import up to the allowance costs nothing, and the slot keeps its tariff price so a free hour is not taken for a
@@ -1616,8 +1667,10 @@ idle until a Power Down succeeds: the hours sensor read 0, nothing was listed, a
   whether stored cost history shows the hour as free (it uses the rate sensor, so expect it not to).
 - **Setting** `battery.happyHourBooking` (both `DeviceSettingsDto` copies; null means on), a checkbox in battery setup. Switching it off
   stops booking, not the use of an hour already booked.
-- **Baselines**: the import and export `*_octoplus_power_down_baseline` sensors (enabled 2026-12-08) read unknown with null `baselines`,
-  with nothing joined. Not used. Look at them with `tools/ha/octoplus.cjs` once a session is joined.
+- **Baselines**: the import and export `*_octoplus_power_down_baseline` sensors (enabled 2026-12-08) read unknown with nothing joined.
+  With the 17:00-18:00 session of 2026-12-08 listed as joined (not by this build) they read, for each half hour, export 0.0 kWh and
+  import 0.0142 kWh, so for that one session the house's usual was next to nothing either way. Not used by the app; the plan assumes
+  it. Look at them with `tools/ha/octoplus.cjs`.
 - **Deploy order**: Functions (or a save drops the setting), then the NetDaemon app, then the website.
 
 ## Status page (built 2026-12-02, not yet deployed)

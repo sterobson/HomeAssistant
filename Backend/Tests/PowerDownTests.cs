@@ -36,6 +36,15 @@ internal static class PowerDownFixtures
     public static PowerDownSession Session(DateTimeOffset start, bool joined = false, string id = "1") =>
         new(id, start, start.AddHours(1), 144, joined);
 
+    public static DeviceSettingsDto TrimOn() => new() { Battery = new BatterySettingsDto { PowerDownExportTrim = true, UsageBoosts = [] } };
+
+    internal sealed class FakeSessions(params PowerDownSession[] sessions) : IPowerDownSessions
+    {
+        public List<PowerDownSession> List { get; } = [.. sessions];
+        public IReadOnlyList<PowerDownSession> Sessions => List;
+        public event Action? Changed { add { } remove { } }
+    }
+
     internal sealed class LondonTime : TimeProvider
     {
         public DateTimeOffset Now { get; set; }
@@ -276,9 +285,7 @@ public sealed class PowerDownRuleTests
     public void TheTrimTakes250WOffTheLimit_ItDoesNotCapTheExportAt250W()
     {
         PowerDownRules.TrimmedLimitW(3680).ShouldBe(3430);
-        ExportTrim.Decide(wantTrim: true, valueW: 3680, maxW: 3680, record: null, PowerDownFixtures.Utc(12, 8, 17))
-            .ShouldBe(new ExportTrimStep(ExportTrimKind.Trim, 3430));
-        AutoPlanner.ExportCapKw(new AutoSlot(PowerDownFixtures.Utc(12, 8, 17), 0.5, 35.6, 12, 0, 0, false, false, new SlotRule.Free(),
+        AutoPlanner.ForcedExportCapKw(new AutoSlot(PowerDownFixtures.Utc(12, 8, 17), 0.5, 35.6, 12, 0, 0, false, false, new SlotRule.Free(),
             ExportTrimKw: PowerDownRules.PowerDownExportTrimW / 1000.0), new AutoBattery(20.4, 3, 5, 8, 3.68)).ShouldBe(3.43, 1e-9);
     }
 
@@ -300,215 +307,73 @@ public sealed class PowerDownRuleTests
 [TestClass]
 public sealed class PowerDownExportTests
 {
-    private const string Entity = "number.solax_inverter_export_control_user_limit";
     private static readonly DateTimeOffset Five = PowerDownFixtures.Utc(12, 8, 17);
 
-    private sealed class FakeInverter : IExportLimitControl
+    private sealed class Rig
     {
-        public double? Value { get; set; } = 3680;
-        public double? Max { get; set; } = 3680;
-        public bool Accepts { get; set; } = true;
-        public List<int> Writes { get; } = [];
-        public string? ExportLimitEntityId => Entity;
-
-        public ExportLimitReading ReadExportLimit(string entityId) => new(Value, Max);
-
-        public Task<bool> SetExportLimitAsync(string entityId, int watts)
-        {
-            Writes.Add(watts);
-            if (Accepts)
-            {
-                Value = watts;
-            }
-
-            return Task.FromResult(Accepts);
-        }
-    }
-
-    private sealed class FakeSessions : IPowerDownSessions
-    {
-        public List<PowerDownSession> List { get; } = [PowerDownFixtures.Session(Five.AddDays(-1))];
-        public IReadOnlyList<PowerDownSession> Sessions => List;
-        public event Action? Changed { add { } remove { } }
-    }
-
-    private sealed class Rig : IDisposable
-    {
-        public FakeInverter Inverter { get; } = new();
-        public FakeSessions Sessions { get; } = new();
+        public PowerDownFixtures.FakeSessions Sessions { get; } = new(PowerDownFixtures.Session(Five.AddDays(-1)));
         public IVppEventSource Vpp { get; } = Substitute.For<IVppEventSource>();
-        public FakeDeviceSettingsPersistenceService Settings { get; } = new();
-        public PowerDownFixtures.LondonTime Time { get; } = new() { Now = Five };
-        public string Path { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"export-limit-{Guid.NewGuid():N}.json");
-        public PowerDownExport Sut { get; private set; }
+        public IRemoteExport Remote { get; } = Substitute.For<IRemoteExport>();
+        public FakeDeviceSettingsPersistenceService Settings { get; } = new() { Settings = PowerDownFixtures.TrimOn() };
+        public PowerDownExport Sut { get; }
 
         public Rig()
         {
             Vpp.EventsBetween(Arg.Any<DateTimeOffset>(), Arg.Any<DateTimeOffset>()).Returns([]);
-            Sut = Make();
+            Remote.Available.Returns(true);
+            Sut = new PowerDownExport(Sessions, Vpp, Settings, Remote, new PowerDownFixtures.LondonTime { Now = Five },
+                Substitute.For<ILogger<PowerDownExport>>());
         }
-
-        public PowerDownExport Make() => Sut = new PowerDownExport(Inverter, Sessions, Vpp, Settings, Time, Substitute.For<IScheduler>(),
-            Substitute.For<IGracefulShutdownService>(), Substitute.For<ILogger<PowerDownExport>>(), Path);
-
-        public Task At(DateTimeOffset now)
-        {
-            Time.Now = now;
-            return Sut.EvaluateAsync();
-        }
-
-        public void Dispose() => File.Delete(Path);
     }
 
     [TestMethod]
-    public async Task TrimsBy250W_AtATimeThatHadASession_AndPutsItBackWhenThatEnds()
+    public async Task AtATimeThatHadASession_TheExportIsTheLimitLess250W()
     {
-        using Rig rig = new();
+        Rig rig = new();
 
-        await rig.At(Five);
-        await rig.At(Five.AddSeconds(30));
-        await rig.At(Five.AddMinutes(30));
-
-        rig.Inverter.Writes.ShouldBe([3430], "written only when the wanted value changes");
-        rig.Sut.FullLimitW(3430).ShouldBe(3680, "everything else is still sized from the full limit");
-        File.Exists(rig.Path).ShouldBeTrue();
-
-        await rig.At(Five.AddHours(1));
-        await rig.At(Five.AddHours(1).AddMinutes(1));
-
-        rig.Inverter.Writes.ShouldBe([3430, 3680]);
-        File.Exists(rig.Path).ShouldBeFalse("seen back at the full limit");
-        rig.Sut.FullLimitW(3680).ShouldBe(3680);
+        (await rig.Sut.TrimmedExportWAsync(Five, 3680)).ShouldBe(3430);
+        (await rig.Sut.TrimmedExportWAsync(PowerDownFixtures.Utc(12, 8, 14), 3680)).ShouldBeNull("another time of day");
+        (await rig.Sut.TrimmedExportWAsync(Five, 0)).ShouldBeNull("the limit could not be read");
+        (await rig.Sut.GetPlanAsync(Five)).TrimKw.ShouldBe(0.25);
     }
 
     [TestMethod]
-    public async Task AtAnyOtherTime_NothingIsWritten()
+    public async Task AJoinedSessionOrAVppEvent_ExportsAtTheFullLimit_FromAMinuteBeforeIt()
     {
-        using Rig rig = new();
+        Rig joined = new();
+        joined.Sessions.List.Add(PowerDownFixtures.Session(Five.AddMinutes(30), joined: true, id: "2"));
+        (await joined.Sut.TrimmedExportWAsync(Five, 3680)).ShouldBe(3430);
+        (await joined.Sut.TrimmedExportWAsync(Five.AddMinutes(29).AddSeconds(30), 3680)).ShouldBeNull();
+        joined.Sut.Running(Five.AddMinutes(45))!.Id.ShouldBe("2");
+        joined.Sut.NextBoundaryAfter(Five).ShouldBe(Five.AddMinutes(30));
 
-        await rig.At(PowerDownFixtures.Utc(12, 8, 14));
-
-        rig.Inverter.Writes.ShouldBeEmpty();
-        File.Exists(rig.Path).ShouldBeFalse();
+        Rig vpp = new();
+        vpp.Vpp.EventsBetween(Arg.Any<DateTimeOffset>(), Arg.Any<DateTimeOffset>())
+            .Returns([new VppEvent(Five, Five.AddHours(1), VppEventDirection.Export, false)]);
+        (await vpp.Sut.TrimmedExportWAsync(Five, 3680)).ShouldBeNull();
     }
 
     [TestMethod]
-    public async Task AJoinedSession_ExportsAtTheFullLimit_FromAMinuteBeforeIt()
+    [DataRow(null, null, false)]
+    [DataRow(null, true, true)]
+    [DataRow(null, false, false)]
+    [DataRow(false, true, false)]
+    public async Task TheTrimIsOnlyForAHouseThatSwitchedItOn(bool? enabled, bool? trim, bool trims)
     {
-        using Rig rig = new();
-        rig.Sessions.List.Add(PowerDownFixtures.Session(Five.AddMinutes(30), joined: true, id: "2"));
-
-        await rig.At(Five);
-        await rig.At(Five.AddMinutes(29).AddSeconds(30));
-
-        rig.Inverter.Writes.ShouldBe([3430, 3680]);
-        rig.Sut.Running(Five.AddMinutes(45))!.Id.ShouldBe("2");
-        rig.Sut.NextBoundaryAfter(Five).ShouldBe(Five.AddMinutes(30));
-    }
-
-    [TestMethod]
-    public async Task AVppExportEvent_ExportsAtTheFullLimit()
-    {
-        using Rig rig = new();
-        await rig.At(Five);
-
-        rig.Vpp.EventsBetween(Arg.Any<DateTimeOffset>(), Arg.Any<DateTimeOffset>())
-            .Returns([new VppEvent(Five.AddMinutes(10), Five.AddHours(1), VppEventDirection.Export, false)]);
-        await rig.At(Five.AddMinutes(10));
-
-        rig.Inverter.Writes.ShouldBe([3430, 3680]);
-    }
-
-    [TestMethod]
-    [DataRow(false, null)]
-    [DataRow(null, false)]
-    public async Task SwitchedOff_ThePreviousTrimIsPutBackAtOnce(bool? enabled, bool? trim)
-    {
-        using Rig rig = new();
-        await rig.At(Five);
-
+        Rig rig = new();
         rig.Settings.Settings = new DeviceSettingsDto { Battery = new BatterySettingsDto { PowerDownEnabled = enabled, PowerDownExportTrim = trim } };
-        await rig.At(Five.AddSeconds(5));
 
-        rig.Inverter.Writes.ShouldBe([3430, 3680]);
-        (await rig.Sut.GetPlanAsync(Five)).TrimKw.ShouldBe(0);
+        (await rig.Sut.TrimmedExportWAsync(Five, 3680)).HasValue.ShouldBe(trims);
+        (await rig.Sut.GetPlanAsync(Five)).TrimKw.ShouldBe(trims ? 0.25 : 0);
     }
 
     [TestMethod]
-    public async Task AtStartUp_ATrimLeftBehindIsPutBackFirst()
+    public async Task WithoutTheRemoteControlEntities_ThePlanAssumesNoTrim()
     {
-        using Rig rig = new();
-        await rig.At(Five);
+        Rig rig = new();
+        rig.Remote.Available.Returns(false);
 
-        rig.Make();
-        await rig.At(Five.AddSeconds(10));
-
-        rig.Inverter.Writes.ShouldBe([3430, 3680], "put back even though this time of day asks for a trim");
-
-        // Once it is seen back, the rules apply again.
-        await rig.At(Five.AddMinutes(2));
-        await rig.At(Five.AddMinutes(3));
-        rig.Inverter.Writes.ShouldBe([3430, 3680, 3430]);
-    }
-
-    [TestMethod]
-    public async Task ARestoreThatDoesNotTake_IsKeptAndRetried()
-    {
-        using Rig rig = new();
-        await rig.At(Five);
-        rig.Inverter.Accepts = false;
-
-        DateTimeOffset after = Five.AddHours(1);
-        await rig.At(after);
-        await rig.At(after.AddSeconds(30));
-        await rig.At(after.AddSeconds(60));
-        await rig.At(after.AddSeconds(120));
-        rig.Inverter.Writes.ShouldBe([3430, 3680, 3680, 3680]);
-        File.Exists(rig.Path).ShouldBeTrue();
-
-        // Slower after three tries, but never given up.
-        await rig.At(after.AddMinutes(4));
-        rig.Inverter.Writes.Count.ShouldBe(4);
-        await rig.At(after.AddMinutes(8));
-        rig.Inverter.Writes.Count.ShouldBe(5);
-    }
-
-    [TestMethod]
-    public async Task AnEntityThatWouldRefuseTheFullLimitBack_IsNeverTrimmed()
-    {
-        // This house on 2026-12-08: the number reads 3680 and accepts at most 2500.
-        using Rig rig = new();
-        rig.Inverter.Max = 2500;
-
-        await rig.At(Five);
-
-        rig.Inverter.Writes.ShouldBeEmpty();
         (await rig.Sut.GetPlanAsync(Five)).TrimKw.ShouldBe(0, "the plan must not assume a trim that cannot happen");
-    }
-
-    [TestMethod]
-    public async Task ALimitSomeoneElseSet_IsLeftAlone()
-    {
-        using Rig rig = new();
-        await rig.At(Five);
-
-        rig.Inverter.Value = 2000;
-        await rig.At(Five.AddHours(1));
-
-        rig.Inverter.Writes.ShouldBe([3430]);
-        File.Exists(rig.Path).ShouldBeFalse();
-        rig.Sut.FullLimitW(2000).ShouldBe(2000);
-    }
-
-    [TestMethod]
-    public async Task AnUnreadableLimit_WritesNothing()
-    {
-        using Rig rig = new();
-        rig.Inverter.Value = null;
-
-        await rig.At(Five);
-
-        rig.Inverter.Writes.ShouldBeEmpty();
     }
 }
 
@@ -566,6 +431,20 @@ public sealed class PowerDownPlanTests
     }
 
     [TestMethod]
+    public void TheTrimIsOnTheForcedExportOnly_NotOnSolarSurplus()
+    {
+        // Full battery and more sun than the house uses: self-use sends out up to the whole limit, trimmed time or not.
+        List<AutoSlot> slots = Enumerable.Range(0, 4)
+            .Select(i => new AutoSlot(Five.AddMinutes(30 * i), 0.5, 35.6, 12, 3, 0.1, false, false, new SlotRule.SelfUseOnly(),
+                ExportTrimKw: 0.25))
+            .ToList();
+
+        AutoPlan plan = AutoPlanner.Plan(slots, new AutoBattery(20.4, 3, 5, 8, 3.68), 20.4, displayZone: PowerDownFixtures.London);
+
+        plan.Slots[0].ExportKwh.ShouldBe(3.68 * 0.5, 1e-6);
+    }
+
+    [TestMethod]
     public void NothingIsChargedFromTheGridInAJoinedSession_UnlessTheBatteryIsAtItsFloor()
     {
         PowerDownWindow window = new(Five, Five.AddHours(1), 18);
@@ -591,8 +470,9 @@ public sealed class PowerDownPlanTests
     [TestMethod]
     public void HighPoints_NeverSellEnergyTheEveningNeeds()
     {
-        // 234 points a kWh (29p) on top of 12p would beat the 35.6p day rate if exports surely counted. That is not known for this house, so
-        // a battery that cannot cover the whole evening must not export in the session and buy back at the peak.
+        // 234 points a kWh (29p) on top of 12p would beat the 35.6p day rate if every exported kWh earned them. Only export past the house's
+        // usual export at that time does, which the app cannot measure, so a battery that cannot cover the whole evening must not export in
+        // the session and buy back at the peak.
         PowerDownWindow window = new(Five, Five.AddHours(1), PowerDownRules.PencePerKwh(234));
         List<AutoSlot> slots = Enumerable.Range(0, 20)
             .Select(i => new AutoSlot(Five.AddMinutes(30 * i), 0.5, i < 13 ? 35.6 : 7.6, 12, 0, 0.5, false, false, new SlotRule.Free(),
@@ -709,29 +589,7 @@ public sealed class PowerDownWiringTests
         scope.ServiceProvider.GetRequiredService<HappyHourService>().ShouldNotBeNull();
         scope.ServiceProvider.GetRequiredService<IHappyHours>().ShouldBeSameAs(scope.ServiceProvider.GetRequiredService<HappyHourBookings>());
         scope.ServiceProvider.GetRequiredService<IPowerDownExport>().ShouldBeSameAs(scope.ServiceProvider.GetRequiredService<PowerDownExport>());
-        scope.ServiceProvider.GetRequiredService<IExportLimitControl>().ShouldBeOfType<SolaxInverter>();
-    }
-
-    [TestMethod]
-    public async Task TheInverter_ReadsTheLimitAndItsMaximum_AndSetsItWithNumberSetValue()
-    {
-        const string id = "number.solax_inverter_export_control_user_limit";
-        IHaContext ha = Substitute.For<IHaContext, IConfirmedServiceCaller>();
-        ha.GetState(id).Returns(new EntityState { EntityId = id, State = "3680", AttributesJson = JsonDocument.Parse("{\"min\":0,\"max\":2500,\"step\":100}").RootElement });
-        List<string> calls = [];
-        ((IConfirmedServiceCaller)ha).CallServiceConfirmedAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<ServiceTarget?>(), Arg.Any<object?>())
-            .Returns(call =>
-            {
-                calls.Add($"{call[0]}.{call[1]} {((ServiceTarget?)call[2])?.EntityIds?.Single()} {JsonSerializer.Serialize(call[3])}");
-                return Task.FromResult(true);
-            });
-        SolaxInverter inverter = new(ha, new HistoryService(new HomeAssistantConfiguration(), Substitute.For<ILogger<HistoryService>>()),
-            new FakeDeviceSettingsPersistenceService(), Substitute.For<ILogger<SolaxInverter>>());
-
-        inverter.ReadExportLimit(id).ShouldBe(new ExportLimitReading(3680, 2500));
-        (await inverter.SetExportLimitAsync(id, 3430)).ShouldBeTrue();
-
-        calls.ShouldBe([$"number.set_value {id} {{\"value\":3430}}"]);
+        scope.ServiceProvider.GetRequiredService<IRemoteExport>().ShouldBeOfType<SolaxRemoteExport>();
     }
 }
 
@@ -745,7 +603,6 @@ public sealed class PowerDownControlTests
     {
         IPowerDownExport powerDown = Substitute.For<IPowerDownExport>();
         powerDown.Running(Arg.Any<DateTimeOffset>()).Returns(PowerDownFixtures.Session(Five, joined: true));
-        powerDown.FullLimitW(Arg.Any<double>()).Returns(3680);
         return powerDown;
     }
 

@@ -14,6 +14,7 @@
       <li v-if="hasPublishedCheap"><span class="swatch-box swatch-cheap" aria-hidden="true"></span>Cheap rate</li>
       <li v-if="hasAssumedCheap"><span class="swatch-box swatch-cheap swatch-cheap-assumed" aria-hidden="true"></span>Cheap rate, assumed (repeats the last published day)</li>
       <li v-if="model.bands.length > 0"><span class="swatch swatch-vpp" aria-hidden="true"></span>VPP event</li>
+      <li v-if="sessionLegend"><span class="swatch swatch-session" aria-hidden="true"></span>{{ sessionLegend }}</li>
       <li v-if="model.boostBands.length > 0"><span class="swatch swatch-boost" aria-hidden="true"></span>Usage {{ BOOST_WORD }}</li>
     </ul>
     <ul v-else-if="mode === 'energy'" class="outlook-legend">
@@ -47,6 +48,7 @@ import { chartSizeDiagnostics } from '../utils/chartDiagnostics.js'
 import { chartPixelRatioGuard } from '../utils/chartPixelRatioGuard.js'
 import { registerChartTooltip, sharedTooltip } from '../utils/chartTooltip.js'
 import { BOOST_WORD, BOOST_WORD_PLURAL } from '../utils/boostWord.js'
+import { sessionName } from '../utils/octoplusSessions.js'
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, BarElement, Title, Tooltip, Filler, chartSizeDiagnostics, chartPixelRatioGuard)
 registerChartTooltip()
@@ -77,7 +79,14 @@ const props = defineProps({
 // The bands are painted by the backdrop plugin when the chart draws, and a change to them alone (a smart charge moved or
 // cancelled) is not a change to the chart's data, so ask it to draw again
 const lineChart = ref(null)
-watch(() => props.priceBands, () => lineChart.value?.chart?.update('none'), { deep: true })
+watch(() => [props.priceBands, props.model.sessionBands], () => lineChart.value?.chart?.update('none'), { deep: true })
+
+// One legend entry for the Octoplus sessions on the axis, which share a colour: "Power Down, Power Up (paler: not joined)"
+const sessionLegend = computed(() => {
+  const bands = props.model.sessionBands || []
+  const names = [...new Set(bands.map(b => sessionName(b.kind)))].join(', ')
+  return names && bands.some(b => !b.joined) ? `${names} (paler: not joined)` : names
+})
 
 const { formatTimeDisplay, currentTimeFormat } = useFormatting()
 
@@ -87,7 +96,8 @@ const themeColors = ref({
   bgTertiary: '#f5f5f5',
   borderColor: '#e0e0e0',
   vppExport: '#f39c12',
-  vppImport: '#42a5f5'
+  vppImport: '#42a5f5',
+  octoplus: '#e0529c'
 })
 
 onMounted(() => {
@@ -99,7 +109,8 @@ onMounted(() => {
     bgTertiary: read('--bg-tertiary', '#f5f5f5'),
     borderColor: read('--border-color', '#e0e0e0'),
     vppExport: read('--color-warning', '#f39c12'),
-    vppImport: read('--color-primary', '#42a5f5')
+    vppImport: read('--color-primary', '#42a5f5'),
+    octoplus: read('--color-octoplus', '#e0529c')
   }
 })
 
@@ -199,6 +210,14 @@ const outlookBackdropPlugin = {
       const left = clampX(band.startMs)
       const right = Math.max(left + 3, clampX(band.endMs))
       ctx.fillStyle = withAlpha(BOOST_COLOUR, 0.28)
+      ctx.fillRect(left, chartArea.top, right - left, chartArea.bottom - chartArea.top)
+    }
+
+    // Octoplus sessions: pink, paler when only offered
+    for (const band of props.model.sessionBands || []) {
+      const left = clampX(band.startMs)
+      const right = Math.max(left + 3, clampX(band.endMs))
+      ctx.fillStyle = withAlpha(themeColors.value.octoplus, band.joined ? 0.45 : 0.18)
       ctx.fillRect(left, chartArea.top, right - left, chartArea.bottom - chartArea.top)
     }
 
@@ -507,6 +526,14 @@ const chartOptions = computed(() => {
   border: 0;
   background: var(--color-warning, #f39c12);
   opacity: 0.45;
+}
+
+.swatch-session {
+  height: 10px;
+  width: 16px;
+  border: 0;
+  background: var(--color-octoplus, #e0529c);
+  opacity: 0.55;
 }
 
 .swatch-cheap {
