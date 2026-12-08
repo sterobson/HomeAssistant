@@ -27,6 +27,13 @@ public record PowerDownPlan(IReadOnlyList<PowerDownSession> Sessions, double Tri
         return session == null ? null : new PowerDownWindow(session.Start, session.End, PowerDownRules.PencePerKwh(session.PointsPerKwh));
     }
 
+    /// <summary>
+    /// The joined session as it applies to the stretch: none where a VPP export event overlaps it, because a VPP event always comes
+    /// first (owner, 2026-12-08) and the session's rules add nothing and take nothing away there.
+    /// </summary>
+    public PowerDownWindow? JoinedBetween(DateTimeOffset start, DateTimeOffset end, IEnumerable<VppEvent> events) =>
+        PowerDownRules.VppExportBetween(events, start, end) ? null : JoinedBetween(start, end);
+
     /// <summary>How much under the export limit the stretch starting at <paramref name="start"/> exports, in kW.</summary>
     public double TrimKwBetween(DateTimeOffset start, DateTimeOffset end, TimeZoneInfo zone, IEnumerable<VppEvent> events) =>
         TrimKw > 0 && PowerDownRules.TrimApplies(Sessions, events, start, end, zone) ? TrimKw : 0;
@@ -96,8 +103,12 @@ public static class PowerDownRules
     public static bool TrimApplies(IReadOnlyList<PowerDownSession> sessions, IEnumerable<VppEvent> events, DateTimeOffset start,
         DateTimeOffset end, TimeZoneInfo zone) =>
         JoinedBetween(sessions, start, end) == null
-        && !events.Any(e => e.Direction == VppEventDirection.Export && !e.OptedOut && e.Start < end && e.End > start)
+        && !VppExportBetween(events, start, end)
         && HadSessionAtThisTime(sessions, start, zone);
+
+    /// <summary>Whether a VPP export event the house is in overlaps the stretch.</summary>
+    public static bool VppExportBetween(IEnumerable<VppEvent> events, DateTimeOffset start, DateTimeOffset end) =>
+        events.Any(e => e.Direction == VppEventDirection.Export && !e.OptedOut && e.Start < end && e.End > start);
 
     private static int HalfHourOf(DateTime local) => (local.Hour * 2) + (local.Minute >= 30 ? 1 : 0);
 }

@@ -696,9 +696,9 @@ internal class AutoPlanService : IAutoPlanService
             // live each pass and is unknown beyond tomorrow, so the 7-day projection plans as normal after that).
             bool absorbs = request.CarAbsorbsExport && start < absorbsUntil;
 
-            // A joined Power Down, and the export trim at times of day that have had one (never over a VPP export event, even one an
-            // override has taken out of the plan: the live limit is full then too).
-            PowerDownWindow? powerDown = powerDowns?.JoinedBetween(start, next);
+            // A joined Power Down, and the export trim at times of day that have had one. Neither over a VPP export event, even one an
+            // override has taken out of the plan: the event comes first, and the live limit is full then too.
+            PowerDownWindow? powerDown = powerDowns?.JoinedBetween(start, next, request.Events);
             double exportTrimKw = powerDowns?.TrimKwBetween(start, next, zone, request.Events) ?? 0;
 
             slots.Add(new AutoSlot(start, slotHours, import, export,

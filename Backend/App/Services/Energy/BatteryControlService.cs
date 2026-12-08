@@ -921,10 +921,23 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             }
 
             // In a joined Power Down nothing is bought that need not be: a charge from a rule or an older plan waits, unless the battery
-            // is down at its floor. Before the VPP plan and the owner's boosts, which still win.
-            PowerDownSession? powerDownNow = _powerDown?.Running(_timeProvider.GetUtcNow());
+            // is down at its floor. A VPP export event always comes first (owner, 2026-12-08): in one the session counts for nothing, and
+            // with one ahead no charge is stopped, since it may be what the event needs. Never below and the owner's boosts still win.
+            DateTimeOffset powerDownAt = _timeProvider.GetUtcNow();
+            PowerDownSession? powerDownNow = _powerDown?.Running(powerDownAt);
+            bool vppAhead = false;
+            if (powerDownNow != null)
+            {
+                IReadOnlyList<VppEvent> soon = _vppEvents.EventsBetween(powerDownAt, powerDownAt + TimeSpan.FromHours(24)) ?? [];
+                vppAhead = PowerDownRules.VppExportBetween(soon, powerDownAt, powerDownAt + TimeSpan.FromHours(24));
+                if (PowerDownRules.VppExportBetween(soon, powerDownAt, powerDownAt.AddTicks(1)))
+                {
+                    powerDownNow = null;
+                }
+            }
+
             bool powerDownStoppedCharge = false;
-            if (powerDownNow != null && neverBelowReason == null
+            if (powerDownNow != null && !vppAhead && neverBelowReason == null
                 && desiredHomeBatteryState is BatteryState.ForceCharging or BatteryState.FeedInPriority)
             {
                 double powerDownFloor = isAuto && activeZone!.NeverBelowPercent > 0 ? activeZone.NeverBelowPercent : VppDefaultFloorPercent;

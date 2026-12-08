@@ -239,7 +239,56 @@ public static class AutoPlanner
 
     /// <param name="displayZone">The house's time zone, for the times in the reasons; UTC if null.</param>
     public static AutoPlan Plan(IReadOnlyList<AutoSlot> slots, AutoBattery battery, double socKwh, AutoAction? currentAction = null,
-        TimeZoneInfo? displayZone = null)
+        TimeZoneInfo? displayZone = null) =>
+        PlanSlots(VppFirst(slots, battery, socKwh, currentAction, displayZone), battery, socKwh, currentAction, displayZone);
+
+    /// <summary>How long before a VPP export event a joined Power Down can be asked to give way to the charge for it.</summary>
+    private static readonly TimeSpan VppPreparationHorizon = TimeSpan.FromHours(24);
+
+    /// <summary>
+    /// A VPP export event always comes first (owner, 2026-12-08). Nothing of a Power Down applies in the event itself. Before it, a
+    /// session must never block or delay buying what the event needs: if the plan made with no sessions at all would charge in a session
+    /// ahead of an event, that session and any other before the event are dropped, so the plan is the event's own.
+    /// </summary>
+    private static IReadOnlyList<AutoSlot> VppFirst(IReadOnlyList<AutoSlot> slots, AutoBattery battery, double socKwh,
+        AutoAction? currentAction, TimeZoneInfo? displayZone)
+    {
+        if (!slots.Any(s => s.PowerDown != null))
+        {
+            return slots;
+        }
+
+        List<AutoSlot> result = [.. slots.Select(s => s.IsVppExport ? s with { PowerDown = null } : s)];
+        if (!result.Any(s => s.IsVppExport) || !result.Any(s => s.PowerDown != null))
+        {
+            return result;
+        }
+
+        AutoPlan without = PlanSlots([.. result.Select(s => s with { PowerDown = null })], battery, socKwh, currentAction, displayZone);
+        for (int i = result.Count - 1; i >= 0; i--)
+        {
+            if (result[i].PowerDown == null || without.Slots[i].Action != AutoAction.Charge)
+            {
+                continue;
+            }
+
+            int next = result.FindIndex(i + 1, s => s.IsVppExport);
+            if (next < 0 || result[next].Start - result[i].Start > VppPreparationHorizon)
+            {
+                continue;
+            }
+
+            for (int k = 0; k < next; k++)
+            {
+                result[k] = result[k] with { PowerDown = null };
+            }
+        }
+
+        return result;
+    }
+
+    private static AutoPlan PlanSlots(IReadOnlyList<AutoSlot> slots, AutoBattery battery, double socKwh, AutoAction? currentAction,
+        TimeZoneInfo? displayZone)
     {
         // The epsilon matters: 20.4 / 0.1 is 203.99999999999997 in doubles, so without it the top step was 20.3 kWh and a full
         // battery (20.4) was clamped to it, its last 0.1 kWh invisible to the plan (a hold looked the same as self-use there).

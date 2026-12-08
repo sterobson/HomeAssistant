@@ -605,6 +605,65 @@ public sealed class PowerDownPlanTests
         plan.Slots.Take(2).Sum(s => s.ImportKwh).ShouldBe(0, 1e-6);
     }
 
+    private static readonly AutoBattery VppBattery = new(20.4, 3, 5, 8, 3.68);
+
+    /// <summary>17:00 to 18:00 a joined Power Down, 18:00 to 19:00 a VPP export event, the day rate until 23:30.</summary>
+    private static List<AutoSlot> SessionThenEvent(bool session = true, bool overlap = false)
+    {
+        PowerDownWindow window = new(Five, Five.AddHours(1), 18);
+        return Enumerable.Range(0, 20)
+            .Select(i => new AutoSlot(Five.AddMinutes(30 * i), 0.5, i < 13 ? 35.6 : 7.6, 12, 0, 0.5, i is 2 or 3 || (overlap && i < 2), false,
+                new SlotRule.Free(), PowerDown: session && i < 2 ? window : null))
+            .ToList();
+    }
+
+    [TestMethod]
+    public void ASessionNeverBlocksOrDelaysTheChargeAVppEventNeeds()
+    {
+        // 6 kWh with a 3 kWh floor is short of the 4.4 kWh and margin an hour's event takes, and the only time left to buy it is the session.
+        AutoPlan without = AutoPlanner.Plan(SessionThenEvent(session: false), VppBattery, 6, displayZone: PowerDownFixtures.London);
+        without.Slots[1].Action.ShouldBe(AutoAction.Charge, "bought as late as it can be, at 17:30");
+
+        AutoPlan with = AutoPlanner.Plan(SessionThenEvent(), VppBattery, 6, displayZone: PowerDownFixtures.London);
+
+        with.Slots.Select(s => s.Action).ShouldBe(without.Slots.Select(s => s.Action));
+        with.Slots[1].Action.ShouldBe(AutoAction.Charge);
+        with.Slots[1].Reason.ShouldContain("VPP");
+    }
+
+    [TestMethod]
+    public void WithEnoughAlready_TheSessionBeforeAVppEventStillCounts()
+    {
+        AutoPlan plan = AutoPlanner.Plan(SessionThenEvent(), VppBattery, 18, displayZone: PowerDownFixtures.London);
+
+        plan.Slots[0].Reason.ShouldStartWith("Power Down 17:00-18:00");
+        plan.Slots.Take(2).ShouldAllBe(s => s.Action != AutoAction.Charge);
+    }
+
+    [TestMethod]
+    [DataRow(6.0)]
+    [DataRow(18.0)]
+    public void InAVppEventItself_ASessionAddsNothingAndTakesNothingAway(double socKwh)
+    {
+        AutoPlan without = AutoPlanner.Plan(SessionThenEvent(session: false, overlap: true), VppBattery, socKwh, displayZone: PowerDownFixtures.London);
+        AutoPlan with = AutoPlanner.Plan(SessionThenEvent(overlap: true), VppBattery, socKwh, displayZone: PowerDownFixtures.London);
+
+        with.Slots.ShouldBe(without.Slots);
+        with.CostPence.ShouldBe(without.CostPence);
+    }
+
+    [TestMethod]
+    public void ASlotInAVppEvent_HasNoSessionAndNoTrim()
+    {
+        PowerDownPlan powerDowns = new([PowerDownFixtures.Session(Five.AddDays(-1)), PowerDownFixtures.Session(Five, joined: true, id: "2")], 0.25);
+
+        AutoSlot slot = At(Slots(powerDowns, new VppEvent(Five, Five.AddHours(1), VppEventDirection.Export, false)), Five);
+
+        slot.IsVppExport.ShouldBeTrue();
+        slot.PowerDown.ShouldBeNull();
+        slot.ExportTrimKw.ShouldBe(0);
+    }
+
     [TestMethod]
     public void AJoinedSession_ExportsAtTheFullLimit_AndSaysSo()
     {
@@ -713,6 +772,31 @@ public sealed class PowerDownControlTests
         (await rig.PassAtAsync(Five)).ShouldBe(BatteryState.NormalTOU);
         rig.Sent.ShouldNotContain(BatteryState.ForceCharging);
         (await ReasonAsync(rig)).ShouldBe("Power Down 17:00-18:00: not charging from the grid");
+    }
+
+    [TestMethod]
+    public async Task WithAVppEventAhead_TheSessionDoesNotStopThePlansCharge()
+    {
+        CarLoopControlTests.Rig rig = new(Five, realPlans: false, Joined()) { Soc = 30 };
+        VppEvent evt = new(Five.AddHours(1), Five.AddHours(2), VppEventDirection.Export, false);
+        rig.Vpp.NextEvent(Arg.Any<DateTimeOffset>()).Returns(evt);
+        rig.Vpp.EventsBetween(Arg.Any<DateTimeOffset>(), Arg.Any<DateTimeOffset>()).Returns([evt]);
+        rig.PlanSays(AutoAction.Charge);
+
+        (await rig.PassAtAsync(Five.AddMinutes(30))).ShouldBe(BatteryState.ForceCharging);
+    }
+
+    [TestMethod]
+    public async Task InAVppEventThatOverlapsASession_TheEventDischarges_AndTheReasonIsTheEvents()
+    {
+        CarLoopControlTests.Rig rig = new(Five, realPlans: false, Joined()) { Soc = 80 };
+        VppEvent evt = new(Five, Five.AddHours(1), VppEventDirection.Export, false);
+        rig.Vpp.NextEvent(Arg.Any<DateTimeOffset>()).Returns(evt);
+        rig.Vpp.EventsBetween(Arg.Any<DateTimeOffset>(), Arg.Any<DateTimeOffset>()).Returns([evt]);
+        rig.PlanSays(AutoAction.SelfUse);
+
+        (await rig.PassAtAsync(Five)).ShouldBe(BatteryState.ForceDischarging);
+        (await ReasonAsync(rig)).ShouldNotContain("Power Down");
     }
 
     [TestMethod]

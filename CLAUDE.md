@@ -1561,6 +1561,13 @@ around them. Code in [Services/Energy/Octoplus](Backend/App/Services/Energy/Octo
   small change. "Full limit" is a cap: nothing forces an export. The controller also stops a rule's or older plan's grid charge
   during a joined session (Never below, VPP and the owner's boosts still win), re-plans when sessions change and at their start and
   end, and prefixes decision reasons with "Power Down HH:mm-HH:mm".
+- **A VPP export event always comes before a Power Down** (owner, 2026-12-08). Order: (1) in the event's half hours there is no
+  session and no trim at all (`PowerDownPlan.JoinedBetween` with the events, and the planner drops `PowerDown` from VPP slots), so the
+  event's full-limit export, overlay and 112p pricing are exactly as without one; (2) before the event, `AutoPlanner.VppFirst` plans once
+  with no sessions at all, and if that plan would charge in a session within 24 hours of an event, the sessions before the event are
+  dropped, so the session never blocks or delays what the event needs; with enough already in the battery the session still counts;
+  (3) the controller's own "no charge in a session" guard stands aside whenever an export event is within 24 hours. The session is
+  still joined when it overlaps an event.
 - **Settings** (battery setup, both `DeviceSettingsDto` copies; null means on): `battery.powerDownEnabled` (the whole feature),
   `battery.powerDownSavingSessions` (a Saving Session under an id of its own; in integration 19.2.1 the two entities are one list, so it
   changes nothing today), `battery.powerDownExportTrim`.
