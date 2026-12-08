@@ -1,3 +1,4 @@
+using HomeAssistant.Services.Energy.Octoplus;
 using HomeAssistant.Services.Energy.Overrides;
 using HomeAssistant.Services.Energy.Vpp;
 using HomeAssistant.Shared;
@@ -139,6 +140,7 @@ internal class AutoPlanService : IAutoPlanService
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<AutoPlanService> _logger;
     private readonly IForecastTuning? _tuning;
+    private readonly IPowerDownExport? _powerDowns;
     private readonly SemaphoreSlim _lock = new(1, 1);
 
     private Dictionary<DateOnly, double?[]> _pastSolar = [];
@@ -169,8 +171,9 @@ internal class AutoPlanService : IAutoPlanService
 
     public AutoPlanService(ISunlightForecast sunlight, IEnergyHistoryApiClient history, HistoryService recorder, IHaContext ha,
         IDeviceSettingsPersistenceService settings, WebSynchronisationConfiguration configuration, TimeProvider timeProvider,
-        ILogger<AutoPlanService> logger, IForecastTuning? tuning = null)
+        ILogger<AutoPlanService> logger, IForecastTuning? tuning = null, IPowerDownExport? powerDowns = null)
     {
+        _powerDowns = powerDowns;
         _tuning = tuning;
         _sunlight = sunlight;
         _history = history;
@@ -374,8 +377,9 @@ internal class AutoPlanService : IAutoPlanService
         OverridePlan overrides = await ReadOverridesAsync(request.Now);
         ForecastFactors factors = await CurrentFactorsAsync();
         List<(DateTimeOffset, DateTimeOffset)> dispatches = ReadPlannedDispatches();
+        PowerDownPlan powerDowns = _powerDowns == null ? PowerDownPlan.None : await _powerDowns.GetPlanAsync(request.Now);
         (List<AutoSlot> slots, List<double> carKwh) = BuildSlotsWithCar(request, zone, days, _pastSolar, _pastUse, _todaySolar, sunlight,
-            dispatches, expectedCar, boosts, overrides, factors);
+            dispatches, expectedCar, boosts, overrides, factors, powerDowns);
         return (slots, expectedCar is { Count: > 0 } ? carKwh : null, zone, factors, DispatchPriceStretches.From(request, zone, slots, dispatches));
     }
 
@@ -577,7 +581,8 @@ internal class AutoPlanService : IAutoPlanService
         IReadOnlyDictionary<DateOnly, double?[]> pastSolar, IReadOnlyDictionary<DateOnly, double?[]> pastUse,
         IReadOnlyDictionary<DateTime, double> todaySolar, IReadOnlyDictionary<DateTime, double> sunlight,
         IReadOnlyList<(DateTimeOffset Start, DateTimeOffset End)> dispatches, IReadOnlyList<ExpectedCarChargeDto>? expectedCar,
-        IReadOnlyList<UsageBoost>? boosts = null, OverridePlan? overrides = null, ForecastFactors? factors = null)
+        IReadOnlyList<UsageBoost>? boosts = null, OverridePlan? overrides = null, ForecastFactors? factors = null,
+        PowerDownPlan? powerDowns = null)
     {
         // The planner multiplies use by its margin, which is the use factor; the car's and a boost's energy are divided by the same
         // number first so they come back exactly. Solar is scaled here, per day, by how sunny that day is forecast to be.
@@ -691,9 +696,15 @@ internal class AutoPlanService : IAutoPlanService
             // live each pass and is unknown beyond tomorrow, so the 7-day projection plans as normal after that).
             bool absorbs = request.CarAbsorbsExport && start < absorbsUntil;
 
+            // A joined Power Down, and the export trim at times of day that have had one (never over a VPP export event, even one an
+            // override has taken out of the plan: the live limit is full then too).
+            PowerDownWindow? powerDown = powerDowns?.JoinedBetween(start, next);
+            double exportTrimKw = powerDowns?.TrimKwBetween(start, next, zone, request.Events) ?? 0;
+
             slots.Add(new AutoSlot(start, slotHours, import, export,
                 solar.GetValueOrDefault(hourKey) * solarFactor * slotHours, slotLoad,
-                vpp, car, rule, boostKwh, boostTotalKwh, CarPaused: carPaused, OctopusDispatch: dispatch, CarAbsorbsExport: absorbs));
+                vpp, car, rule, boostKwh, boostTotalKwh, CarPaused: carPaused, OctopusDispatch: dispatch, CarAbsorbsExport: absorbs,
+                ExportTrimKw: exportTrimKw, PowerDown: powerDown));
             carKwhBySlot.Add(expectedKwh);
             start = next;
         }

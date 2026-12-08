@@ -145,6 +145,22 @@
               />
             </div>
 
+            <div class="form-group">
+              <label class="check-row">
+                <input type="checkbox" v-model="form.powerDownEnabled" />
+                Join Octopus Power Down sessions automatically
+              </label>
+              <label class="check-row">
+                <input type="checkbox" v-model="form.powerDownSavingSessions" :disabled="!form.powerDownEnabled" />
+                Also join saving sessions
+              </label>
+              <label class="check-row">
+                <input type="checkbox" v-model="form.powerDownExportTrim" :disabled="!form.powerDownEnabled" />
+                Export 250 W less at times that have had a Power Down
+              </label>
+              <small class="hint">The lower export applies only at times of day that had a session in the last 30 days, and never during a session or a VPP event. It needs the export limit entity to accept the full limit back.</small>
+            </div>
+
           </template>
 
           <!-- Solar tab -->
@@ -466,6 +482,10 @@ const powerSensorEntities = computed(() =>
 )
 
 const form = reactive({
+  // Device settings battery.powerDown*: on unless switched off.
+  powerDownEnabled: true,
+  powerDownSavingSessions: true,
+  powerDownExportTrim: true,
   batteryChargePercentSensorId: '',
   chargerUseModeSelectorId: '',
   manualModeSelectorId: '',
@@ -552,6 +572,9 @@ onMounted(async () => {
       form.batteryLifetimeDischargeEnergySensorId = b.batteryLifetimeDischargeEnergySensorId || ''
       form.batteryStateOfHealthSensorId = b.batteryStateOfHealthSensorId || ''
       form.maxChargeCurrentAmps = b.maxChargeCurrentAmps ?? null
+      form.powerDownEnabled = b.powerDownEnabled !== false
+      form.powerDownSavingSessions = b.powerDownSavingSessions !== false
+      form.powerDownExportTrim = b.powerDownExportTrim !== false
     }
 
     if (settings.value?.carCharger) {
@@ -609,7 +632,10 @@ async function handleSave() {
         batteryLifetimeChargeEnergySensorId: form.batteryLifetimeChargeEnergySensorId || null,
         batteryLifetimeDischargeEnergySensorId: form.batteryLifetimeDischargeEnergySensorId || null,
         batteryStateOfHealthSensorId: form.batteryStateOfHealthSensorId || null,
-        maxChargeCurrentAmps: form.maxChargeCurrentAmps || null
+        maxChargeCurrentAmps: form.maxChargeCurrentAmps || null,
+        powerDownEnabled: form.powerDownEnabled,
+        powerDownSavingSessions: form.powerDownSavingSessions,
+        powerDownExportTrim: form.powerDownExportTrim
       },
       carCharger: {
         ...(settings.value?.carCharger || {}),
@@ -750,6 +776,16 @@ async function handleSave() {
   font-size: 0.8rem;
   font-weight: 500;
   color: var(--text-secondary);
+}
+
+.form-group label.check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.check-row input {
+  flex: none;
 }
 
 .form-group .hint {

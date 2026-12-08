@@ -111,6 +111,21 @@ public class ExpectedCarChargeDto
 
 public class BatterySettingsDto
 {
+    /// <summary>
+    /// Octopus Power Downs (owner, 2026-12-08): join every session offered for the house's region, and treat a joined one specially.
+    /// <c>null</c> means on; off switches the whole feature off, the export trim included. Keep in step with the other copy of this
+    /// DTO, or a save drops it.
+    /// </summary>
+    public bool? PowerDownEnabled { get; set; }
+
+    /// <summary>Also join a Saving Session offered under an id of its own. <c>null</c> means yes.</summary>
+    public bool? PowerDownSavingSessions { get; set; }
+
+    /// <summary>
+    /// Export 250 W under the inverter's limit at times of day that have had a Power Down in the last 30 days. <c>null</c> means yes.
+    /// </summary>
+    public bool? PowerDownExportTrim { get; set; }
+
     public string? BatteryChargePercentSensorId { get; set; }
     public string? ChargerUseModeSelectorId { get; set; }
     public string? ManualModeSelectorId { get; set; }

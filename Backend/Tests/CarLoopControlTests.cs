@@ -5,6 +5,7 @@ using HomeAssistant.Devices.Meters;
 using HomeAssistant.Services;
 using HomeAssistant.Services.Energy;
 using HomeAssistant.Services.Energy.Auto;
+using HomeAssistant.Services.Energy.Octoplus;
 using HomeAssistant.Services.Energy.Vpp;
 using HomeAssistant.Shared;
 using HomeAssistant.Shared.Energy;
@@ -69,7 +70,7 @@ public sealed class CarLoopControlTests
         public BatteryControlService Sut { get; }
 
         /// <param name="realPlans">The real <see cref="AutoPlanService"/> (the planner as it runs), otherwise a fake whose plan the test sets.</param>
-        public Rig(DateTimeOffset now, bool realPlans)
+        public Rig(DateTimeOffset now, bool realPlans, IPowerDownExport? powerDown = null)
         {
             Settings.GetSettingsAsync().Returns(_ => Task.FromResult(Held));
             if (realPlans)
@@ -101,6 +102,11 @@ public sealed class CarLoopControlTests
             services.AddSingleton(Vpp);
             services.AddSingleton(Decisions);
             services.AddSingleton(Plans);
+            if (powerDown != null)
+            {
+                services.AddSingleton(powerDown);
+            }
+
             services.AddSingleton(new WebSynchronisationConfiguration { HouseId = "TEST" });
             services.AddSingleton(Time);
             services.AddSingleton<TimeProvider>(Time);

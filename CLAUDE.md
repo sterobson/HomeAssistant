@@ -1516,6 +1516,60 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   filling battery health at 03:00 and after 90 s at start-up), then the frontend,
   then enter each house's token on the website.
 
+## Octopus Power Downs (built 2026-12-08, not deployed, never run against the real house)
+
+The owner asked (2026-12-08) for every Power Down offered to the house's region to be joined, and for the export to be trimmed
+around them. Code in [Services/Energy/Octoplus](Backend/App/Services/Energy/Octoplus/); tests in `PowerDownTests`, all with fakes.
+**Nothing has called the join service or written the export limit.**
+
+- **The export trim cannot work on this house until the owner changes one thing** (HOME-ASSISTANT.md gotcha 63): the export-limit
+  number reads 3680 W but accepts at most 2500, so Home Assistant would refuse both 3430 and the restore. The app therefore does
+  **not** trim, and logs why once ("Not trimming the export for Power Downs ..."). The fix is enabling the disabled
+  `number.solax_inverter_config_max_export` and setting it to 3680 (a write to HA, the owner's to make; 3680 and no higher, so
+  that nothing can raise the limit past what it is today). Joining and the in-session behaviour do not depend on it.
+- **Joining** (`PowerDownService`): every minute and when an Octoplus event entity changes. Entities are found by pattern
+  (`event.octopus_energy_*_octoplus_power_down_events` and `..._saving_session_events`), so a house without them is untouched, and
+  a house with them gets auto-join by default. Joins each session offered for its region (`target_regions` empty or holding
+  `account_region_id`) that has not started, once, through the Power Down service when both entities list it, with no retry layer.
+  Only the id appearing in `joined_events` confirms it; an accepted join still unlisted after 20 minutes is warned about and sent
+  again; a refused one is retried after 2, 5, then every 15 minutes (6 tries) while still offered.
+- **History**: every session seen (offered for the region, joined or not) is kept 35 days in `power-downs.json` in the cache folder,
+  seeded from `joined_events`. Sessions offered before this was deployed and not joined are not in it (the integration drops them), so
+  the trim starts from the first session the app sees. Seeding from the recorder is not built.
+- **The rules** (`PowerDownRules`, owner's): export 250 W under the limit at a local (Europe/London) half hour that has had a session on
+  that date or in the 30 days before; the full limit at every other time, during a joined session and during a VPP export event. "Had a
+  session" counts any offered, joined or not. An offered session that is running but **not** joined does not lift the trim. It is a limit
+  on all export at those times, solar included.
+- **How export is capped** (`PowerDownExport`, `ExportTrim`): by writing the inverter's export-limit number
+  (`battery.exportLimitNumberId`), only when the wanted value changes. Rejected: the discharge current (a closed loop against house
+  load) and the integration's remote control (a mode of its own that the app does not manage). Safeguards: never trims unless the
+  entity's `max` is at least the current limit; saves the full value to `export-limit.json` **before** the first write; never writes
+  above it; restores at once at start-up, at the end of a trimmed time, a minute before a joined session or VPP event, and when switched
+  off, and tries to on shutdown; the record is cleared only when the full value is read back 45 s or more after the write (the
+  integration shows a written value at once, whatever the inverter did); retries a restore three times 45 s apart, then every 5 minutes
+  for ever, with Warnings; a value it did not write is taken as the owner's and left alone. **If the cache folder is lost while
+  trimmed, the app would take the trimmed value as the full one**: check the number in HA after such a loss. While trimmed, everything
+  sized from the export limit (plan, projection, VPP sizing, what-if) still uses the full value.
+- **The plan**: `AutoSlot.ExportTrimKw` lowers that slot's export cap (the same rules, only while the trim is possible).
+  `AutoSlot.PowerDown` (a joined session): no "charge" or "feed-in first" unless the battery is at its floor, and each net kWh (export
+  less import) is weighed as worth the session's points too (800 points are £1) in the decision cost only, so the plan may keep charge
+  for it and export in it. "Full limit" is a cap: nothing forces an export. The controller also stops a rule's or older plan's grid charge
+  during a joined session (Never below, VPP and the owner's boosts still win), re-plans when sessions change and at their start and
+  end, and prefixes decision reasons with "Power Down HH:mm-HH:mm".
+- **Settings** (battery setup, both `DeviceSettingsDto` copies; null means on): `battery.powerDownEnabled` (the whole feature),
+  `battery.powerDownSavingSessions` (a Saving Session under an id of its own; in integration 19.2.1 the two entities are one list, so it
+  changes nothing today), `battery.powerDownExportTrim`.
+- **What the trim is worth is doubtful, and it has a risk.** Octopus's terms (read 2026-12-08): with an export meter point signed up to
+  Saving Sessions, reward is on the **net** change (import and export together) against the same half hour on the last 10 weekdays
+  without a session (4 weekend days), so exporting 250 W less on baseline days would add about 0.125 kWh a half hour to the measured
+  saving, at the cost of the 12p it would have earned. The Happy Hours terms (clause 6.2) name "artificial load inflation during baseline
+  periods for Power Down Saving Sessions" as grounds for disqualification. **The owner should read that before the trim is enabled**;
+  `powerDownExportTrim` switches it off on its own. Joining nearly every weekday also leaves few days without a session for a baseline.
+  Sources: <https://octopus.energy/Octoplus-terms-and-conditions/>, <https://octopus.energy/blog/saving-sessions-faqs/>. Not verified:
+  whether this house's export meter point is signed up.
+- **Not built**: a push notification on a join; a status-page row.
+- **Deploy order**: Functions (or a save drops the three settings), then the NetDaemon app, then the website.
+
 ## Status page (built 2026-12-02, not yet deployed)
 
 `/status` in the web app answers "is everything OK?": one green, amber, red or grey row per check (the house app and its
