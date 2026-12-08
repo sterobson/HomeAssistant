@@ -391,7 +391,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                 {
                     _forceProjection = true;
                     _forceAutoPlan = true;
-                    await SetBatteryState("Booked Happy Hours changed");
+                    await SetBatteryState("Booked Happy Hours or joined Power Ups changed");
                 }
                 catch (ObjectDisposedException)
                 {
@@ -1673,7 +1673,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
         });
     }
 
-    /// <summary>A pass just after the next joined session or booked Happy Hour starts or ends, with both plans re-made.</summary>
+    /// <summary>A pass just after the next joined session (Power Down or Power Up) or booked Happy Hour starts or ends, with both plans re-made.</summary>
     private void SchedulePowerDownWake()
     {
         if (_powerDown == null && _happyHours == null)
@@ -1683,7 +1683,8 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
 
         DateTimeOffset now = _timeProvider.GetUtcNow();
         DateTimeOffset? next = _powerDown?.NextBoundaryAfter(now);
-        foreach (DateTimeOffset boundary in (_happyHours?.Booked ?? []).SelectMany(w => new[] { w.Start, w.End }))
+        foreach (DateTimeOffset boundary in (_happyHours?.Booked ?? []).SelectMany(w => new[] { w.Start, w.End })
+            .Concat((_happyHours?.PowerUps ?? []).SelectMany(w => new[] { w.Start, w.End })))
         {
             if (boundary > now && (next == null || boundary < next))
             {
@@ -1709,11 +1710,11 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             {
                 _forceProjection = true;
                 _forceAutoPlan = true;
-                await SetBatteryState("Power Down or Happy Hour starting or ending");
+                await SetBatteryState("Octoplus session starting or ending");
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Error handling the start or end of a Power Down");
+                _logger.LogError(ex, "Error handling the start or end of an Octoplus session");
             }
         });
     }

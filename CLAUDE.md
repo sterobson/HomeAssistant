@@ -1574,16 +1574,18 @@ around them. Code in [Services/Energy/Octoplus](Backend/App/Services/Energy/Octo
     reported after disabling at 98% and over); what a locked inverter does.
 - **The plan**: `AutoSlot.ExportTrimKw` lowers the cap on that slot's forced export (the same rules, only while
   the trim is switched on and the remote control entities are there).
-  `AutoSlot.PowerDown` (a joined session): no "charge" or "feed-in first" unless the battery is at its floor, and each kWh imported
-  is weighed as costing the session's points too (800 points are £1), in the decision cost only, so the plan keeps charge for it
-  (it may top up at the day rate just before a session to avoid importing in it). **An export gets only a 1p tie-break**, not the points:
-  surplus energy goes out in the session, but nothing the evening needs is sold. Export does count (below), but only the part beyond
-  what this house normally exports in that half hour, and the app cannot measure that yet (the baseline sensors read unknown). The
-  house usually exports in the evening, so counting every exported kWh could make the plan sell evening energy for points it would not
-  get, and buy it back at 35.6p (`HighPoints_NeverSellEnergyTheEveningNeeds`). Counting it needs a baseline: from the sensors once they
-  read, or from the stored hourly history. "Full limit" is a cap: nothing forces an export. The controller also stops a rule's or older plan's grid charge
-  during a joined session (Never below, VPP and the owner's boosts still win), re-plans when sessions change and at their start and
-  end, and prefixes decision reasons with "Power Down HH:mm-HH:mm".
+  `AutoSlot.PowerDown` (a joined session): no "charge" or "feed-in first" unless the battery is at its floor, and the points are a
+  price on the slot (owner, 2026-12-08; 800 points are £1, <https://octopus.energy/octoplus/>, read 2026-12-08): each kWh imported
+  costs `points_per_kwh / 8` pence on top and each kWh exported earns it (18p at 144 points). The plan takes the house's usual net
+  import as nothing (it cannot read the baseline ahead). **In the choice** the price applies both ways; **in the cost** only net export
+  earns, since Octopus takes no points back. **Never sell what the evening needs** (the same day's decision): in the choice an export's
+  worth, tariff and points together, is held 1p under the slot's import price, so above about 180 points the plan gives up a sale that
+  would pay on a zero baseline rather than sell energy the house buys back (`APowerDown_NeverSellsEnergyTheEveningNeeds_*`). The slot
+  keeps its tariff prices, so the cheapest import, the end value and the arbitrage and evening rules see no session. It may top up at
+  the day rate just before a session to avoid importing in it. "Full limit" is a cap: nothing forces an export. The controller also stops
+  a rule's or older plan's grid charge during a joined session (Never below, VPP and the owner's boosts still win), re-plans when
+  sessions change and at their start and end, and prefixes decision reasons with "Power Down HH:mm-HH:mm". Tests:
+  `OctoplusPricingTests`. The replay of March to November 2026 is unchanged by this (no sessions in that history).
 - **A VPP export event always comes before a Power Down** (owner, 2026-12-08). Order: (1) in the event's half hours there is no
   session and no trim at all (`PowerDownPlan.JoinedBetween` with the events, and the planner drops `PowerDown` from VPP slots), so the
   event's full-limit export, overlay and 112p pricing are exactly as without one; (2) before the event, `AutoPlanner.VppFirst` plans once
@@ -1607,9 +1609,21 @@ around them. Code in [Services/Energy/Octoplus](Backend/App/Services/Energy/Octo
   - The page has no rule against changing use on baseline days. The Happy Hours terms (clause 6.2) do name "artificial load inflation
     during baseline periods for Power Down Saving Sessions"; **the owner has seen this and accepts it** (2026-12-08).
     `powerDownExportTrim` still switches the trim off on its own. Terms: <https://octopus.energy/Octoplus-terms-and-conditions/>.
-- **Power Ups are not built** (same FAQ; noted for later): import is billed as normal and what is used above the baseline is rewarded
-  in points at the import rate, with no limit; the reward counts import less export, so exporting during one reduces it; Octopus
-  suggests charging a home battery in one. It also says not to use "boost" in the Octopus app during a smart-charging session.
+- **Power Ups** (built 2026-12-08, not deployed, never seen on the house). A Saving Session Power Up: import is billed as normal and
+  what is imported above the baseline, net of export, is paid back in points **at the import unit rate** (not a points-per-kWh
+  figure), with no limit; **each must be opted into before it starts** (the FAQ above and
+  <https://octopus.energy/Octoplus-terms-and-conditions/>, read 2026-12-08). Octopus suggests charging a home battery in one.
+  - **Joining is by hand.** The integration has no service to join one (its services on the house, read 2026-12-08: saving session,
+    power down, weekend happy hour, redeem points), so the app only plans what appears joined: a code-less entry in `events` on
+    `event.octopus_energy_*_octoplus_power_up_events` that is not a Happy Hour the app asked for (`HappyHours.JoinedPowerUps`).
+    A Happy Hour booked by hand looks the same and is planned as a Power Up. No other entity needs enabling.
+  - **The plan** (`AutoSlot.PowerUp`): in a free slot only "charge" or "hold" (a discharge would cost nothing either way), and the
+    slot's import price comes off each kWh imported and off the worth of each kWh exported; in the cost only net import is paid back.
+    A VPP export event, a joined Power Down and a Happy Hour all come first. A manual zone, self-use gap or boost keeps its own rule
+    (its cost still counts the payback), and the car is not switched on. The controller re-plans when the list changes and at each
+    start and end.
+  - Not known: what a joined entry looks like on this house (none seen), and whether a Power Up is listed there as soon as it is
+    joined. The FAQ also says not to use "boost" in the Octopus app during a smart-charging session.
 - **Not built**: a push notification on a join; a status-page row.
 - **Deploy order**: Functions (or a save drops the three settings), then the NetDaemon app, then the website. The supervised
   test comes before the trim is switched on.
@@ -1634,7 +1648,8 @@ idle until a Power Down succeeds: the hours sensor read 0, nothing was listed, a
   a refused one (error or no answer from Home Assistant) is sent again, 30 minutes apart, 3 times at most; one accepted but never listed
   is never re-sent, is warned about, and still counts as spent.
 - **Free only once listed.** The plan treats an hour as free only when the app asked for it **and** Octopus lists it among the account's
-  events (a code-less entry with the same start and end). **An hour booked by hand is not planned for.** An hour that stops being listed
+  events (a code-less entry with the same start and end). **An hour booked by hand is not planned as free** (it is planned as a Power
+  Up, above, which is much alike). An hour that stops being listed
   stops being free. Not seen yet: what a booked entry looks like, so whether its id is the offered one (either is accepted).
 - **The plan**: `AutoSlot.FreeImportKwh` (16 kWh x the slot's length). In those slots only "charge" or "hold" (no discharge, no export
   from the battery), import up to the allowance costs nothing, and the slot keeps its tariff price so a free hour is not taken for a
@@ -1648,8 +1663,10 @@ idle until a Power Down succeeds: the hours sensor read 0, nothing was listed, a
   whether stored cost history shows the hour as free (it uses the rate sensor, so expect it not to).
 - **Setting** `battery.happyHourBooking` (both `DeviceSettingsDto` copies; null means on), a checkbox in battery setup. Switching it off
   stops booking, not the use of an hour already booked.
-- **Baselines**: the import and export `*_octoplus_power_down_baseline` sensors (enabled 2026-12-08) read unknown with null `baselines`,
-  with nothing joined. Not used. Look at them with `tools/ha/octoplus.cjs` once a session is joined.
+- **Baselines**: the import and export `*_octoplus_power_down_baseline` sensors (enabled 2026-12-08) read unknown with nothing joined.
+  With the 17:00-18:00 session of 2026-12-08 listed as joined (not by this build) they read, for each half hour, export 0.0 kWh and
+  import 0.0142 kWh, so for that one session the house's usual was next to nothing either way. Not used by the app; the plan assumes
+  it. Look at them with `tools/ha/octoplus.cjs`.
 - **Deploy order**: Functions (or a save drops the setting), then the NetDaemon app, then the website.
 
 ## Status page (built 2026-12-02, not yet deployed)

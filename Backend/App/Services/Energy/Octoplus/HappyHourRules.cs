@@ -11,6 +11,13 @@ namespace HomeAssistant.Services.Energy.Octoplus;
 public record HappyHourWindow(DateTimeOffset Start, DateTimeOffset End);
 
 /// <summary>
+/// A Saving Session Power Up the account has joined: import is billed as usual, and what is imported above the house's usual (net of
+/// export) is paid back in points at the import unit rate (https://octopus.energy/Octoplus-terms-and-conditions/, read 2026-12-08).
+/// The integration has no service to join one, so it is joined by hand and seen afterwards.
+/// </summary>
+public record PowerUpWindow(DateTimeOffset Start, DateTimeOffset End);
+
+/// <summary>
 /// One entry of the power-up events entity. <paramref name="Code"/> is null on the account's own joined events;
 /// <paramref name="Availability"/> is only on offered ones.
 /// </summary>
@@ -91,6 +98,27 @@ public static class HappyHours
         !inPowerDown && booked.Any(w => w.Start <= start && w.End >= end) && !PowerDownRules.VppExportBetween(events, start, end)
             ? FreeKwhPerHour * (end - start).TotalHours
             : 0;
+
+    /// <summary>
+    /// The joined Power Ups: the account's own events (no code; the public sessions carry one), less the Happy Hours the app asked for,
+    /// which look the same. A Happy Hour booked by hand cannot be told apart and counts as a Power Up, which the plan treats much alike.
+    /// </summary>
+    public static IReadOnlyList<PowerUpWindow> JoinedPowerUps(PowerUpEntity entity, IReadOnlyCollection<HappyHourWindow> askedFor,
+        DateTimeOffset since) =>
+        [
+            .. entity.Events.Where(e => e.Code == null && e.End > since && !askedFor.Any(h => h.Start < e.End && h.End > e.Start))
+                .Select(e => new PowerUpWindow(e.Start, e.End)).Distinct().OrderBy(w => w.Start)
+        ];
+
+    /// <summary>
+    /// The Power Up the slot is inside, or null. A VPP export event comes first, then a Power Down, and a Happy Hour (whose import is
+    /// free already) comes before a Power Up.
+    /// </summary>
+    public static PowerUpWindow? PowerUpAt(IReadOnlyList<PowerUpWindow> joined, DateTimeOffset start, DateTimeOffset end,
+        IEnumerable<VppEvent> events, bool inPowerDown, double freeImportKwh) =>
+        inPowerDown || freeImportKwh > 0 || PowerDownRules.VppExportBetween(events, start, end)
+            ? null
+            : joined.FirstOrDefault(w => w.Start <= start && w.End >= end);
 
     /// <summary>
     /// Which offered slot to book: the one where free import is worth most (<paramref name="worthKwh"/>: what the battery and the car

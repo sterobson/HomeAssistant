@@ -381,7 +381,7 @@ internal class AutoPlanService : IAutoPlanService
         List<(DateTimeOffset, DateTimeOffset)> dispatches = ReadPlannedDispatches();
         PowerDownPlan powerDowns = _powerDowns == null ? PowerDownPlan.None : await _powerDowns.GetPlanAsync(request.Now);
         (List<AutoSlot> slots, List<double> carKwh) = BuildSlotsWithCar(request, zone, days, _pastSolar, _pastUse, _todaySolar, sunlight,
-            dispatches, expectedCar, boosts, overrides, factors, powerDowns, _happyHours?.Booked);
+            dispatches, expectedCar, boosts, overrides, factors, powerDowns, _happyHours?.Booked, _happyHours?.PowerUps);
         return (slots, expectedCar is { Count: > 0 } ? carKwh : null, zone, factors, DispatchPriceStretches.From(request, zone, slots, dispatches));
     }
 
@@ -584,7 +584,7 @@ internal class AutoPlanService : IAutoPlanService
         IReadOnlyDictionary<DateTime, double> todaySolar, IReadOnlyDictionary<DateTime, double> sunlight,
         IReadOnlyList<(DateTimeOffset Start, DateTimeOffset End)> dispatches, IReadOnlyList<ExpectedCarChargeDto>? expectedCar,
         IReadOnlyList<UsageBoost>? boosts = null, OverridePlan? overrides = null, ForecastFactors? factors = null,
-        PowerDownPlan? powerDowns = null, IReadOnlyList<HappyHourWindow>? happyHours = null)
+        PowerDownPlan? powerDowns = null, IReadOnlyList<HappyHourWindow>? happyHours = null, IReadOnlyList<PowerUpWindow>? powerUps = null)
     {
         // The planner multiplies use by its margin, which is the use factor; the car's and a boost's energy are divided by the same
         // number first so they come back exactly. Solar is scaled here, per day, by how sunny that day is forecast to be.
@@ -706,11 +706,14 @@ internal class AutoPlanService : IAutoPlanService
             double freeImportKwh = happyHours == null
                 ? 0
                 : HappyHours.FreeImportKwh(happyHours, start, next, request.Events, powerDown != null);
+            PowerUpWindow? powerUp = powerUps == null
+                ? null
+                : HappyHours.PowerUpAt(powerUps, start, next, request.Events, powerDown != null, freeImportKwh);
 
             slots.Add(new AutoSlot(start, slotHours, import, export,
                 solar.GetValueOrDefault(hourKey) * solarFactor * slotHours, slotLoad,
                 vpp, car, rule, boostKwh, boostTotalKwh, CarPaused: carPaused, OctopusDispatch: dispatch, CarAbsorbsExport: absorbs,
-                ExportTrimKw: exportTrimKw, PowerDown: powerDown, FreeImportKwh: freeImportKwh));
+                ExportTrimKw: exportTrimKw, PowerDown: powerDown, FreeImportKwh: freeImportKwh, PowerUp: powerUp));
             carKwhBySlot.Add(expectedKwh);
             start = next;
         }

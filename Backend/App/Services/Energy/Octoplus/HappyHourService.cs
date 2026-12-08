@@ -14,17 +14,20 @@ using System.Threading.Tasks;
 
 namespace HomeAssistant.Services.Energy.Octoplus;
 
-/// <summary>The Happy Hours the plan may treat as free.</summary>
+/// <summary>The Happy Hours the plan may treat as free, and the Power Ups the account is in.</summary>
 public interface IHappyHours
 {
     /// <summary>Hours the app booked and Octopus lists, from the earliest. An hour booked by hand is not among them.</summary>
     IReadOnlyList<HappyHourWindow> Booked { get; }
 
+    /// <summary>The joined Power Ups of the last fortnight and to come (<see cref="HappyHours.JoinedPowerUps"/>), from the earliest.</summary>
+    IReadOnlyList<PowerUpWindow> PowerUps { get; }
+
     event Action? Changed;
 }
 
 /// <summary>
-/// The booked hours, on their own so that the planner can read them while the booking service, which asks the planner what each
+/// The booked hours and joined Power Ups, on their own so that the planner can read them while the booking service, which asks the planner what each
 /// slot is worth, writes them.
 /// </summary>
 public sealed class HappyHourBookings : IHappyHours
@@ -33,16 +36,22 @@ public sealed class HappyHourBookings : IHappyHours
 
     public IReadOnlyList<HappyHourWindow> Booked => _booked;
 
+    private volatile IReadOnlyList<PowerUpWindow> _powerUps = [];
+
+    public IReadOnlyList<PowerUpWindow> PowerUps => _powerUps;
+
     public event Action? Changed;
 
-    internal void Set(IReadOnlyList<HappyHourWindow> booked)
+    internal void Set(IReadOnlyList<HappyHourWindow> booked, IReadOnlyList<PowerUpWindow>? powerUps = null)
     {
-        if (_booked.SequenceEqual(booked))
+        IReadOnlyList<PowerUpWindow> joined = powerUps ?? [];
+        if (_booked.SequenceEqual(booked) && _powerUps.SequenceEqual(joined))
         {
             return;
         }
 
         _booked = booked;
+        _powerUps = joined;
         Changed?.Invoke();
     }
 }
@@ -126,6 +135,10 @@ public sealed class HappyHourService
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly List<HappyHourRecord> _records;
     private DateTimeOffset? _startedAt;
+    private IReadOnlyList<PowerUpWindow> _powerUps = [];
+
+    /// <summary>How long the app keeps what it asked for, and so how far back a Power Up can be told from a Happy Hour.</summary>
+    private const int KeepDays = 14;
 
     public HappyHourService(IHaContext ha, IDeviceSettingsPersistenceService settings, IVppEventSource vpp, IPowerDownSessions powerDowns,
         IAutoPlanService plans, ICarCharger car, HappyHourBookings bookings, TimeProvider time, IScheduler scheduler,
@@ -211,7 +224,7 @@ public sealed class HappyHourService
         {
             DateTimeOffset now = _time.GetUtcNow();
             PowerUpEntity? entity = ReadEntity();
-            bool dirty = _records.RemoveAll(r => r.End < now.AddDays(-14)) > 0;
+            bool dirty = _records.RemoveAll(r => r.End < now.AddDays(-KeepDays)) > 0;
             if (entity != null)
             {
                 dirty |= Confirm(entity, now);
@@ -228,6 +241,13 @@ public sealed class HappyHourService
             if (enabled && settled && entity != null)
             {
                 await BookOneAsync(entity, settings, now);
+            }
+
+            // An unreadable entity keeps what was last seen.
+            if (entity != null)
+            {
+                _powerUps = HappyHours.JoinedPowerUps(entity, [.. _records.Select(r => new HappyHourWindow(r.Start, r.End))],
+                    now.AddDays(-KeepDays));
             }
 
             booked = Windows();
@@ -425,7 +445,7 @@ public sealed class HappyHourService
         return [.. _records.Where(r => r.Listed && r.End > now).OrderBy(r => r.Start).Select(r => new HappyHourWindow(r.Start, r.End))];
     }
 
-    private void Publish(List<HappyHourWindow> booked) => _bookings.Set(booked);
+    private void Publish(List<HappyHourWindow> booked) => _bookings.Set(booked, _powerUps);
 
     private List<HappyHourRecord> Load()
     {

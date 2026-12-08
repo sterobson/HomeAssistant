@@ -54,7 +54,7 @@ public static class PowerDownRules
     /// <summary>A session counts towards its time of day for this many local days.</summary>
     public const int RememberDays = 30;
 
-    /// <summary>Octoplus points to the penny: 800 points are £1.</summary>
+    /// <summary>Octoplus points to the penny: "800 Octopoints = £1" (https://octopus.energy/octoplus/, read 2026-12-08).</summary>
     public const double PointsPerPenny = 8;
 
     public static double PencePerKwh(int? pointsPerKwh) => Math.Max(0, pointsPerKwh ?? 0) / PointsPerPenny;

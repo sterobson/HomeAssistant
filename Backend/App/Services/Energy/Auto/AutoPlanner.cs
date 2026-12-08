@@ -75,13 +75,14 @@ public abstract record SlotRule
 /// <param name="ExportTrimKw">How far under the inverter's export limit this slot exports (<see cref="PowerDownRules.PowerDownExportTrimW"/> at a time
 /// of day that has had a Power Down recently, otherwise 0; never in a VPP export event or a joined session).</param>
 /// <param name="PowerDown">A Power Down the house has joined covers this slot: nothing is bought to charge the battery in it unless it
-/// is at its floor, each kWh imported is weighed as costing the session's points too, and surplus energy is preferably exported in it.</param>
+/// is at its floor, each kWh imported costs the session's points on top and each kWh exported earns them.</param>
+/// <param name="PowerUp">A Power Up the house has joined covers this slot: import is paid back at the import rate, and export loses as much.</param>
 /// <param name="ReserveKwh">Energy the battery must still be able to give in this slot beyond the forecast (the margin on a VPP event,
 /// <see cref="AutoPlanner.WithVppMargin"/>, 2026-12-03): planned as extra use, never shown as use.</param>
 public record AutoSlot(DateTimeOffset Start, double Hours, double ImportPence, double ExportPence, double SolarKwh, double LoadKwh,
     bool IsVppExport, bool CarCharging, SlotRule Rule, double BoostKwh = 0, double BoostTotalKwh = 0, double ReserveKwh = 0,
     bool CarPaused = false, bool OctopusDispatch = false, bool CarAbsorbsExport = false, double ExportTrimKw = 0,
-    PowerDownWindow? PowerDown = null, double FreeImportKwh = 0);
+    PowerDownWindow? PowerDown = null, double FreeImportKwh = 0, PowerUpWindow? PowerUp = null);
 
 /// <param name="SolarMargin">Forecast solar is planned as this share of itself.</param>
 /// <param name="LoadMargin">Forecast use is planned as this share of itself.</param>
@@ -613,9 +614,10 @@ public static class AutoPlanner
             actions = slot.IsVppExport && slot.Rule is not SlotRule.Free ? [AutoAction.Export] : ActionsFor(slot.Rule, soc);
         }
 
-        // A booked Happy Hour: the grid is free, so the battery fills or waits, and never feeds the house or the grid in it. A battery
-        // rule or an owner's override that fixes the slot is left as it is (the controller follows those, not the plan).
-        if (slot.CarCharging || (slot.FreeImportKwh > 0 && IsFreeSlot(slot)))
+        // A booked Happy Hour, or a joined Power Up: grid power is free (or paid back), so the battery fills or waits, and never feeds the
+        // house or the grid in it (in a Power Up that would cost nothing either way, and only wear the battery). A battery rule or an
+        // owner's override that fixes the slot is left as it is (the controller follows those, not the plan).
+        if (slot.CarCharging || ((slot.FreeImportKwh > 0 || (slot.PowerUp != null && !slot.IsVppExport)) && IsFreeSlot(slot)))
         {
             AutoAction[] safe = [.. actions.Where(a => a is AutoAction.Charge or AutoAction.Hold)];
             return safe.Length > 0 ? safe : [AutoAction.Hold];
@@ -799,13 +801,24 @@ public static class AutoPlanner
             decision = cost;
         }
 
-        // A joined Power Down pays points for using less than usual: every kWh imported in it is weighed as costing those points too. Export
-        // counts as well (Octopus measures a battery home net of export), but only the part past what the house normally exports at that
-        // time, which the app cannot measure; so an export gets no more than a tie-break, enough to put surplus energy into the session and
-        // never enough to sell what would have to be bought back. A decision cost only: points are not on the bill.
-        if (slot.PowerDown is { } powerDown)
+        // Octoplus sessions the house has joined (owner, 2026-12-08). Octopus pays on how far the net import (import less export) is from
+        // the house's usual, which the app cannot read ahead, so the plan takes the usual as nothing: a price on the net, like a VPP
+        // event's bonus. The choice is weighed with it both ways; the real cost only ever gains, since Octopus takes no points back.
+        // A VPP export event comes first.
+        if (slot.PowerDown is { } powerDown && !slot.IsVppExport)
         {
-            decision += (import * powerDown.PencePerKwh) - (export * Math.Min(powerDown.PencePerKwh, PowerDownExportPreferencePence));
+            double worth = powerDown.PencePerKwh;
+            cost -= Math.Max(0, export - import) * worth;
+            // Never sell what the house will need: with points an exported kWh could count for more than the house would pay to buy it
+            // back, so for the choice it is held just under the slot's own import price.
+            double exportWorth = Math.Min(worth, Math.Max(PowerDownKeepMarginPence, slot.ImportPence - slot.ExportPence - PowerDownKeepMarginPence));
+            decision += (import * worth) - (export * exportWorth);
+        }
+        else if (slot.PowerUp != null && !slot.IsVppExport && slot.FreeImportKwh <= 0)
+        {
+            // A Power Up is the reverse, and what it pays a kWh is the import rate itself.
+            cost -= Math.Max(0, import - export) * slot.ImportPence;
+            decision -= (import - export) * slot.ImportPence;
         }
 
         // The owner's rule (2026-12-01): don't import then export just for a few pence. Battery energy sent to the
@@ -850,8 +863,11 @@ public static class AutoPlanner
         return new Outcome(soc, Math.Clamp(socEnd, 0, b.CapacityKwh), import, export, clipped, cost, decision);
     }
 
-    /// <summary>What a kWh exported in a joined Power Down is preferred by, over one exported at any other time.</summary>
-    private const double PowerDownExportPreferencePence = 1;
+    /// <summary>
+    /// How far under the slot's import price an export in a joined Power Down is held, points included, when the plan chooses (it also
+    /// leaves surplus energy this much reason to go out in the session where export already pays more than import).
+    /// </summary>
+    private const double PowerDownKeepMarginPence = 1;
 
     /// <summary>The most a forced export in a slot may send out, in kW: the inverter's limit less any trim for it.</summary>
     public static double ForcedExportCapKw(AutoSlot slot, AutoBattery battery) => Math.Max(0, battery.ExportLimitKw - slot.ExportTrimKw);
@@ -870,6 +886,14 @@ public static class AutoPlanner
             }
 
             return $"{window}: {ExplainAction(slots, outcomes, actions, t, b, zone, arbitrageOk, evening)}";
+        }
+
+        if (slot.PowerUp is { } powerUp && !slot.IsVppExport && slot.FreeImportKwh <= 0 && IsFreeSlot(slot))
+        {
+            string window = $"Power Up {TimeZoneInfo.ConvertTime(powerUp.Start, zone):HH:mm}-{TimeZoneInfo.ConvertTime(powerUp.End, zone):HH:mm}";
+            return actions[t] == AutoAction.Charge
+                ? $"{window}: charging, as Octopus pays the import price back"
+                : $"{window}: the battery waits and the house uses grid power, which Octopus pays back";
         }
 
         if (slot.FreeImportKwh > 0 && IsFreeSlot(slot))
