@@ -75,7 +75,7 @@ public abstract record SlotRule
 /// <param name="ExportTrimKw">How far under the inverter's export limit this slot exports (<see cref="PowerDownRules.TrimW"/> at a time
 /// of day that has had a Power Down recently, otherwise 0; never in a VPP export event or a joined session).</param>
 /// <param name="PowerDown">A Power Down the house has joined covers this slot: nothing is bought to charge the battery in it unless it
-/// is at its floor, and each net kWh saved or exported is weighed as worth the session's points as well.</param>
+/// is at its floor, each kWh imported is weighed as costing the session's points too, and surplus energy is preferably exported in it.</param>
 /// <param name="ReserveKwh">Energy the battery must still be able to give in this slot beyond the forecast (the margin on a VPP event,
 /// <see cref="AutoPlanner.WithVppMargin"/>, 2026-12-03): planned as extra use, never shown as use.</param>
 public record AutoSlot(DateTimeOffset Start, double Hours, double ImportPence, double ExportPence, double SolarKwh, double LoadKwh,
@@ -486,7 +486,7 @@ public static class AutoPlanner
         for (int i = 0; i < slots.Count; i++)
         {
             cheapestImport = Math.Min(cheapestImport, slots[i].ImportPence);
-            double exportPence = slots[i].ExportPence + (slots[i].IsVppExport ? VppPencePerKwh : 0) + (slots[i].PowerDown?.PencePerKwh ?? 0);
+            double exportPence = slots[i].ExportPence + (slots[i].IsVppExport ? VppPencePerKwh : 0);
             allowed[i] = slots[i].IsVppExport || exportPence - (cheapestImport / roundTrip) >= battery.MinArbitrageProfitPence;
         }
 
@@ -743,11 +743,13 @@ public static class AutoPlanner
             decision = cost;
         }
 
-        // A joined Power Down pays points for using less than usual, import less export, so it is weighed on both. A decision cost only:
-        // points are not on the bill, and how far under the baseline the house will be is not known.
+        // A joined Power Down pays points for using less than usual: every kWh imported in it is weighed as costing those points too. Exports
+        // count as well only for an export meter point signed up to Saving Sessions, and only past what the house normally exports then,
+        // neither of which is known; so an export gets no more than a tie-break, enough to put surplus energy into the session and never
+        // enough to sell what would have to be bought back. A decision cost only: points are not on the bill.
         if (slot.PowerDown is { } powerDown)
         {
-            decision -= (export - import) * powerDown.PencePerKwh;
+            decision += (import * powerDown.PencePerKwh) - (export * Math.Min(powerDown.PencePerKwh, PowerDownExportPreferencePence));
         }
 
         // The owner's rule (2026-12-01): don't import then export just for a few pence. Battery energy sent to the
@@ -791,6 +793,9 @@ public static class AutoPlanner
 
         return new Outcome(soc, Math.Clamp(socEnd, 0, b.CapacityKwh), import, export, clipped, cost, decision);
     }
+
+    /// <summary>What a kWh exported in a joined Power Down is preferred by, over one exported at any other time.</summary>
+    private const double PowerDownExportPreferencePence = 1;
 
     /// <summary>The most a slot may export, in kW: the inverter's limit less any trim for it.</summary>
     public static double ExportCapKw(AutoSlot slot, AutoBattery battery) => Math.Max(0, battery.ExportLimitKw - slot.ExportTrimKw);

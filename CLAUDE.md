@@ -1539,7 +1539,8 @@ around them. Code in [Services/Energy/Octoplus](Backend/App/Services/Energy/Octo
 - **The rules** (`PowerDownRules`, owner's): export 250 W under the limit at a local (Europe/London) half hour that has had a session on
   that date or in the 30 days before; the full limit at every other time, during a joined session and during a VPP export event. "Had a
   session" counts any offered, joined or not. An offered session that is running but **not** joined does not lift the trim. It is a limit
-  on all export at those times, solar included.
+  on all export at those times, solar included. A session that does not start on a half hour would lose its last part half hour
+  from the rule (none seen).
 - **How export is capped** (`PowerDownExport`, `ExportTrim`): by writing the inverter's export-limit number
   (`battery.exportLimitNumberId`), only when the wanted value changes. Rejected: the discharge current (a closed loop against house
   load) and the integration's remote control (a mode of its own that the app does not manage). Safeguards: never trims unless the
@@ -1551,9 +1552,13 @@ around them. Code in [Services/Energy/Octoplus](Backend/App/Services/Energy/Octo
   trimmed, the app would take the trimmed value as the full one**: check the number in HA after such a loss. While trimmed, everything
   sized from the export limit (plan, projection, VPP sizing, what-if) still uses the full value.
 - **The plan**: `AutoSlot.ExportTrimKw` lowers that slot's export cap (the same rules, only while the trim is possible).
-  `AutoSlot.PowerDown` (a joined session): no "charge" or "feed-in first" unless the battery is at its floor, and each net kWh (export
-  less import) is weighed as worth the session's points too (800 points are £1) in the decision cost only, so the plan may keep charge
-  for it and export in it. "Full limit" is a cap: nothing forces an export. The controller also stops a rule's or older plan's grid charge
+  `AutoSlot.PowerDown` (a joined session): no "charge" or "feed-in first" unless the battery is at its floor, and each kWh imported
+  is weighed as costing the session's points too (800 points are £1), in the decision cost only, so the plan keeps charge for it
+  (it may top up at the day rate just before a session to avoid importing in it). **An export gets only a 1p tie-break**, not the points:
+  surplus energy goes out in the session, but nothing the evening needs is sold. Counted in full, 189 points a kWh or more would have
+  made it export in a session and buy back at 35.6p, a loss of about 24p a kWh if exports do not count for this house
+  (`HighPoints_NeverSellEnergyTheEveningNeeds`). If the owner confirms the export meter point is signed up, counting it fully is a
+  small change. "Full limit" is a cap: nothing forces an export. The controller also stops a rule's or older plan's grid charge
   during a joined session (Never below, VPP and the owner's boosts still win), re-plans when sessions change and at their start and
   end, and prefixes decision reasons with "Power Down HH:mm-HH:mm".
 - **Settings** (battery setup, both `DeviceSettingsDto` copies; null means on): `battery.powerDownEnabled` (the whole feature),

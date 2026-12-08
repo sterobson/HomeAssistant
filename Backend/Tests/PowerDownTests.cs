@@ -579,6 +579,23 @@ public sealed class PowerDownPlanTests
     }
 
     [TestMethod]
+    public void HighPoints_NeverSellEnergyTheEveningNeeds()
+    {
+        // 234 points a kWh (29p) on top of 12p would beat the 35.6p day rate if exports surely counted. That is not known for this house, so
+        // a battery that cannot cover the whole evening must not export in the session and buy back at the peak.
+        PowerDownWindow window = new(Five, Five.AddHours(1), PowerDownRules.PencePerKwh(234));
+        List<AutoSlot> slots = Enumerable.Range(0, 20)
+            .Select(i => new AutoSlot(Five.AddMinutes(30 * i), 0.5, i < 13 ? 35.6 : 7.6, 12, 0, 0.5, false, false, new SlotRule.Free(),
+                PowerDown: i < 2 ? window : null))
+            .ToList();
+
+        AutoPlan plan = AutoPlanner.Plan(slots, new AutoBattery(20.4, 3, 5, 8, 3.68), 7, displayZone: PowerDownFixtures.London);
+
+        plan.Slots.Take(13).ShouldAllBe(s => s.Action != AutoAction.Export);
+        plan.Slots.Take(2).Sum(s => s.ImportKwh).ShouldBe(0, 1e-6);
+    }
+
+    [TestMethod]
     public void AJoinedSession_ExportsAtTheFullLimit_AndSaysSo()
     {
         PowerDownWindow window = new(Five, Five.AddHours(1), 18);
