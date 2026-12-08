@@ -697,6 +697,8 @@ public sealed class PowerDownWiringTests
         services.AddSingleton(Substitute.For<IVppEventSource>());
         services.AddSingleton<TimeProvider>(new PowerDownFixtures.LondonTime());
         services.AddSingleton(new HistoryService(new HomeAssistantConfiguration(), Substitute.For<ILogger<HistoryService>>()));
+        services.AddSingleton(Substitute.For<HomeAssistant.Services.Energy.Auto.IAutoPlanService>());
+        services.AddSingleton(Substitute.For<HomeAssistant.Devices.CarChargers.ICarCharger>());
         services.AddScoped<SolaxInverter>();
         services.AddPowerDowns();
 
@@ -704,6 +706,8 @@ public sealed class PowerDownWiringTests
         using IServiceScope scope = provider.CreateScope();
 
         scope.ServiceProvider.GetRequiredService<PowerDownService>().ShouldNotBeNull();
+        scope.ServiceProvider.GetRequiredService<HappyHourService>().ShouldNotBeNull();
+        scope.ServiceProvider.GetRequiredService<IHappyHours>().ShouldBeSameAs(scope.ServiceProvider.GetRequiredService<HappyHourBookings>());
         scope.ServiceProvider.GetRequiredService<IPowerDownExport>().ShouldBeSameAs(scope.ServiceProvider.GetRequiredService<PowerDownExport>());
         scope.ServiceProvider.GetRequiredService<IExportLimitControl>().ShouldBeOfType<SolaxInverter>();
     }

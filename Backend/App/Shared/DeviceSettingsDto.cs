@@ -126,6 +126,9 @@ public class BatterySettingsDto
     /// </summary>
     public bool? PowerDownExportTrim { get; set; }
 
+    /// <summary>Book Octoplus weekend Happy Hours when there are tokens for one. Unset means on. Keep in step with the other copy.</summary>
+    public bool? HappyHourBooking { get; set; }
+
     public string? BatteryChargePercentSensorId { get; set; }
     public string? ChargerUseModeSelectorId { get; set; }
     public string? ManualModeSelectorId { get; set; }

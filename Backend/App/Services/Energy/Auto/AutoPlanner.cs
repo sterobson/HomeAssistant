@@ -81,7 +81,7 @@ public abstract record SlotRule
 public record AutoSlot(DateTimeOffset Start, double Hours, double ImportPence, double ExportPence, double SolarKwh, double LoadKwh,
     bool IsVppExport, bool CarCharging, SlotRule Rule, double BoostKwh = 0, double BoostTotalKwh = 0, double ReserveKwh = 0,
     bool CarPaused = false, bool OctopusDispatch = false, bool CarAbsorbsExport = false, double ExportTrimKw = 0,
-    PowerDownWindow? PowerDown = null);
+    PowerDownWindow? PowerDown = null, double FreeImportKwh = 0);
 
 /// <param name="SolarMargin">Forecast solar is planned as this share of itself.</param>
 /// <param name="LoadMargin">Forecast use is planned as this share of itself.</param>
@@ -613,7 +613,9 @@ public static class AutoPlanner
             actions = slot.IsVppExport && slot.Rule is not SlotRule.Free ? [AutoAction.Export] : ActionsFor(slot.Rule, soc);
         }
 
-        if (slot.CarCharging)
+        // A booked Happy Hour: the grid is free, so the battery fills or waits, and never feeds the house or the grid in it. A battery
+        // rule or an owner's override that fixes the slot is left as it is (the controller follows those, not the plan).
+        if (slot.CarCharging || (slot.FreeImportKwh > 0 && IsFreeSlot(slot)))
         {
             AutoAction[] safe = [.. actions.Where(a => a is AutoAction.Charge or AutoAction.Hold)];
             return safe.Length > 0 ? safe : [AutoAction.Hold];
@@ -784,7 +786,10 @@ public static class AutoPlanner
         }
 
         double socEnd = soc + (toBattery * b.ChargeEfficiency) - (fromBattery / b.DischargeEfficiency);
-        double cost = (import * slot.ImportPence) - (export * slot.ExportPence);
+        // In a booked Happy Hour the import up to the allowance costs nothing. The slot keeps its price, so nothing else (the cheapest
+        // import ahead, the value of charge left at the end) takes a free hour for a cheap tariff.
+        double billed = Math.Max(0, import - slot.FreeImportKwh);
+        double cost = (billed * slot.ImportPence) - (export * slot.ExportPence);
         double decision = cost;
         if (slot.IsVppExport)
         {
@@ -819,7 +824,7 @@ public static class AutoPlanner
         // evening, which is only a loss (the same import, later, and 11% of the price gone to the charge and discharge).
         if (eveningPence > 0)
         {
-            decision += import * eveningPence;
+            decision += billed * eveningPence;
         }
 
         // Wear: every kWh taken from the battery costs some of its life.
@@ -863,6 +868,13 @@ public static class AutoPlanner
             }
 
             return $"{window}: {ExplainAction(slots, outcomes, actions, t, b, zone, arbitrageOk, evening)}";
+        }
+
+        if (slot.FreeImportKwh > 0 && IsFreeSlot(slot))
+        {
+            return actions[t] == AutoAction.Charge
+                ? "Happy Hour: charging while grid power is free"
+                : "Happy Hour: grid power is free, so the battery waits";
         }
 
         string reason = ExplainAction(slots, outcomes, actions, t, b, zone, arbitrageOk, evening);

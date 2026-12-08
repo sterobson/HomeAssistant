@@ -129,6 +129,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     // Octopus Power Downs (2026-12-08): the key of the joined session a decision was last recorded under (null: none), because a
     // decision is recorded when a session starts or ends even if the commanded state does not change; and the wake-up at the next.
     private readonly IPowerDownExport? _powerDown;
+    private readonly IHappyHours? _happyHours;
     private string? _powerDownDecisionKey;
     private IDisposable? _powerDownWake;
     private DateTimeOffset? _powerDownWakeAt;
@@ -201,9 +202,11 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                                  IAutoPlanService autoPlans,
                                  IForecastTuning? forecastTuning = null,
                                  ICarChargerVppPause? carPause = null,
-                                 IPowerDownExport? powerDown = null)
+                                 IPowerDownExport? powerDown = null,
+                                 IHappyHours? happyHours = null)
     {
         _powerDown = powerDown;
+        _happyHours = happyHours;
         _carPause = carPause;
         _autoPlans = autoPlans;
         _forecastTuning = forecastTuning;
@@ -367,6 +370,28 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                 catch (Exception ex)
                 {
                     _logger.LogError(ex, "Error handling a change to the Power Down sessions");
+                }
+            };
+        }
+
+        // A Happy Hour was booked or dropped: re-make both plans, which buy differently around a free hour.
+        if (_happyHours != null)
+        {
+            _happyHours.Changed += async () =>
+            {
+                try
+                {
+                    _forceProjection = true;
+                    _forceAutoPlan = true;
+                    await SetBatteryState("Booked Happy Hours changed");
+                }
+                catch (ObjectDisposedException)
+                {
+                    _logger.LogDebug("Ignoring Happy Hour callback - app context has been disposed");
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Error handling a change to the booked Happy Hours");
                 }
             };
         }
@@ -1544,16 +1569,24 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
         return reason.StartsWith("Power Down", StringComparison.Ordinal) ? reason : $"{window}: {reason}";
     }
 
-    /// <summary>A pass just after the next joined session starts or ends, with both plans re-made.</summary>
+    /// <summary>A pass just after the next joined session or booked Happy Hour starts or ends, with both plans re-made.</summary>
     private void SchedulePowerDownWake()
     {
-        if (_powerDown == null)
+        if (_powerDown == null && _happyHours == null)
         {
             return;
         }
 
         DateTimeOffset now = _timeProvider.GetUtcNow();
-        DateTimeOffset? next = _powerDown.NextBoundaryAfter(now);
+        DateTimeOffset? next = _powerDown?.NextBoundaryAfter(now);
+        foreach (DateTimeOffset boundary in (_happyHours?.Booked ?? []).SelectMany(w => new[] { w.Start, w.End }))
+        {
+            if (boundary > now && (next == null || boundary < next))
+            {
+                next = boundary;
+            }
+        }
+
         if (next == _powerDownWakeAt)
         {
             return;
@@ -1572,7 +1605,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             {
                 _forceProjection = true;
                 _forceAutoPlan = true;
-                await SetBatteryState("Power Down starting or ending");
+                await SetBatteryState("Power Down or Happy Hour starting or ending");
             }
             catch (Exception ex)
             {

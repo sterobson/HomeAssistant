@@ -145,6 +145,13 @@ public sealed class PowerDownService : IPowerDownSessions
     /// <summary>Reads the entities, remembers what they list, and joins what is not yet joined.</summary>
     internal async Task CheckAsync()
     {
+        // An instance the app has finished with can still hear a settings change (HOME-ASSISTANT.md gotcha 58): it must not join,
+        // or write over what the running one keeps.
+        if (_shutdown.ShutdownToken.IsCancellationRequested)
+        {
+            return;
+        }
+
         bool published = false;
         await _gate.WaitAsync();
         try

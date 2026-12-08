@@ -159,6 +159,11 @@
                 Export 250 W less at times that have had a Power Down
               </label>
               <small class="hint">The lower export applies only at times of day that had a session in the last 30 days, and never during a session or a VPP event. It needs the export limit entity to accept the full limit back.</small>
+              <label class="check-row">
+                <input type="checkbox" v-model="form.happyHourBooking" />
+                Book Octoplus Happy Hours automatically
+              </label>
+              <small class="hint">Spends tokens on up to two free hours a weekend. In Auto, the battery charges in a booked hour.</small>
             </div>
 
           </template>
@@ -486,6 +491,7 @@ const form = reactive({
   powerDownEnabled: true,
   powerDownSavingSessions: true,
   powerDownExportTrim: true,
+  happyHourBooking: true,
   batteryChargePercentSensorId: '',
   chargerUseModeSelectorId: '',
   manualModeSelectorId: '',
@@ -575,6 +581,7 @@ onMounted(async () => {
       form.powerDownEnabled = b.powerDownEnabled !== false
       form.powerDownSavingSessions = b.powerDownSavingSessions !== false
       form.powerDownExportTrim = b.powerDownExportTrim !== false
+      form.happyHourBooking = b.happyHourBooking !== false
     }
 
     if (settings.value?.carCharger) {
@@ -635,7 +642,8 @@ async function handleSave() {
         maxChargeCurrentAmps: form.maxChargeCurrentAmps || null,
         powerDownEnabled: form.powerDownEnabled,
         powerDownSavingSessions: form.powerDownSavingSessions,
-        powerDownExportTrim: form.powerDownExportTrim
+        powerDownExportTrim: form.powerDownExportTrim,
+        happyHourBooking: form.happyHourBooking
       },
       carCharger: {
         ...(settings.value?.carCharger || {}),

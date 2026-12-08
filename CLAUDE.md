@@ -1582,6 +1582,44 @@ around them. Code in [Services/Energy/Octoplus](Backend/App/Services/Energy/Octo
 - **Not built**: a push notification on a join; a status-page row.
 - **Deploy order**: Functions (or a save drops the three settings), then the NetDaemon app, then the website.
 
+## Octoplus weekend Happy Hours (built 2026-12-08, not deployed, never run against the real house)
+
+The owner approved (2026-12-08) booking Happy Hours and planning around them. A successful Power Down (less import than the baseline in
+at least one half hour) earns a token; tokens buy one-hour weekend slots in which all import is free up to 16 kWh an hour (the standing
+charge still applies). Usually two tokens an hour and up to two hours a weekend, announced Thursdays; tokens expire at 23:59 on
+14 February 2027 (Octopus's page, read 2026-12-08). Code in [Services/Energy/Octoplus](Backend/App/Services/Energy/Octoplus/)
+(`HappyHourRules`, `HappyHourService`); tests in `HappyHourTests`, all with fakes. **The booking service has never been called.** It stays
+idle until a Power Down succeeds: the hours sensor read 0, nothing was listed, and the house had joined no session since August.
+
+- **Booking** (`HappyHourService`): every minute and on changes to `event.octopus_energy_*_octoplus_power_up_events` and
+  `sensor.octopus_energy_*_octoplus_weekend_happy_hours` (a house without them is untouched), after 5 minutes from start. Books through
+  `octopus_energy.join_octoplus_weekend_happy_hour_event` while the sensor is above 0 (it reads **bookable hours at two tokens each**,
+  HOME-ASSISTANT.md gotcha 65), one at a time, at most two a weekend counting hours booked by hand. Skips slots marked full, over a VPP
+  export event or a joined Power Down, or starting within 5 minutes. Picks the slot where free import is worth most (battery room at
+  its start in the 7-day projection, up to 5 kW for the hour, plus the car where a charge is expected then, or it is plugged in and the
+  slot is within a day), the earliest of equals. The projection's room is a forecast made days ahead.
+- **A booking spends tokens and no way to cancel one is known**, so: the attempt is saved to `happy-hours.json` before it is sent; only
+  a refused one (error or no answer from Home Assistant) is sent again, 30 minutes apart, 3 times at most; one accepted but never listed
+  is never re-sent, is warned about, and still counts as spent.
+- **Free only once listed.** The plan treats an hour as free only when the app asked for it **and** Octopus lists it among the account's
+  events (a code-less entry with the same start and end). **An hour booked by hand is not planned for.** An hour that stops being listed
+  stops being free. Not seen yet: what a booked entry looks like, so whether its id is the offered one (either is accepted).
+- **The plan**: `AutoSlot.FreeImportKwh` (16 kWh x the slot's length). In those slots only "charge" or "hold" (no discharge, no export
+  from the battery), import up to the allowance costs nothing, and the slot keeps its tariff price so a free hour is not taken for a
+  cheap tariff: the following night is still bought. The plan buys less beforehand to leave room. Only Auto acts on it; a manual zone, a
+  self-use gap or a boost keeps its own rule, and **the car is not switched on for the free hour**. The controller re-plans on a booking
+  and at the hour's start and end.
+- **Order: VPP export event, then Power Down, then Happy Hour.** Slots overlapping either are not booked, and where one arrives later the
+  half hours it covers are not free. A VPP event's preparation is never blocked by a free hour.
+- **Not verified**: whether export during a Happy Hour counts for anything (the plan exports no battery energy in it; solar surplus
+  still exports); whether free energy sold later is within the terms (the plan may sell it at 12p as it would any other charge);
+  whether stored cost history shows the hour as free (it uses the rate sensor, so expect it not to).
+- **Setting** `battery.happyHourBooking` (both `DeviceSettingsDto` copies; null means on), a checkbox in battery setup. Switching it off
+  stops booking, not the use of an hour already booked.
+- **Baselines**: the import and export `*_octoplus_power_down_baseline` sensors (enabled 2026-12-08) read unknown with null `baselines`,
+  with nothing joined. Not used. Look at them with `tools/ha/octoplus.cjs` once a session is joined.
+- **Deploy order**: Functions (or a save drops the setting), then the NetDaemon app, then the website.
+
 ## Status page (built 2026-12-02, not yet deployed)
 
 `/status` in the web app answers "is everything OK?": one green, amber, red or grey row per check (the house app and its

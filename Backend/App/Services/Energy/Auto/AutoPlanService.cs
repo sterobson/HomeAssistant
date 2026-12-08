@@ -141,6 +141,7 @@ internal class AutoPlanService : IAutoPlanService
     private readonly ILogger<AutoPlanService> _logger;
     private readonly IForecastTuning? _tuning;
     private readonly IPowerDownExport? _powerDowns;
+    private readonly IHappyHours? _happyHours;
     private readonly SemaphoreSlim _lock = new(1, 1);
 
     private Dictionary<DateOnly, double?[]> _pastSolar = [];
@@ -171,9 +172,10 @@ internal class AutoPlanService : IAutoPlanService
 
     public AutoPlanService(ISunlightForecast sunlight, IEnergyHistoryApiClient history, HistoryService recorder, IHaContext ha,
         IDeviceSettingsPersistenceService settings, WebSynchronisationConfiguration configuration, TimeProvider timeProvider,
-        ILogger<AutoPlanService> logger, IForecastTuning? tuning = null, IPowerDownExport? powerDowns = null)
+        ILogger<AutoPlanService> logger, IForecastTuning? tuning = null, IPowerDownExport? powerDowns = null, IHappyHours? happyHours = null)
     {
         _powerDowns = powerDowns;
+        _happyHours = happyHours;
         _tuning = tuning;
         _sunlight = sunlight;
         _history = history;
@@ -379,7 +381,7 @@ internal class AutoPlanService : IAutoPlanService
         List<(DateTimeOffset, DateTimeOffset)> dispatches = ReadPlannedDispatches();
         PowerDownPlan powerDowns = _powerDowns == null ? PowerDownPlan.None : await _powerDowns.GetPlanAsync(request.Now);
         (List<AutoSlot> slots, List<double> carKwh) = BuildSlotsWithCar(request, zone, days, _pastSolar, _pastUse, _todaySolar, sunlight,
-            dispatches, expectedCar, boosts, overrides, factors, powerDowns);
+            dispatches, expectedCar, boosts, overrides, factors, powerDowns, _happyHours?.Booked);
         return (slots, expectedCar is { Count: > 0 } ? carKwh : null, zone, factors, DispatchPriceStretches.From(request, zone, slots, dispatches));
     }
 
@@ -582,7 +584,7 @@ internal class AutoPlanService : IAutoPlanService
         IReadOnlyDictionary<DateTime, double> todaySolar, IReadOnlyDictionary<DateTime, double> sunlight,
         IReadOnlyList<(DateTimeOffset Start, DateTimeOffset End)> dispatches, IReadOnlyList<ExpectedCarChargeDto>? expectedCar,
         IReadOnlyList<UsageBoost>? boosts = null, OverridePlan? overrides = null, ForecastFactors? factors = null,
-        PowerDownPlan? powerDowns = null)
+        PowerDownPlan? powerDowns = null, IReadOnlyList<HappyHourWindow>? happyHours = null)
     {
         // The planner multiplies use by its margin, which is the use factor; the car's and a boost's energy are divided by the same
         // number first so they come back exactly. Solar is scaled here, per day, by how sunny that day is forecast to be.
@@ -701,10 +703,14 @@ internal class AutoPlanService : IAutoPlanService
             PowerDownWindow? powerDown = powerDowns?.JoinedBetween(start, next, request.Events);
             double exportTrimKw = powerDowns?.TrimKwBetween(start, next, zone, request.Events) ?? 0;
 
+            double freeImportKwh = happyHours == null
+                ? 0
+                : HappyHours.FreeImportKwh(happyHours, start, next, request.Events, powerDown != null);
+
             slots.Add(new AutoSlot(start, slotHours, import, export,
                 solar.GetValueOrDefault(hourKey) * solarFactor * slotHours, slotLoad,
                 vpp, car, rule, boostKwh, boostTotalKwh, CarPaused: carPaused, OctopusDispatch: dispatch, CarAbsorbsExport: absorbs,
-                ExportTrimKw: exportTrimKw, PowerDown: powerDown));
+                ExportTrimKw: exportTrimKw, PowerDown: powerDown, FreeImportKwh: freeImportKwh));
             carKwhBySlot.Add(expectedKwh);
             start = next;
         }

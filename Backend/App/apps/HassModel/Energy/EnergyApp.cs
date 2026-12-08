@@ -33,6 +33,7 @@ internal class EnergyApp
         TariffWhatIfService tariffWhatIfService,
         PowerDownService powerDownService,
         PowerDownExport powerDownExport,
+        HappyHourService happyHourService,
         IGracefulShutdownService shutdownService)
     {
         CancellationToken shutdownToken = shutdownService.ShutdownToken;
@@ -49,6 +50,9 @@ internal class EnergyApp
         // Joins Octopus Power Downs, and puts back at once any export trim an earlier run left on the inverter.
         powerDownExport.Start();
         powerDownService.Start();
+
+        // Books Octoplus weekend Happy Hours when there are tokens for one.
+        happyHourService.Start();
 
         // Fetches this house's push send key from the Functions app, now and whenever it announces one (it does once this
         // app has reported its public key, which VppEventService's first poll does).
