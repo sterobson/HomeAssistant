@@ -1,6 +1,9 @@
 <template>
-  <router-link v-if="cells.length > 0" to="/battery" class="week-strip" aria-label="This week's battery predictions">
-    <h2 class="week-title">This week</h2>
+  <router-link v-if="cells.length > 0" to="/battery" class="week-strip" :aria-label="`This week's battery predictions. ${weatherPlaceLabel(weather)}`">
+    <div class="week-heading">
+      <h2 class="week-title">This week</h2>
+      <span class="week-place">{{ weatherPlaceLabel(weather) }}</span>
+    </div>
     <div class="week-cells">
       <div v-for="cell in cells" :key="cell.key" :class="['week-cell', { 'week-cell-today': cell.partial }]">
         <span class="week-day">{{ cell.label }}</span>
@@ -33,10 +36,13 @@ import { batteryPlanApi } from '../services/batteryPlanApi.js'
 import { getHouseId } from '../utils/cookies.js'
 import { dailyProjectionTotals, normaliseProjection, weekStrip } from '../utils/projection.js'
 import { normaliseVppEvents, vppEventsPageRange } from '../utils/vppEvents.js'
+import { normaliseWeatherPlace, weatherPlaceLabel } from '../utils/weatherPlace.js'
 
 // "This week" on the landing page (owner, 2026-12-02): the next 7 days at a glance, from the same projection as the
 // battery page. Quiet when there is no house ID or no projection yet; tapping it opens the battery page.
 const cells = ref([])
+// Where the forecast behind the icons was for: this is where the owner looks at the weather (utils/weatherPlace.js)
+const weather = ref(null)
 
 const ICON_LABELS = { sun: 'Sunny', partly: 'Partly sunny', cloud: 'Cloudy' }
 const iconLabel = icon => ICON_LABELS[icon] || ''
@@ -58,6 +64,7 @@ onMounted(async () => {
       batteryApi.getVppEvents(range.from, range.to).catch(() => ({ events: [] }))
     ])
     const projection = normaliseProjection(plan)
+    weather.value = normaliseWeatherPlace(plan)
     cells.value = weekStrip(dailyProjectionTotals(projection, now), normaliseVppEvents(events && events.events))
   } catch {
     // Nothing to show; the landing page works without it
@@ -77,10 +84,24 @@ onMounted(async () => {
   text-decoration: none;
 }
 
+/* The place drops under the title when the two do not fit side by side */
+.week-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 0.6rem;
+  margin: 0 0.25rem 0.5rem;
+}
+
 .week-title {
-  margin: 0 0 0.5rem 0.25rem;
+  margin: 0;
   font-size: 1rem;
   font-weight: 600;
+}
+
+.week-place {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
 }
 
 .week-cells {

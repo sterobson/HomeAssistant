@@ -10,7 +10,7 @@ export function normaliseWeatherPlace(raw) {
   return { used: weather.used, place: text(weather.place), area: text(weather.area) }
 }
 
-/** The short line beside the page's buttons: "Weather: near York". */
+/** The short line beside the battery page's buttons and the home page's "This week" title: "Weather: near York". */
 export function weatherPlaceLabel(weather) {
   if (weather && !weather.used) return 'Weather: no forecast in use'
   if (weather?.place) return `Weather: near ${weather.place}`

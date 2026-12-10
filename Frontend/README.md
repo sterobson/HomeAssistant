@@ -630,13 +630,20 @@ The planned-actions strip does the same with `actionFirstHalf`/`actionSecondHalf
 "charge" until 12:00 (seen 2026-12-02). `normaliseProjection` keeps them as `halves` only when the two differ, and
 `plannedSegmentsForDay` cuts such an hour at :30 before merging. The hour's `action` is still what the outlook colours use.
 
-**Where the weather forecast was for** (owner, 2026-12-10; built, not deployed, seen against a stub API at 375x812 and
-1024 px wide). `GET battery-plan` carries `weather: { used, place, area }`, worked out by the house app so that a wrong home
-location is obvious. [utils/weatherPlace.js](src/utils/weatherPlace.js) words it (tested): "Weather: near York" beside "Show
-next 7 days" while the overview is closed (its default), and "Predicted from the weather forecast near York, ..." in the
-overview when open. With no town near, the location to 0.1° ("(no place name)"); with `used: false`, "no forecast in use";
-with no `weather` at all (an older app or Functions), "place not reported". The page never receives anything finer. At
-1024 px the extra words push the last button of the closed row onto a second line.
+**Where the weather forecast was for** (owner, 2026-12-10; the app, Functions and first page version are live, as reported
+by the session that deployed them: production's plan says York; the changes to where it shows, same day, are not deployed
+and were seen against a stub API at 375x812 and 1280x800). `GET battery-plan` carries `weather: { used, place, area }`,
+worked out by the house app so that a wrong home location is obvious.
+[utils/weatherPlace.js](src/utils/weatherPlace.js) words it (tested), and it shows in three places:
+
+- the home page's "This week" strip, beside the title: "Weather: near York". That is where the owner looks at the forecast;
+- the battery page, beside the "next 7 days" button, **whether the overview is open or closed** (it first showed only
+  while closed, so an owner who keeps the overview open never saw it);
+- the overview itself: "Predicted from the weather forecast near York, ...".
+
+With no town near, the location to 0.1° ("(no place name)"); with `used: false`, "no forecast in use"; with no `weather`
+at all (an older app or Functions), "place not reported". The page never receives anything finer. At 1024 px the extra
+words push the last button of the battery page's row onto a second line.
 
 **The 7-day projection and "Next 7 days"** (built 2026-12-02, backend not yet live). `GET battery-plan` also carries
 `projection`: one point per UTC hour from now to the end of the seventh day after today, from the same planner but
@@ -884,7 +891,8 @@ day:* tapping the "Next 7 days" overview (line or bars) emits `select-day` and `
 and scrolls back up to it. *This week:* [WeekStrip.vue](src/components/WeekStrip.vue) on the landing page is one cell per
 day from the same projection (`weekStrip` in `utils/projection.js`): a sun, partly-sunny or cloud icon rated against the
 week's best solar day (two thirds / a third; the seasons make an absolute cut-off meaningless), predicted solar kWh and
-net cost (green `+£` is income), and a dot where a VPP event falls (not one the house has opted out of). It shows
+net cost (green `+£` is income), and a dot where a VPP event falls (not one the house has opted out of). Beside the title
+is the place the forecast was for (see "Where the weather forecast was for"), under it where the two do not fit. It shows
 nothing without a house ID or projection, and the whole strip opens the battery page. **Layout:** `BatteryChart`'s root is
 `position: absolute; inset: 0` inside the now `position: relative` `.chart-wrapper`: with `height: 100%` the first layout
 pass left the percentage unresolved, the chart was created some 40 px too tall (seen in the chart size diagnostic: container

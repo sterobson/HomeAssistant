@@ -111,8 +111,8 @@
       <button v-if="outlook" class="outlook-toggle" :aria-expanded="showOutlook" @click="showOutlook = !showOutlook">
         {{ showOutlook ? 'Hide next 7 days' : 'Show next 7 days' }}
       </button>
-      <!-- The outlook says it itself when open; closed, which it is by default, this keeps the place in sight -->
-      <span v-if="outlook && !showOutlook" class="weather-place">{{ weatherPlaceLabel(weatherPlace) }}</span>
+      <!-- Open or closed: the outlook's own sentence is easy to miss, so the place stays beside the button -->
+      <span v-if="outlook" class="weather-place">{{ weatherPlaceLabel(weatherPlace) }}</span>
       <button class="outlook-toggle" :aria-expanded="showHealth" @click="showHealth = !showHealth">{{ showHealth ? 'Hide battery health' : 'Battery health' }}</button>
       <button class="outlook-toggle" @click="showCarModal = true">Expected car charging</button>
       <label class="car-pause-toggle" title="While an Axle export event runs, the app turns the car charger off so the battery's export reaches the grid, then turns it back on.">
