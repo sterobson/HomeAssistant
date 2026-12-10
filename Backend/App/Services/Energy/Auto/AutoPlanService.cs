@@ -328,7 +328,8 @@ internal class AutoPlanService : IAutoPlanService
     private static AutoBattery BatteryFor(AutoPlanRequest request, ForecastFactors factors) =>
         new(request.CapacityKwh, request.CapacityKwh * request.FloorPercent / 100, request.ChargeKw, request.DischargeKw, request.ExportLimitW / 1000,
             SolarMargin: 1, LoadMargin: factors.Use,
-            TargetKwh: request.TargetPercent is { } target && target > request.FloorPercent ? request.CapacityKwh * target / 100 : 0);
+            TargetKwh: request.TargetPercent is { } target && target > request.FloorPercent ? request.CapacityKwh * target / 100 : 0,
+            LimitThinTopUps: AutoPlanner.LimitThinTopUps);
 
     /// <summary>
     /// The factors to plan with now: the tuned ones, or the constants when tuning is off, unreadable or has too little to go
@@ -720,6 +721,12 @@ internal class AutoPlanService : IAutoPlanService
                 ExportTrimKw: exportTrimKw, PowerDown: powerDown, FreeImportKwh: freeImportKwh, PowerUp: powerUp));
             carKwhBySlot.Add(expectedKwh);
             start = next;
+        }
+
+        if (AutoPlanner.MorningSelfUse)
+        {
+            // The best each hour has done on the recorded days: what says when the sun is up, whatever the forecast says.
+            return ([.. AutoPlanner.WithMorningSelfUse(slots, hour => pastSolar.Values.Select(day => day[hour] ?? 0).DefaultIfEmpty(0).Max(), zone)], carKwhBySlot);
         }
 
         return (slots, carKwhBySlot);

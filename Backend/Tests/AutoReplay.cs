@@ -264,6 +264,130 @@ public sealed class AutoReplay
         }
     }
 
+    // ----- comparing planner rules (2026-12-10): no thin top-ups, and the battery covering the house until the sun is up -----
+
+    /// <param name="HoldTakesSun">Not something the app can do: in a half hour it would hold, a real surplus is let into the battery
+    /// (as if a controller watched the live readings and used self-use then), to see what such a controller would be worth.</param>
+    private sealed record Variant(string Name, bool LimitTopUps, bool MorningSelfUse, bool HoldTakesSun = false);
+
+    private sealed class VariantResult
+    {
+        public double Cost, Import, Export, Clipped, Discharged, DearCharge, SocEnd;
+        public List<(DateOnly Date, double Cost, double Solar)> Days = [];
+    }
+
+    /// <summary>
+    /// Opt-in: AUTO_REPLAY_INPUT, with AUTO_REPLAY_COMPARE = go (Intelligent Octopus Go, the owner's battery) or flux
+    /// (Octopus Flux), AUTO_REPLAY_BATTERY = kevin for a 15 kWh battery with a 15% floor and 20% target, and
+    /// AUTO_REPLAY_KNOWLEDGE = dayahead to plan from the evening-before forecast only (otherwise the next 6 hours are refreshed,
+    /// as the app does hourly). Carries each variant out against what really happened and prints one line for each.
+    /// </summary>
+    [TestMethod]
+    public void CompareRules()
+    {
+        string? input = Environment.GetEnvironmentVariable("AUTO_REPLAY_INPUT");
+        string? tariff = Environment.GetEnvironmentVariable("AUTO_REPLAY_COMPARE");
+        if (string.IsNullOrEmpty(input) || !File.Exists(input) || string.IsNullOrEmpty(tariff))
+        {
+            Assert.Inconclusive("Set AUTO_REPLAY_INPUT and AUTO_REPLAY_COMPARE to compare the planner's rules");
+            return;
+        }
+
+        bool flux = tariff == "flux";
+        AutoBattery battery = Environment.GetEnvironmentVariable("AUTO_REPLAY_BATTERY") == "kevin"
+            ? new AutoBattery(15, 2.25, 5, 8, 7.6, TargetKwh: 3)
+            : Battery;
+        Knowledge knowledge = Environment.GetEnvironmentVariable("AUTO_REPLAY_KNOWLEDGE") == "dayahead" ? Knowledge.DayAhead : Knowledge.Refreshed;
+        List<Day> days = Load(input);
+        Dictionary<DateOnly, Day> byDate = days.ToDictionary(d => d.Date);
+
+        // The best of the 8 days before (what the app holds), hour by hour: what tells when the sun is up, with nothing from the day itself.
+        Dictionary<DateOnly, double[]> best = days.ToDictionary(d => d.Date, d => Enumerable.Range(0, 24)
+            .Select(h => Enumerable.Range(1, 8).Select(k => byDate.GetValueOrDefault(d.Date.AddDays(-k))?.Solar[h] ?? 0).Max()).ToArray());
+
+        Variant[] variants =
+        [
+            new("off", false, false), new("no thin top-ups", true, false), new("morning self-use", false, true), new("both", true, true),
+            new("hold takes sun (not buildable as is)", false, false, true), new("both + hold takes sun", true, true, true),
+        ];
+        VariantResult[] results = new VariantResult[variants.Length];
+        System.Threading.Tasks.Parallel.For(0, variants.Length, v =>
+        {
+            Variant variant = variants[v];
+            AutoBattery b = battery with { LimitThinTopUps = variant.LimitTopUps };
+            VariantResult total = new();
+            double soc = b.CapacityKwh * 0.3;
+            AutoAction last = AutoAction.SelfUse;
+            foreach (Day day in days)
+            {
+                double cost = 0;
+                for (int half = 0; half < 48; half++)
+                {
+                    DateTimeOffset at = new DateTimeOffset(day.Date.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero).AddMinutes(30 * half);
+                    List<AutoSlot> slots = [];
+                    DateTimeOffset end = new DateTimeOffset(day.Date.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero).AddDays(2);
+                    for (DateTimeOffset t = at; t < end; t = t.AddMinutes(30))
+                    {
+                        slots.Add(Priced(SlotAt(byDate, t, knowledge, at, new SlotRule.Free()), flux));
+                    }
+
+                    IReadOnlyList<AutoSlot> planned = variant.MorningSelfUse
+                        ? AutoPlanner.WithMorningSelfUse(slots, h => best[day.Date][h], TimeZoneInfo.Utc)
+                        : slots;
+                    last = AutoPlanner.Plan(planned, b, soc, last).First?.Action ?? AutoAction.SelfUse;
+
+                    AutoSlot first = AutoPlanner.WithTopUpCaps(planned, b)[0];
+                    AutoSlot actual = Priced(SlotAt(byDate, at, Knowledge.Actual, at, new SlotRule.Free()), flux)
+                        with { ChargeCapKwh = first.ChargeCapKwh, RunFromBattery = first.RunFromBattery };
+                    AutoAction carriedOut = variant.HoldTakesSun && last == AutoAction.Hold && actual.SolarKwh > actual.LoadKwh ? AutoAction.SelfUse : last;
+                    (AutoAction action, double socEnd, double import, double export, double clipped, double pence) =
+                        AutoPlanner.Execute(actual, b, soc, carriedOut);
+                    if (action == AutoAction.Charge && actual.ImportPence > (flux ? 16 : 8))
+                    {
+                        total.DearCharge += Math.Max(0, socEnd - soc);
+                    }
+
+                    total.Import += import;
+                    total.Export += export;
+                    total.Clipped += clipped;
+                    total.Discharged += Math.Max(0, soc - socEnd);
+                    cost += pence;
+                    soc = socEnd;
+                }
+
+                total.Cost += cost;
+                total.Days.Add((day.Date, cost, day.Solar.Sum()));
+            }
+
+            total.SocEnd = soc;
+            results[v] = total;
+        });
+
+        // Sunny and dull are the top and bottom third of the days by the solar they really had.
+        double[] solar = [.. days.Select(d => d.Solar.Sum()).Order()];
+        double dull = solar[solar.Length / 3];
+        double sunny = solar[solar.Length * 2 / 3];
+        Console.WriteLine($"{days.Count} days, {tariff}, {battery.CapacityKwh} kWh, {knowledge}. Income = exports less imports. " +
+            $"Sunny > {sunny:F1} kWh a day, dull < {dull:F1}; cold = November to mid March.");
+        for (int v = 0; v < variants.Length; v++)
+        {
+            VariantResult r = results[v];
+            double Gain(Func<(DateOnly Date, double Cost, double Solar), bool> which) =>
+                (results[0].Days.Where(which).Sum(d => d.Cost) - r.Days.Where(which).Sum(d => d.Cost)) / 100;
+            Console.WriteLine($"RESULT | {variants[v].Name,-38} | income £{-r.Cost / 100,8:F2} | vs off £{(results[0].Cost - r.Cost) / 100,6:F2} " +
+                $"(sunny {Gain(d => d.Solar > sunny),6:F2}, dull {Gain(d => d.Solar < dull),6:F2}, cold {Gain(d => d.Date.Month >= 11 || d.Date.Month < 3 || (d.Date.Month == 3 && d.Date.Day <= 15)),6:F2}) " +
+                $"| solar lost {r.Clipped,6:F1} | cycles {r.Discharged / battery.CapacityKwh,4:F0} | import {r.Import,6:F0} export {r.Export,6:F0} | charged above cheapest {r.DearCharge,6:F1} kWh | left at end {r.SocEnd,4:F1} kWh");
+        }
+    }
+
+    /// <summary>The slot at the tariff compared: Intelligent Octopus Go as it comes, or Flux's three rates by time of day.</summary>
+    private static AutoSlot Priced(AutoSlot slot, bool flux) => !flux ? slot : slot.Start.Hour switch
+    {
+        >= 2 and < 5 => slot with { ImportPence = 15.473, ExportPence = 4.5162 },
+        >= 16 and < 19 => slot with { ImportPence = 35.7813, ExportPence = 29.0119 },
+        _ => slot with { ImportPence = 25.6271, ExportPence = 10.6377 },
+    };
+
     private static string SourcePath([System.Runtime.CompilerServices.CallerFilePath] string path = "") => path;
 
     /// <summary>The owner's rules on 2026-12-01: charge to 100% 23:30–05:30, export to 95% to 08:00, 85% to 18:00, then down to 30% by 23:30.</summary>
