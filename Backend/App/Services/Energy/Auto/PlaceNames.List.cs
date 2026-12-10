@@ -2,16 +2,16 @@ namespace HomeAssistant.Services.Energy.Auto;
 
 internal static partial class PlaceNames
 {
-    // Town and city centres, to two decimal places, from GeoNames (CC BY 4.0, geonames.org) as returned by Open-Meteo's
-    // name search on 2026-12-10. The UK's towns first, then cities elsewhere so that a home location left in another country
-    // (Home Assistant's default is Amsterdam) is named.
+    // Made by tools/places/make-place-list.cjs: do not edit by hand. Town and city centres to two decimal places, from
+    // GeoNames (CC BY 4.0, geonames.org) through Open-Meteo's name search. The UK's towns first, then cities elsewhere so that a home
+    // location left in another country (Home Assistant's default is Amsterdam) is named.
     private static readonly (string Name, double Latitude, double Longitude)[] Places =
     [
         ("Aberdeen", 57.14, -2.10), ("Aberystwyth", 52.42, -4.08), ("Alnwick", 55.41, -1.71), ("Andover", 51.21, -1.49),
         ("Ashford", 51.15, 0.87), ("Aylesbury", 51.82, -0.81), ("Ayr", 55.46, -4.63), ("Banbury", 52.06, -1.34),
-        ("Bangor", 54.66, -5.67), ("Barnsley", 53.55, -1.48), ("Barnstaple", 51.08, -4.06), ("Barrow-in-Furness", 54.11, -3.23),
-        ("Basildon", 51.57, 0.46), ("Basingstoke", 51.26, -1.09), ("Bath", 51.38, -2.36), ("Bedford", 52.13, -0.47),
-        ("Belfast", 54.60, -5.93), ("Berwick-upon-Tweed", 55.77, -2.01), ("Beverley", 53.85, -0.42),
+        ("Bangor", 54.66, -5.67), ("Bangor", 53.23, -4.13), ("Barnsley", 53.55, -1.48), ("Barnstaple", 51.08, -4.06),
+        ("Barrow-in-Furness", 54.11, -3.23), ("Basildon", 51.57, 0.46), ("Basingstoke", 51.26, -1.09), ("Bath", 51.38, -2.36),
+        ("Bedford", 52.13, -0.47), ("Belfast", 54.60, -5.93), ("Berwick-upon-Tweed", 55.77, -2.01), ("Beverley", 53.85, -0.42),
         ("Birmingham", 52.48, -1.90), ("Blackburn", 53.75, -2.48), ("Blackpool", 53.82, -3.05), ("Bodmin", 50.47, -4.72),
         ("Bolton", 53.58, -2.43), ("Boston", 52.98, -0.03), ("Bournemouth", 50.72, -1.88), ("Bradford", 53.79, -1.75),
         ("Braintree", 51.88, 0.55), ("Brecon", 51.95, -3.39), ("Bridgend", 51.51, -3.58), ("Bridgwater", 51.13, -3.00),
@@ -42,8 +42,8 @@ internal static partial class PlaceNames
         ("Malton", 54.14, -0.80), ("Malvern", 52.11, -2.32), ("Mansfield", 53.13, -1.20), ("Margate", 51.38, 1.39),
         ("Market Harborough", 52.48, -0.92), ("Middlesbrough", 54.58, -1.23), ("Milton Keynes", 52.04, -0.76),
         ("Morpeth", 55.17, -1.69), ("Newark-on-Trent", 53.07, -0.82), ("Newbury", 51.40, -1.32),
-        ("Newcastle upon Tyne", 54.97, -1.61), ("Newport", 51.59, -3.00), ("Newquay", 50.42, -5.07), ("Newry", 54.18, -6.34),
-        ("Newton Abbot", 50.53, -3.61), ("Northallerton", 54.34, -1.43), ("Northampton", 52.25, -0.88),
+        ("Newcastle upon Tyne", 54.97, -1.61), ("Newport", 51.59, -3.00), ("Newport", 50.70, -1.29), ("Newquay", 50.42, -5.07),
+        ("Newry", 54.18, -6.34), ("Newton Abbot", 50.53, -3.61), ("Northallerton", 54.34, -1.43), ("Northampton", 52.25, -0.88),
         ("Norwich", 52.63, 1.30), ("Nottingham", 52.95, -1.15), ("Nuneaton", 52.52, -1.47), ("Oban", 56.42, -5.47),
         ("Omagh", 54.60, -7.30), ("Oswestry", 52.86, -3.05), ("Oxford", 51.75, -1.26), ("Paisley", 55.83, -4.43),
         ("Penrith", 54.67, -2.76), ("Penzance", 50.12, -5.54), ("Perth", 56.40, -3.43), ("Peterborough", 52.57, -0.25),

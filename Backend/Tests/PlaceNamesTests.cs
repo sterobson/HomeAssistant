@@ -3,6 +3,7 @@ using HomeAssistant.Shared.Energy;
 using Shouldly;
 using System;
 using System.Collections.Generic;
+using System.Text.Json;
 
 namespace HomeAssistant.Tests;
 
@@ -62,5 +63,24 @@ public sealed class PlaceNamesTests
         weather.Used.ShouldBeFalse();
         weather.Place.ShouldBeNull();
         weather.Area.ShouldBeNull();
+    }
+
+    [TestMethod]
+    public void BothBangors_AreKnown()
+    {
+        PlaceNames.Nearest(53.23, -4.13).ShouldBe("Bangor");
+        PlaceNames.Nearest(54.66, -5.67).ShouldBe("Bangor");
+    }
+
+    /// <summary>The page tells "no forecast" from "not reported" by <c>used: false</c>, so no serialiser may drop it.</summary>
+    [TestMethod]
+    public void NoForecast_IsStillSaidOnTheWire()
+    {
+        // The options the app posts the plan with; the Functions app's are camel case too and, like these, drop nothing.
+        JsonSerializerOptions options = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+
+        string json = JsonSerializer.Serialize(new BatteryPlanDto { Weather = PlaceNames.Describe(null) }, options);
+
+        json.ShouldContain("\"weather\":{\"used\":false,\"place\":null,\"area\":null}");
     }
 }

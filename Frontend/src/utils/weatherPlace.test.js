@@ -19,7 +19,8 @@ describe('weather place', () => {
   })
 
   it('says when no weather was used', () => {
-    const weather = from({ used: false })
+    // As the app and the Functions app serialise it
+    const weather = from({ used: false, place: null, area: null })
 
     expect(weatherPlaceLabel(weather)).toBe('Weather: no forecast in use')
     expect(weatherPlaceSentence(weather)).toContain('no weather forecast')
