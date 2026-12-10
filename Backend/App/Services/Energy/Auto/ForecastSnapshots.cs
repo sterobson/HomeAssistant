@@ -57,7 +57,8 @@ internal static class ForecastSnapshots
     /// The snapshot of one local day from a projection's hourly points, or null when none of its hours is both on that day
     /// and wholly after <paramref name="madeAt"/>. Points are copied as they are, in order.
     /// </summary>
-    internal static ForecastSnapshotDto? Build(DateOnly day, IEnumerable<BatteryProjectionPointDto> points, DateTimeOffset madeAt, TimeZoneInfo timeZone)
+    internal static ForecastSnapshotDto? Build(DateOnly day, IEnumerable<BatteryProjectionPointDto> points, DateTimeOffset madeAt, TimeZoneInfo timeZone,
+        SunlightFetch? sunlight = null)
     {
         List<BatteryProjectionPointDto> inDay = [];
         foreach (BatteryProjectionPointDto point in points)
@@ -85,6 +86,43 @@ internal static class ForecastSnapshots
             Date = DateKey(day),
             MadeAt = madeAt.UtcDateTime.ToString("O"),
             Points = [.. inDay.OrderBy(p => p.At, StringComparer.Ordinal)],
+            Sunlight = SunlightFor(day, sunlight, madeAt, timeZone),
+        };
+    }
+
+    /// <summary>
+    /// The part of a sunlight read that the day's solar was worked out from: the past week before the forecast was made (what
+    /// the recent solar is measured against) through to the end of <paramref name="day"/>. Null when it has none of those hours.
+    /// </summary>
+    internal static ForecastSunlightDto? SunlightFor(DateOnly day, SunlightFetch? fetch, DateTimeOffset madeAt, TimeZoneInfo timeZone)
+    {
+        if (fetch == null)
+        {
+            return null;
+        }
+
+        DateOnly madeOn = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(madeAt, timeZone).DateTime);
+        DateTime from = TimeZoneInfo.ConvertTimeToUtc(madeOn.AddDays(-7).ToDateTime(TimeOnly.MinValue), timeZone);
+        DateTime to = TimeZoneInfo.ConvertTimeToUtc(day.AddDays(1).ToDateTime(TimeOnly.MinValue), timeZone);
+        List<DateTime> held = [.. fetch.Hours.Keys.Where(h => h >= from && h < to).Order()];
+        if (held.Count == 0)
+        {
+            return null;
+        }
+
+        List<double?> values = [];
+        for (DateTime hour = held[0]; hour <= held[^1]; hour = hour.AddHours(1))
+        {
+            values.Add(fetch.Hours.TryGetValue(hour, out double value) ? value : null);
+        }
+
+        return new ForecastSunlightDto
+        {
+            FetchedAt = fetch.FetchedAt.UtcDateTime.ToString("O"),
+            Latitude = fetch.Latitude,
+            Longitude = fetch.Longitude,
+            From = DateTime.SpecifyKind(held[0], DateTimeKind.Utc).ToString("O"),
+            Wm2 = values,
         };
     }
 }

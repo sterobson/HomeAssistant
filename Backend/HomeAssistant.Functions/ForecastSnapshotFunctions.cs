@@ -33,6 +33,7 @@ public class ForecastSnapshotFunctions
     /// <summary>
     /// GET /api/battery-forecast-snapshots?houseId=...&amp;date=yyyy-MM-dd for one day (204 if none was kept), or
     /// &amp;from=yyyy-MM-dd&amp;to=yyyy-MM-dd for a range of at most 62 days: { snapshots: [{ date, madeAt, points }] }.
+    /// One day with &amp;sunlight=true also gives the sunlight figures the day was forecast from (never the location).
     /// </summary>
     [Function("GetForecastSnapshots")]
     public async Task<IActionResult> GetForecastSnapshots(
@@ -57,7 +58,9 @@ public class ForecastSnapshotFunctions
                     return new BadRequestObjectResult(new { error = "date must be yyyy-MM-dd" });
                 }
 
-                ForecastSnapshotDto? snapshot = await _storage.GetDayAsync(houseId, date);
+                bool withSunlight = req.Query.TryGetValue("sunlight", out StringValues sunlightValue)
+                    && string.Equals(sunlightValue.ToString(), "true", StringComparison.OrdinalIgnoreCase);
+                ForecastSnapshotDto? snapshot = await _storage.GetDayAsync(houseId, date, withSunlight);
                 return snapshot == null ? new NoContentResult() : new OkObjectResult(snapshot);
             }
 

@@ -37,7 +37,7 @@ public record AutoPlanRequest(DateTimeOffset Now, double SocPercent, AutoAction?
 /// published so the page can draw them before the stored prices gain the dip. Null when there are none.
 /// </summary>
 public record AutoProjection(IReadOnlyList<AutoSlot> Slots, AutoPlan Plan, DateTimeOffset MadeAt, IReadOnlyList<double>? CarKwh = null,
-    IReadOnlyList<DispatchPriceDto>? DispatchPrices = null);
+    IReadOnlyList<DispatchPriceDto>? DispatchPrices = null, SunlightFetch? Sunlight = null);
 
 public interface IAutoPlanService
 {
@@ -150,6 +150,9 @@ internal class AutoPlanService : IAutoPlanService
     private DateTimeOffset _historyReadAt = DateTimeOffset.MinValue;
     private DateTimeOffset _plannedAt = DateTimeOffset.MinValue;
     private DateTimeOffset _projectedAt = DateTimeOffset.MinValue;
+
+    // The sunlight read the last slots were built from, kept with the day's prediction. Written and read under the lock.
+    private SunlightFetch? _slotSunlight;
 
     // The newest request the controller made for the projection, which a "what if?" re-plans from. Kept apart from the
     // live projection's own fields so a scenario can never disturb them.
@@ -307,7 +310,7 @@ internal class AutoPlanService : IAutoPlanService
             }
 
             AutoPlan plan = await PlanOnLargeStackAsync(slots, BatteryFor(request, factors), request.CapacityKwh * request.SocPercent / 100, request.CurrentAction, zone);
-            LatestProjection = new AutoProjection(slots, plan, request.Now, carKwh, dispatchPrices.Count > 0 ? dispatchPrices : null);
+            LatestProjection = new AutoProjection(slots, plan, request.Now, carKwh, dispatchPrices.Count > 0 ? dispatchPrices : null, _slotSunlight);
             return LatestProjection;
         }
         catch (Exception ex)
@@ -325,7 +328,8 @@ internal class AutoPlanService : IAutoPlanService
     private static AutoBattery BatteryFor(AutoPlanRequest request, ForecastFactors factors) =>
         new(request.CapacityKwh, request.CapacityKwh * request.FloorPercent / 100, request.ChargeKw, request.DischargeKw, request.ExportLimitW / 1000,
             SolarMargin: 1, LoadMargin: factors.Use,
-            TargetKwh: request.TargetPercent is { } target && target > request.FloorPercent ? request.CapacityKwh * target / 100 : 0);
+            TargetKwh: request.TargetPercent is { } target && target > request.FloorPercent ? request.CapacityKwh * target / 100 : 0,
+            LimitThinTopUps: AutoPlanner.LimitThinTopUps);
 
     /// <summary>
     /// The factors to plan with now: the tuned ones, or the constants when tuning is off, unreadable or has too little to go
@@ -369,6 +373,7 @@ internal class AutoPlanService : IAutoPlanService
 
         IReadOnlyDictionary<DateTime, double>? sunlightUtc = await _sunlight.GetAsync(CancellationToken.None);
         Dictionary<DateTime, double> sunlight = sunlightUtc?.ToDictionary(kv => TimeZoneInfo.ConvertTimeFromUtc(kv.Key, zone), kv => kv.Value) ?? [];
+        _slotSunlight = sunlightUtc == null ? null : _sunlight.LastFetch;
 
         // Only the projection looks at when the owner expects the car to charge: the plan the controller follows is left as it was.
         IReadOnlyList<ExpectedCarChargeDto>? expectedCar = includeExpectedCar ? await ReadExpectedCarChargingAsync() : null;
@@ -716,6 +721,12 @@ internal class AutoPlanService : IAutoPlanService
                 ExportTrimKw: exportTrimKw, PowerDown: powerDown, FreeImportKwh: freeImportKwh, PowerUp: powerUp));
             carKwhBySlot.Add(expectedKwh);
             start = next;
+        }
+
+        if (AutoPlanner.MorningSelfUse)
+        {
+            // The best each hour has done on the recorded days: what says when the sun is up, whatever the forecast says.
+            return ([.. AutoPlanner.WithMorningSelfUse(slots, hour => pastSolar.Values.Select(day => day[hour] ?? 0).DefaultIfEmpty(0).Max(), zone)], carKwhBySlot);
         }
 
         return (slots, carKwhBySlot);

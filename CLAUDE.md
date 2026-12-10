@@ -674,6 +674,39 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
     margin, time margin, taper and forecast draw added on 2026-12-03 (see the bullet above), a reserve/hold/charge overlay on the zone rules rather than a
     price. Unifying them would mean making the Auto planner decide inside zones whose rules it must obey, and replacing the reserve and hold lines on the
     chart and the decision records; proposed to the owner rather than done.
+- **Two planner rules built, replayed over nine months and left switched off** (2026-12-10; `AutoPlanner.LimitThinTopUps` and
+  `AutoPlanner.MorningSelfUse`, both `false`; not deployed).
+  - **Why the plan buys at 25.6p to sell at 29.0p on Flux** (about 0.6p a kWh after losses): the 8p rule judges the *export*
+    half hour against the cheapest import at or before it (29.0p against the 15.5p night clears it), never the price actually
+    paid, and the 2026-12-01 rule applies only where import is under export.
+  - **`LimitThinTopUps`** (`WithTopUpCaps`): above the cheapest rate, with no export paying 8p over *that* price, grid charging
+    stops at what later, dearer half hours will need from the battery (not use at the same price). Tests: `ThinTopUpTests`.
+  - **`MorningSelfUse`** (`WithMorningSelfUse`): from the end of the night rate until the best of the recent days' sun would
+    cover the house (noon at the latest), a battery above its target covers the house instead of holding or buying. Not before
+    a VPP event or on one price all day. Tests: `MorningSelfUseTests`.
+  - **Replay** (`AutoReplay.CompareRules`; owner March to November 2026, the second house 10 March to 9 December; the next 6
+    hours' forecasts refreshed unless said; change in income against both off; the owner's "off" row matches the earlier
+    baseline):
+
+    | Data and tariff | Both off | Top-up limit | Morning self-use | Both |
+    |---|---|---|---|---|
+    | Owner, Intelligent Go (274 days) | £646.56 | £0.00 | -£0.01 | -£0.01 |
+    | Second house, Flux (272 days) | £708.41 | -£1.57 | +£0.79 | -£0.84 |
+    | The same, day-ahead forecasts only | £707.78 | -£2.35 | +£0.39 | -£2.04 |
+    | Owner's data on Flux prices (274 days) | £823.61 | -£0.03 | +£0.32 | -£0.02 |
+
+  - **Neither changes the solar lost** (277.6, 0, 0 and 189.4 kWh). Cycles: the limit takes 235 to 222 on the second house
+    (236 to 220 day-ahead; 189 to 187 on the owner's data on Flux, 260 unchanged on Go), morning self-use adds at most 1.
+    On the second house's 1-9 December alone every change is within 12p.
+  - **Why off:** the limit gives up the thin profit it was asked to stop (about 216 kWh less imported for £1.57 less income).
+    Morning self-use gains under £1 and saves no solar. **The owner's call on the limit:** it saves 13 to 16 cycles (about
+    195-240 kWh of discharge), roughly £7 to £22 at the 3.5-9p wear estimate the planner does not currently count.
+  - **A tried idea not to build:** letting a holding battery take surplus sun (it would need the controller to watch live
+    readings) lost £11.53 on the owner's Go data and £7.43 on Flux prices, from solar clipped later in the day; it gained
+    under 50p on the second house.
+  - **Not covered:** January and February (nothing recorded, and the hardest case for the morning rule), most of December,
+    the car, VPP events and Octoplus sessions. The second house is replayed with York-area sunlight (as if its home location were right),
+    an assumed 7.6 kW export limit (its history shows 6.2 kWh exported in an hour), and one set of Flux rates for all months.
 - **The page draws a planned smart charge's price before the stored prices have it** (owner, 2026-12-03: "why no dip for the car charge
   the plan already prices at 7.6p?"; built, committed, **not deployed**). `AutoPlanService.BuildSlotsWithCar` prices a slot a
   planned dispatch overlaps at the cheapest import (`import = Math.Min(import, cheapest)`) **only once that dispatch is under way or starts
@@ -1332,6 +1365,15 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   `select.solax_inverter_lock_state` (a fixed ID, `SolaxInverter.LockStateEntityId`) is watched too: `Locked` warns once and
   is published, with the revert state, as `inverter` on `battery-plan` (`InverterStatusDto`; null when fine), which the
   battery page shows as a warning. Tests: `InverterObedienceTests`.
+- **Each day's prediction keeps the sunlight it was forecast from** (owner, 2026-12-10; built, tested with fakes, **not
+  deployed, never written to real storage**). `OpenMeteoClient.LastFetch` is the read behind its cache (figures, when, and the
+  location as sent, two decimals); the projection carries it (`AutoProjection.Sunlight`) and the day's snapshot stores the
+  hours from a week before it was made to the end of the day (`ForecastSnapshots.SunlightFor`, `ForecastSunlightDto`), in the
+  `SunlightJson` column. **The location stays in table storage**: no endpoint returns it, since the house ID is the only
+  credential. It came from a bad week of solar forecasts on a house that could not be traced from what was stored; that
+  house's `zone.home` turned out to be the default (central Amsterdam), very likely the cause (HOME-ASSISTANT.md
+  gotcha 67). The shared DTO is linked into Functions: **deploy Functions first**,
+  or that day's row is written without the sunlight and kept. Nothing yet warns of a default or missing location.
 - **Forecast vs actual** (owner request, 2026-12-02; built, not deployed): the live projection is overwritten every
   15 minutes, so [ForecastSnapshots](Backend/App/Services/Energy/Auto/ForecastSnapshots.cs) (pure) keeps the prediction
   for each local day. `BatteryControlService.StoreForecastSnapshotsIfDue` runs after each projection refresh and uploads,

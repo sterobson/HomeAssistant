@@ -79,10 +79,15 @@ public abstract record SlotRule
 /// <param name="PowerUp">A Power Up the house has joined covers this slot: import is paid back at the import rate, and export loses as much.</param>
 /// <param name="ReserveKwh">Energy the battery must still be able to give in this slot beyond the forecast (the margin on a VPP event,
 /// <see cref="AutoPlanner.WithVppMargin"/>, 2026-12-03): planned as extra use, never shown as use.</param>
+/// <param name="ChargeCapKwh">The most a grid charge may fill the battery to in this slot (<see cref="AutoPlanner.WithTopUpCaps"/>);
+/// null for no limit.</param>
+/// <param name="RunFromBattery">Between the night's cheap rate and the sun coming up: the battery covers the house to make room
+/// for solar (<see cref="AutoPlanner.WithMorningSelfUse"/>).</param>
 public record AutoSlot(DateTimeOffset Start, double Hours, double ImportPence, double ExportPence, double SolarKwh, double LoadKwh,
     bool IsVppExport, bool CarCharging, SlotRule Rule, double BoostKwh = 0, double BoostTotalKwh = 0, double ReserveKwh = 0,
     bool CarPaused = false, bool OctopusDispatch = false, bool CarAbsorbsExport = false, double ExportTrimKw = 0,
-    PowerDownWindow? PowerDown = null, double FreeImportKwh = 0, PowerUpWindow? PowerUp = null);
+    PowerDownWindow? PowerDown = null, double FreeImportKwh = 0, PowerUpWindow? PowerUp = null, double? ChargeCapKwh = null,
+    bool RunFromBattery = false);
 
 /// <param name="SolarMargin">Forecast solar is planned as this share of itself.</param>
 /// <param name="LoadMargin">Forecast use is planned as this share of itself.</param>
@@ -112,11 +117,13 @@ public record AutoSlot(DateTimeOffset Start, double Hours, double ImportPence, d
 /// more than <see cref="AutoPlanner.BelowTargetPenalty"/> a kWh, and it never exports, feeds in first or feeds the car. 0, or anything at or under
 /// <paramref name="FloorKwh"/>, means there is no band between them and the floor is the target, exactly as before.
 /// </param>
+/// <param name="LimitThinTopUps">Above the cheapest rate, buy no more than the house needs unless selling it clears
+/// <paramref name="MinArbitrageProfitPence"/> (<see cref="AutoPlanner.WithTopUpCaps"/>).</param>
 public record AutoBattery(double CapacityKwh, double FloorKwh, double ChargeKw, double DischargeKw, double ExportLimitKw,
     double ChargeEfficiency = 0.95, double DischargeEfficiency = 0.95,
     double SolarMargin = AutoPlanner.SolarMargin, double LoadMargin = AutoPlanner.LoadMargin, bool NoArbitrageAllDay = false,
     double WearPencePerKwh = AutoPlanner.WearPencePerKwh, double MinArbitrageProfitPence = AutoPlanner.MinArbitrageProfitPence,
-    double EveningReserveFraction = AutoPlanner.EveningReserveFraction, double TargetKwh = 0);
+    double EveningReserveFraction = AutoPlanner.EveningReserveFraction, double TargetKwh = 0, bool LimitThinTopUps = false);
 
 public record PlannedSlot(DateTimeOffset Start, double Hours, AutoAction Action, double SocStartKwh, double SocEndKwh, double SolarKwh,
     double LoadKwh, double ImportKwh, double ExportKwh, double ClippedKwh, double CostPence, string Reason);
@@ -210,6 +217,12 @@ public static class AutoPlanner
             exportMargin == double.MinValue ? 0 : exportMargin + BelowTargetMarginPence);
     }
 
+    /// <summary>Whether the app's planner limits thin top-ups (<see cref="WithTopUpCaps"/>).</summary>
+    public static readonly bool LimitThinTopUps = false;
+
+    /// <summary>Whether the app's planner runs the house from the battery until the sun is up (<see cref="WithMorningSelfUse"/>).</summary>
+    public static readonly bool MorningSelfUse = false;
+
     /// <summary>A small cost for changing action, so near-ties do not flip the inverter back and forth.</summary>
     public const double SwitchPence = 0.3;
 
@@ -293,7 +306,7 @@ public static class AutoPlanner
     {
         // The epsilon matters: 20.4 / 0.1 is 203.99999999999997 in doubles, so without it the top step was 20.3 kWh and a full
         // battery (20.4) was clamped to it, its last 0.1 kWh invisible to the plan (a hold looked the same as self-use there).
-        slots = WithVppMargin(slots, battery);
+        slots = WithTopUpCaps(WithVppMargin(slots, battery), battery);
         int levels = (int)Math.Floor((battery.CapacityKwh / StepKwh) + 1e-9) + 1;
         int floorLevel = (int)Math.Ceiling(battery.FloorKwh / StepKwh - 1e-9);
         int n = slots.Count;
@@ -462,6 +475,143 @@ public static class AutoPlanner
         return result ?? slots;
     }
 
+    /// <summary>Import prices within this of the plan's cheapest count as the cheapest rate.</summary>
+    private const double CheapRateTolerancePence = 0.5;
+
+    /// <summary>
+    /// Limits what is bought above the cheapest rate (<see cref="AutoBattery.LimitThinTopUps"/>). The 8p rule
+    /// (<see cref="ArbitrageAllowed"/>) judges the half hour exported in, against the cheapest price before it, so once the
+    /// evening peak counted as a good export the plan bought at any price that made even a fraction of a penny: 25.6p to sell at
+    /// 29.0p on a nearly full battery (0.6p a kWh), on 2026-12-09. So in a free slot above the cheapest rate, where nothing
+    /// later pays <see cref="AutoBattery.MinArbitrageProfitPence"/> over this slot's own price after the losses, a grid charge
+    /// stops at what the house will need from the battery: its later use in half hours dear enough to repay the losses of
+    /// buying now (not use at this same price), less the sun, less what half hours cheaper than this one could still put in.
+    /// The cheapest rate itself is not limited.
+    /// </summary>
+    internal static IReadOnlyList<AutoSlot> WithTopUpCaps(IReadOnlyList<AutoSlot> slots, AutoBattery battery)
+    {
+        if (!battery.LimitThinTopUps || slots.Count == 0)
+        {
+            return slots;
+        }
+
+        double cheapest = slots.Min(s => s.ImportPence);
+        double roundTrip = battery.ChargeEfficiency * battery.DischargeEfficiency;
+        double keep = Math.Max(battery.FloorKwh, battery.TargetKwh);
+        List<AutoSlot> result = [.. slots];
+        for (int t = 0; t < slots.Count; t++)
+        {
+            AutoSlot slot = slots[t];
+            if (!IsFreeSlot(slot) || slot.ImportPence <= cheapest + CheapRateTolerancePence || slot.FreeImportKwh > 0 || slot.PowerUp != null)
+            {
+                continue;
+            }
+
+            bool paysToSell = false;
+            for (int j = t + 1; j < slots.Count && !paysToSell; j++)
+            {
+                double worth = slots[j].ExportPence + (slots[j].IsVppExport ? VppPencePerKwh : slots[j].PowerDown?.PencePerKwh ?? 0);
+                paysToSell = worth - (slot.ImportPence / roundTrip) >= battery.MinArbitrageProfitPence;
+            }
+
+            if (paysToSell)
+            {
+                continue;
+            }
+
+            // What the battery must hold after this slot, worked back from the end of the plan.
+            double need = 0;
+            for (int j = slots.Count - 1; j > t; j--)
+            {
+                AutoSlot later = slots[j];
+                double net = (later.LoadKwh * battery.LoadMargin) + later.ReserveKwh - (later.SolarKwh * battery.SolarMargin);
+
+                // Use counts only where it costs enough more than now to repay the losses of buying ahead for it. At this price,
+                // or near it, it may as well be bought when it is used.
+                bool worthBuyingFor = (later.ImportPence + (later.PowerDown?.PencePerKwh ?? 0)) * roundTrip > slot.ImportPence;
+                double draw = net <= 0 ? net * battery.ChargeEfficiency
+                    : later.CarCharging || !worthBuyingFor ? 0
+                    : net / battery.DischargeEfficiency;
+                double refill = later.ImportPence < slot.ImportPence - CheapRateTolerancePence
+                    ? battery.ChargeKw * later.Hours * battery.ChargeEfficiency
+                    : 0;
+                // Never more than the battery can hold above its target: a longer shortfall cannot be bought for ahead of it, and
+                // carried back through a cheap night it would justify a top-up the day before.
+                need = Math.Clamp(need + draw - refill, 0, Math.Max(0, battery.CapacityKwh - keep));
+            }
+
+            result[t] = slot with { ChargeCapKwh = Math.Min(battery.CapacityKwh, keep + need) };
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Marks the half hours between the night's cheap rate ending and the sun coming up, in which a battery above its target
+    /// covers the house (<see cref="AutoSlot.RunFromBattery"/>): no holding or buying, so the morning's sun has somewhere to go
+    /// even when it was forecast too low. The sun counts as up from the first half hour in which the best of the recent days
+    /// (<paramref name="bestSolarKwhPerHour"/>, by local hour) would cover the house, not from the forecast, which is the thing
+    /// being allowed for; and never later than noon. Nothing is marked on a tariff with no night rate, or with a VPP export
+    /// event within a day (it must be bought for).
+    /// </summary>
+    public static IReadOnlyList<AutoSlot> WithMorningSelfUse(IReadOnlyList<AutoSlot> slots, Func<int, double> bestSolarKwhPerHour, TimeZoneInfo zone)
+    {
+        if (slots.Count == 0)
+        {
+            return slots;
+        }
+
+        double cheapest = slots.Min(s => s.ImportPence);
+        if (slots.Max(s => s.ImportPence) <= cheapest + CheapRateTolerancePence)
+        {
+            return slots;
+        }
+
+        DateTime Local(DateTimeOffset at) => TimeZoneInfo.ConvertTime(at, zone).DateTime;
+
+        // The time of day the night's cheap rate ends: the latest end, before noon, of a half hour at the cheapest price.
+        // A smart-charge dispatch is priced at the cheap rate but says nothing about when the night rate ends.
+        int nightEnds = slots.Where(s => !s.OctopusDispatch && s.ImportPence <= cheapest + CheapRateTolerancePence)
+            .Select(s => (int)Local(s.Start.AddHours(s.Hours)).TimeOfDay.TotalMinutes)
+            .Where(minutes => minutes > 0 && minutes <= MorningEndsMinutes)
+            .DefaultIfEmpty(-1)
+            .Max();
+        if (nightEnds < 0)
+        {
+            return slots;
+        }
+
+        HashSet<DateTime> sunUp = [];
+        List<AutoSlot> result = [.. slots];
+        for (int i = 0; i < slots.Count; i++)
+        {
+            AutoSlot slot = slots[i];
+            DateTime local = Local(slot.Start);
+            int minute = (int)local.TimeOfDay.TotalMinutes;
+            if (minute < nightEnds || minute >= MorningEndsMinutes || sunUp.Contains(local.Date))
+            {
+                continue;
+            }
+
+            if (bestSolarKwhPerHour(local.Hour) * slot.Hours >= slot.LoadKwh)
+            {
+                sunUp.Add(local.Date);
+                continue;
+            }
+
+            if (slot.ImportPence > cheapest + CheapRateTolerancePence
+                && !slots.Any(s => s.IsVppExport && s.Start >= slot.Start && s.Start - slot.Start <= VppPreparationHorizon))
+            {
+                result[i] = slot with { RunFromBattery = true };
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>Local noon, in minutes: the latest the morning is taken to last.</summary>
+    private const int MorningEndsMinutes = 12 * 60;
+
     /// <summary>
     /// What an action does to a slot whose solar and use are known (no planning margins), for replaying the past. The
     /// action is the one the slot's rule and the car allow, as on the real battery.
@@ -577,6 +727,21 @@ public static class AutoPlanner
     private static AutoAction[] Allowed(AutoSlot slot, double soc, AutoBattery battery)
     {
         AutoAction[] actions = AllowedByRules(slot, soc);
+
+        // Already holding what the house needs: nothing more is bought at this price (WithTopUpCaps).
+        if (slot.ChargeCapKwh is { } cap && soc >= cap - 1e-6)
+        {
+            AutoAction[] kept = [.. actions.Where(a => a != AutoAction.Charge)];
+            actions = kept.Length > 0 ? kept : [AutoAction.Hold];
+        }
+
+        // The morning, before the sun: a battery above its target covers the house rather than holding or buying (WithMorningSelfUse).
+        if (slot.RunFromBattery && IsFreeSlot(slot) && !slot.IsVppExport && !slot.CarCharging && slot.PowerDown == null
+            && slot.PowerUp == null && slot.FreeImportKwh <= 0 && soc > Math.Max(battery.FloorKwh, battery.TargetKwh) + 1e-6)
+        {
+            AutoAction[] kept = [.. actions.Where(a => a is AutoAction.SelfUse or AutoAction.Export)];
+            actions = kept.Length > 0 ? kept : actions;
+        }
 
         // In a joined Power Down nothing is bought that need not be (owner, 2026-12-08): no charging, and no feed-in first (which
         // grid-charges), unless the battery is down at its floor. The owner's own charge boost still wins.
@@ -723,6 +888,13 @@ public static class AutoPlanner
 
             case AutoAction.Charge:
                 toBattery = Math.Min(chargeMax, room);
+                if (slot.ChargeCapKwh is { } cap)
+                {
+                    // The grid fills it only to the cap; the sun's own excess still goes in past that.
+                    double toCap = Math.Max(0, (cap - soc) / b.ChargeEfficiency);
+                    toBattery = Math.Min(toBattery, Math.Max(toCap, Math.Max(0, net)));
+                }
+
                 double surplus = net - toBattery;
                 if (surplus >= 0)
                 {
@@ -1103,6 +1275,11 @@ public static class AutoPlanner
                     if (slot.CarAbsorbsExport && !slot.IsVppExport && slot.Rule is SlotRule.Free)
                     {
                         return "Self-use: the car is plugged in and its charger follows surplus, so an export would go into the car, not the grid";
+                    }
+
+                    if (slot.RunFromBattery && slot.Rule is SlotRule.Free)
+                    {
+                        return "Self-use: the battery covers the house until the sun is up, to make room for solar";
                     }
 
                     return slot.Rule is SlotRule.OwnerOverride { NoExport: true } noExport
