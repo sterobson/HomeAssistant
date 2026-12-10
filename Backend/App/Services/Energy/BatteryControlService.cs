@@ -2093,6 +2093,9 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             plan.Projection = ProjectionPoints.Hourly(projection, _homeBattery.BatteryCapacitykWh);
         }
 
+        // Where the projection's weather was for, by town name only, so a wrong home location shows on the page
+        plan.Weather = projection != null ? PlaceNames.Describe(projection.Sunlight) : null;
+
         // The planned smart charges the plan prices at the cheap rate, for the page's dashed "planned car charge" line
         plan.DispatchPrices = projection?.DispatchPrices is { Count: > 0 } dispatchPrices ? [.. dispatchPrices] : [];
 

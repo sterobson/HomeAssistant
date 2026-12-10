@@ -13,6 +13,7 @@ using Microsoft.Extensions.Logging;
 using NetDaemon.HassModel;
 using NSubstitute;
 using Shouldly;
+using System.Text.Json;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -573,6 +574,35 @@ public sealed class ProjectionTests
         await decisions.Received().PostPlanAsync("TEST", Arg.Is<BatteryPlanDto>(p =>
             p.Slots.Count == 0 && p.DispatchPrices.Count == 1 && p.DispatchPrices[0].ImportPence == 7.6
             && p.DispatchPrices[0].Start == stretch.Start && p.DispatchPrices[0].End == stretch.End));
+    }
+
+    [TestMethod]
+    public async Task ThePlan_NamesThePlaceTheWeatherWasFor_AndNeverItsCoordinates()
+    {
+        AutoProjection projection = TwoHourProjection() with
+        {
+            Sunlight = new SunlightFetch(new Dictionary<DateTime, double>(), new DateTimeOffset(2026, 12, 2, 12, 5, 0, TimeSpan.Zero), 52.37, 4.89)
+        };
+        (BatteryControlService sut, IBatteryDecisionApiClient decisions, _, _) = CreateController(projection, false, 15,
+            ManualZone(BatteryZoneAction.Import, 80, 60, 300));
+
+        await sut.SetBatteryState("unit test");
+
+        await decisions.Received().PostPlanAsync("TEST", Arg.Is<BatteryPlanDto>(p =>
+            p.Weather != null && p.Weather.Used && p.Weather.Place == "Amsterdam" && p.Weather.Area == null
+            && !JsonSerializer.Serialize(p, (JsonSerializerOptions?)null).Contains("52.37")));
+    }
+
+    [TestMethod]
+    public async Task WithNoWeatherBehindTheProjection_ThePlanSaysSo()
+    {
+        (BatteryControlService sut, IBatteryDecisionApiClient decisions, _, _) = CreateController(TwoHourProjection(), false, 15,
+            ManualZone(BatteryZoneAction.Import, 80, 60, 300));
+
+        await sut.SetBatteryState("unit test");
+
+        await decisions.Received().PostPlanAsync("TEST", Arg.Is<BatteryPlanDto>(p =>
+            p.Weather != null && !p.Weather.Used && p.Weather.Place == null && p.Weather.Area == null));
     }
 
     [TestMethod]
