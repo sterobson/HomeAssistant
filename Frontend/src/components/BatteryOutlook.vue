@@ -2,7 +2,7 @@
   <section class="outlook" aria-label="Next 7 days">
     <header class="outlook-header">
       <h3 class="outlook-title">Next 7 days</h3>
-      <span class="outlook-note">Predicted from the weather forecast, average use, prices and your battery rules. {{ carNote }}<template v-if="boostIncluded">{{ ' ' + boostNote }}</template><template v-if="isBars"> Today is what is left of it.</template> Tap a day to show it above.</span>
+      <span class="outlook-note">{{ weatherPlaceSentence(weather) }} average use, prices and your battery rules. {{ carNote }}<template v-if="boostIncluded">{{ ' ' + boostNote }}</template><template v-if="isBars"> Today is what is left of it.</template> Tap a day to show it above.</span>
     </header>
     <div class="outlook-chart" @chart-recreate="onChartRecreate">
       <Line v-if="!isBars" ref="lineChart" :key="`line-${chartKey}`" :data="chartData" :options="chartOptions" :plugins="[outlookBackdropPlugin]" />
@@ -49,6 +49,7 @@ import { chartPixelRatioGuard } from '../utils/chartPixelRatioGuard.js'
 import { registerChartTooltip, sharedTooltip } from '../utils/chartTooltip.js'
 import { BOOST_WORD, BOOST_WORD_PLURAL } from '../utils/boostWord.js'
 import { sessionName } from '../utils/octoplusSessions.js'
+import { weatherPlaceSentence } from '../utils/weatherPlace.js'
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, BarElement, Title, Tooltip, Filler, chartSizeDiagnostics, chartPixelRatioGuard)
 registerChartTooltip()
@@ -65,6 +66,8 @@ const { chartKey, onChartRecreate } = useChartRecreation()
 
 const props = defineProps({
   model: { type: Object, required: true },
+  // Where the weather forecast was for (utils/weatherPlace.js), null when not reported
+  weather: { type: Object, default: null },
   // 'battery' | 'energy' | 'cost'
   mode: { type: String, default: 'battery' },
   days: { type: Array, default: () => [] },

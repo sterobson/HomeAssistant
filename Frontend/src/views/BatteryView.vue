@@ -111,6 +111,8 @@
       <button v-if="outlook" class="outlook-toggle" :aria-expanded="showOutlook" @click="showOutlook = !showOutlook">
         {{ showOutlook ? 'Hide next 7 days' : 'Show next 7 days' }}
       </button>
+      <!-- The outlook says it itself when open; closed, which it is by default, this keeps the place in sight -->
+      <span v-if="outlook && !showOutlook" class="weather-place">{{ weatherPlaceLabel(weatherPlace) }}</span>
       <button class="outlook-toggle" :aria-expanded="showHealth" @click="showHealth = !showHealth">{{ showHealth ? 'Hide battery health' : 'Battery health' }}</button>
       <button class="outlook-toggle" @click="showCarModal = true">Expected car charging</button>
       <label class="car-pause-toggle" title="While an Axle export event runs, the app turns the car charger off so the battery's export reaches the grid, then turns it back on.">
@@ -135,7 +137,7 @@
       @retry="whatIf.retry()"
       @close="whatIf.panelOpen = false"
     />
-    <BatteryOutlook v-if="showOutlook && outlook && !isYearlyMode && !isMonthlyMode" :model="outlook" :mode="outlookMode" :days="outlookDays" :date-key="dateString" :price-bands="outlookCheapBands" @select-day="showDay" />
+    <BatteryOutlook v-if="showOutlook && outlook && !isYearlyMode && !isMonthlyMode" :model="outlook" :mode="outlookMode" :days="outlookDays" :date-key="dateString" :price-bands="outlookCheapBands" :weather="weatherPlace" @select-day="showDay" />
     <BatteryHealth v-if="showHealth && !isYearlyMode && !isMonthlyMode" @close="showHealth = false" />
 
     <div v-if="overlapError" class="overlap-toast">
@@ -232,6 +234,7 @@ import {
   VPP_ESTIMATE_NOTE
 } from '../utils/vppEvents.js'
 import { normaliseSessions, sessionBandsForDay, sessionLabel } from '../utils/octoplusSessions.js'
+import { normaliseWeatherPlace, weatherPlaceLabel } from '../utils/weatherPlace.js'
 import {
   decisionSegmentsForDay,
   decisionsQueryRange,
@@ -1027,6 +1030,8 @@ const plannedImportRuns = computed(() => dispatchRunsForDay(dispatchStretches.va
 // Octoplus sessions (the same response's `sessions`): pink bands on the day's chart and the overview, and a line above the
 // chart for each on the day shown (utils/octoplusSessions.js).
 const octoplusSessions = ref([])
+// The town whose weather the predictions were made from (the same response's `weather`, utils/weatherPlace.js)
+const weatherPlace = ref(null)
 const sessionBands = computed(() => sessionBandsForDay(octoplusSessions.value, dateString.value))
 const sessionNotices = computed(() => sessionBands.value.map(band => ({
   key: band.kind + band.start.toISOString(),
@@ -1047,6 +1052,7 @@ async function loadBatteryPlan() {
     forecastTuning.value = normaliseTuning(response)
     dispatchStretches.value = normaliseDispatchPrices(response)
     octoplusSessions.value = normaliseSessions(response)
+    weatherPlace.value = normaliseWeatherPlace(response)
   } catch {
     // Keep the plan already shown
   }
@@ -1580,6 +1586,12 @@ function handleDelete(ruleId) {
 .outlook-toggle:hover {
   color: var(--text-primary);
   background: var(--bg-tertiary);
+}
+
+.weather-place {
+  align-self: center;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
 }
 
 .car-pause-toggle {

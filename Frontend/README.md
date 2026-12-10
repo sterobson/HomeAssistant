@@ -630,6 +630,14 @@ The planned-actions strip does the same with `actionFirstHalf`/`actionSecondHalf
 "charge" until 12:00 (seen 2026-12-02). `normaliseProjection` keeps them as `halves` only when the two differ, and
 `plannedSegmentsForDay` cuts such an hour at :30 before merging. The hour's `action` is still what the outlook colours use.
 
+**Where the weather forecast was for** (owner, 2026-12-10; built, not deployed, seen against a stub API at 375x812 and
+1024 px wide). `GET battery-plan` carries `weather: { used, place, area }`, worked out by the house app so that a wrong home
+location is obvious. [utils/weatherPlace.js](src/utils/weatherPlace.js) words it (tested): "Weather: near York" beside "Show
+next 7 days" while the overview is closed (its default), and "Predicted from the weather forecast near York, ..." in the
+overview when open. With no town near, the location to 0.1° ("(no place name)"); with `used: false`, "no forecast in use";
+with no `weather` at all (an older app or Functions), "place not reported". The page never receives anything finer. At
+1024 px the extra words push the last button of the closed row onto a second line.
+
 **The 7-day projection and "Next 7 days"** (built 2026-12-02, backend not yet live). `GET battery-plan` also carries
 `projection`: one point per UTC hour from now to the end of the seventh day after today, from the same planner but
 **with or without an Auto zone** (then it is what the manual rules will do), over forecast solar, average use, prices,

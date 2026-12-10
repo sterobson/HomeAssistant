@@ -100,6 +100,29 @@ public class BatteryPlanDto
     /// Functions app, which stores it as it is: deploy it first or an older build drops the field.
     /// </summary>
     public List<OctoplusSessionDto> Sessions { get; set; } = [];
+
+    /// <summary>
+    /// Where the weather behind <see cref="Projection"/> was for (owner, 2026-12-10), so that a wrong home location shows on
+    /// the page. Null when not reported (an older app, or no projection yet). Linked into the Functions app, which stores it
+    /// as it is: deploy it first or an older build drops the field.
+    /// </summary>
+    public WeatherPlaceDto? Weather { get; set; }
+}
+
+/// <summary>
+/// The place whose weather forecast the planner used. Never anything finer than a town or 0.1°: anyone with the house ID
+/// can read it.
+/// </summary>
+public class WeatherPlaceDto
+{
+    /// <summary>False when no weather forecast was used and solar is the last week's average.</summary>
+    public bool Used { get; set; }
+
+    /// <summary>The nearest town to the location asked about; null when none is close enough to name it.</summary>
+    public string? Place { get; set; }
+
+    /// <summary>Only where there is no <see cref="Place"/>: the location to the nearest 0.1°, e.g. "56.9° N, 4.7° W".</summary>
+    public string? Area { get; set; }
 }
 
 /// <summary>One Octoplus session, for the battery page.</summary>

@@ -1365,6 +1365,20 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   `select.solax_inverter_lock_state` (a fixed ID, `SolaxInverter.LockStateEntityId`) is watched too: `Locked` warns once and
   is published, with the revert state, as `inverter` on `battery-plan` (`InverterStatusDto`; null when fine), which the
   battery page shows as a warning. Tests: `InverterObedienceTests`.
+- **The battery page names the place the weather forecast was for** (owner, 2026-12-10; built, tested with fakes, **not
+  deployed, not seen with a real house**), so a wrong `zone.home` is obvious. [PlaceNames](Backend/App/Services/Energy/Auto/PlaceNames.cs)
+  names the location Open-Meteo was asked about with the nearest town within 30 km from a list built into the app
+  (`PlaceNames.List.cs`: about 300 UK towns and world cities, so Home Assistant's Amsterdam default reads "Amsterdam"), and
+  `BatteryPlanDto.Weather` publishes only that name, or with none the location to the nearest 0.1°. **Never publish or log
+  anything finer: the page is readable with the house ID.** No reverse-geocoding service, on purpose: the location goes
+  nowhere new, there are no terms to follow, and Open-Meteo has no reverse lookup. The list's coordinates are GeoNames'
+  (CC BY 4.0), read through Open-Meteo's name search. It is a nearest town centre, so a house between two towns may be
+  named after either, and outside the UK only large cities are known. A corrected location shows within about two hours
+  (an hour's cache each in `LocationProvider` and the forecast; read from the code). Tests: `PlaceNamesTests`,
+  `ProjectionTests`. **Deploy Functions first** (an older one drops `weather` and the page says "place not reported"),
+  then the app on each house, then the website.
+  - **Not closed by this:** the uploaded entity list already includes the Sun integration's `sensor.sun_next_*` times,
+    from which the home location can be worked out to about a kilometre by anyone with the house ID (gotcha 67).
 - **Each day's prediction keeps the sunlight it was forecast from** (owner, 2026-12-10; built, tested with fakes, **not
   deployed, never written to real storage**). `OpenMeteoClient.LastFetch` is the read behind its cache (figures, when, and the
   location as sent, two decimals); the projection carries it (`AutoProjection.Sunlight`) and the day's snapshot stores the
