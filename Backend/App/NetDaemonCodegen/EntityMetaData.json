@@ -1398,6 +1398,11 @@
           "cSharpName": "OctopusEnergyA98d9d332OctoplusPowerDownEvents"
         },
         {
+          "id": "event.octopus_energy_a_98d9d332_octoplus_power_up_events",
+          "friendlyName": "Octoplus (A-98D9D332) Octoplus Power Up Events (A-98D9D332)",
+          "cSharpName": "OctopusEnergyA98d9d332OctoplusPowerUpEvents"
+        },
+        {
           "id": "event.octopus_energy_a_98d9d332_octoplus_saving_session_events",
           "friendlyName": "Octoplus (A-98D9D332) Octoplus Saving Session Events (A-98D9D332)",
           "cSharpName": "OctopusEnergyA98d9d332OctoplusSavingSessionEvents"
@@ -1553,6 +1558,11 @@
           "jsonName": "data",
           "cSharpName": "Data",
           "clrType": "System.Object"
+        },
+        {
+          "jsonName": "events",
+          "cSharpName": "Events",
+          "clrType": "System.Collections.Generic.IReadOnlyList\u00601[System.Object]"
         }
       ]
     },
@@ -3452,6 +3462,11 @@
           "cSharpName": "OctopusEnergyA98d9d332OctoplusWeekendHappyHours"
         },
         {
+          "id": "sensor.octopus_energy_a_98d9d332_power_up_data_last_retrieved",
+          "friendlyName": "Octoplus (A-98D9D332) Power Up Data Last Retrieved (A-98D9D332)",
+          "cSharpName": "OctopusEnergyA98d9d332PowerUpDataLastRetrieved"
+        },
+        {
           "id": "sensor.octopus_energy_a_98d9d332_wheel_of_fortune_spins_electricity",
           "friendlyName": "Wheel Of Fortune Spins Electricity (A-98D9D332)",
           "cSharpName": "OctopusEnergyA98d9d332WheelOfFortuneSpinsElectricity"
@@ -3682,6 +3697,21 @@
           "jsonName": "parent_ip",
           "cSharpName": "ParentIp",
           "clrType": "System.Object"
+        },
+        {
+          "jsonName": "attempts",
+          "cSharpName": "Attempts",
+          "clrType": "System.Double"
+        },
+        {
+          "jsonName": "next_refresh",
+          "cSharpName": "NextRefresh",
+          "clrType": "System.String"
+        },
+        {
+          "jsonName": "last_error",
+          "cSharpName": "LastError",
+          "clrType": "System.String"
         }
       ]
     },
@@ -4525,6 +4555,11 @@
           "cSharpName": "OctopusEnergyElectricity24j04946911574300576548ExportNextRate"
         },
         {
+          "id": "sensor.octopus_energy_electricity_24j0494691_1574300576548_export_octoplus_power_down_baseline",
+          "friendlyName": "Electricity Meter Export Octoplus Power Down Baseline Export Electricity (24J0494691/1574300576548)",
+          "cSharpName": "OctopusEnergyElectricity24j04946911574300576548ExportOctoplusPowerDownBaseline"
+        },
+        {
           "id": "sensor.octopus_energy_electricity_24j0494691_1574300576548_export_previous_accumulative_consumption",
           "friendlyName": "Electricity Meter Export Previous Accumulative Consumption Export Electricity (24J0494691/1574300576548)",
           "cSharpName": "OctopusEnergyElectricity24j04946911574300576548ExportPreviousAccumulativeConsumption"
@@ -4583,6 +4618,11 @@
           "id": "sensor.octopus_energy_electricity_24j0494691_1591015382045_next_rate",
           "friendlyName": "Electricity Meter Next Rate Electricity (24J0494691/1591015382045)",
           "cSharpName": "OctopusEnergyElectricity24j04946911591015382045NextRate"
+        },
+        {
+          "id": "sensor.octopus_energy_electricity_24j0494691_1591015382045_octoplus_power_down_baseline",
+          "friendlyName": "Electricity Meter Octoplus Power Down Baseline Electricity (24J0494691/1591015382045)",
+          "cSharpName": "OctopusEnergyElectricity24j04946911591015382045OctoplusPowerDownBaseline"
         },
         {
           "id": "sensor.octopus_energy_electricity_24j0494691_1591015382045_previous_accumulative_consumption",
@@ -5400,6 +5440,26 @@
           "jsonName": "devices",
           "cSharpName": "Devices",
           "clrType": "System.Collections.Generic.IReadOnlyList\u00601[System.Object]"
+        },
+        {
+          "jsonName": "is_incomplete_calculation",
+          "cSharpName": "IsIncompleteCalculation",
+          "clrType": null
+        },
+        {
+          "jsonName": "consumption_items",
+          "cSharpName": "ConsumptionItems",
+          "clrType": null
+        },
+        {
+          "jsonName": "total_baseline",
+          "cSharpName": "TotalBaseline",
+          "clrType": null
+        },
+        {
+          "jsonName": "baselines",
+          "cSharpName": "Baselines",
+          "clrType": null
         }
       ]
     },
