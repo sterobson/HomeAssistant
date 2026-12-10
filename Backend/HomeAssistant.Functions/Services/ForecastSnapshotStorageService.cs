@@ -40,7 +40,8 @@ public class ForecastSnapshotStorageService
             PartitionKey = houseId,
             RowKey = snapshot.Date,
             MadeAt = snapshot.MadeAt,
-            PointsJson = JsonSerializer.Serialize(snapshot.Points, JsonConfiguration.CreateOptions())
+            PointsJson = JsonSerializer.Serialize(snapshot.Points, JsonConfiguration.CreateOptions()),
+            SunlightJson = snapshot.Sunlight?.IsValid() == true ? JsonSerializer.Serialize(snapshot.Sunlight, JsonConfiguration.CreateOptions()) : null
         };
 
         bool stored;
@@ -58,8 +59,11 @@ public class ForecastSnapshotStorageService
         return stored;
     }
 
-    /// <summary>The snapshots for the days from <paramref name="from"/> to <paramref name="to"/> inclusive ('yyyy-MM-dd'), oldest first.</summary>
-    public async Task<List<ForecastSnapshotDto>> GetAsync(string houseId, string from, string to)
+    /// <summary>
+    /// The snapshots for the days from <paramref name="from"/> to <paramref name="to"/> inclusive ('yyyy-MM-dd'), oldest first.
+    /// With <paramref name="withSunlight"/> each carries its sunlight figures, never the location they were fetched for.
+    /// </summary>
+    public async Task<List<ForecastSnapshotDto>> GetAsync(string houseId, string from, string to, bool withSunlight = false)
     {
         string escaped = houseId.Replace("'", "''");
         List<ForecastSnapshotDto> snapshots = [];
@@ -70,7 +74,10 @@ public class ForecastSnapshotStorageService
             {
                 Date = record.RowKey,
                 MadeAt = record.MadeAt,
-                Points = JsonSerializer.Deserialize<List<BatteryProjectionPointDto>>(record.PointsJson, JsonConfiguration.CreateOptions()) ?? []
+                Points = JsonSerializer.Deserialize<List<BatteryProjectionPointDto>>(record.PointsJson, JsonConfiguration.CreateOptions()) ?? [],
+                Sunlight = withSunlight && record.SunlightJson != null
+                    ? JsonSerializer.Deserialize<ForecastSunlightDto>(record.SunlightJson, JsonConfiguration.CreateOptions())?.WithoutLocation()
+                    : null
             });
         }
 
@@ -78,7 +85,8 @@ public class ForecastSnapshotStorageService
     }
 
     /// <summary>The snapshot for one day, or null.</summary>
-    public async Task<ForecastSnapshotDto?> GetDayAsync(string houseId, string date) => (await GetAsync(houseId, date, date)).FirstOrDefault();
+    public async Task<ForecastSnapshotDto?> GetDayAsync(string houseId, string date, bool withSunlight = false) =>
+        (await GetAsync(houseId, date, date, withSunlight)).FirstOrDefault();
 
     // Rows from before the retention window, measured from the day just written. Best effort: a failure here never fails the write.
     private async Task PruneAsync(string houseId, string newestDate)
@@ -126,4 +134,7 @@ public class ForecastSnapshotRecord : ITableEntity
 
     /// <summary>The hourly points as JSON (<see cref="BatteryProjectionPointDto"/> list).</summary>
     public string PointsJson { get; set; } = "[]";
+
+    /// <summary>The sunlight forecast behind the day's solar and where it was fetched for (<see cref="ForecastSunlightDto"/>), if the app sent it.</summary>
+    public string? SunlightJson { get; set; }
 }

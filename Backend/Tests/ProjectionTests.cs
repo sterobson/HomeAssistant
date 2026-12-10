@@ -442,6 +442,22 @@ public sealed class ProjectionTests
         first.Slots[^1].Start.AddHours(first.Slots[^1].Hours).ShouldBe(new DateTimeOffset(2026, 12, 10, 0, 0, 0, TimeSpan.Zero));
     }
 
+    [TestMethod]
+    public async Task TheProjection_CarriesTheSunlightReadItWasForecastFrom()
+    {
+        Dictionary<DateTime, double> hours = new() { [new DateTime(2026, 12, 2, 12, 0, 0, DateTimeKind.Utc)] = 100 };
+        SunlightFetch fetch = new(hours, Noon, 53.5, -1.25);
+        ISunlightForecast sunlight = Substitute.For<ISunlightForecast>();
+        sunlight.GetAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult<IReadOnlyDictionary<DateTime, double>?>(hours));
+        sunlight.LastFetch.Returns(fetch);
+        FakeTimeProvider time = new();
+        time.SetSpecificDateTime(Noon);
+
+        AutoProjection? projection = await MakeService(sunlight, time).GetProjectionAsync(Request(Noon), force: false);
+
+        projection!.Sunlight.ShouldBeSameAs(fetch);
+    }
+
     /// <summary>The clock of the controller <see cref="CreateController"/> last built, for a test that moves time on.</summary>
     [ThreadStatic]
     private static FakeTimeProvider? LastClock;

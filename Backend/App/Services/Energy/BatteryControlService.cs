@@ -2352,7 +2352,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
         foreach (DateOnly day in ForecastSnapshots.DaysDue(now, zone, _forecastSnapshotsStored))
         {
             points ??= ProjectionPoints.Hourly(projection, capacityKwh);
-            ForecastSnapshotDto? snapshot = ForecastSnapshots.Build(day, points, projection.MadeAt, zone);
+            ForecastSnapshotDto? snapshot = ForecastSnapshots.Build(day, points, projection.MadeAt, zone, projection.Sunlight);
             if (snapshot == null)
             {
                 // Nothing of the day is left to predict (it is over), so there is nothing to wait for.

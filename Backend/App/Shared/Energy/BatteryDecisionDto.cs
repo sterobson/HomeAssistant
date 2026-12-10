@@ -244,6 +244,46 @@ public class ForecastSnapshotDto
 
     /// <summary>The projection's hourly points on that day, oldest first (23 to 25 of them when it covers the whole day).</summary>
     public List<BatteryProjectionPointDto> Points { get; set; } = [];
+
+    /// <summary>
+    /// The sunlight forecast the prediction's solar was worked out from (owner, 2026-12-10), so a bad solar day can be traced
+    /// afterwards. Null when the app had none (no location, or Open-Meteo never answered) or is older than this field.
+    /// </summary>
+    public ForecastSunlightDto? Sunlight { get; set; }
+}
+
+/// <summary>
+/// Open-Meteo's hourly sunlight as the app had it when it made a day's prediction, and where it asked about.
+/// </summary>
+public class ForecastSunlightDto
+{
+    /// <summary>The most hourly values kept: Open-Meteo is asked for 7 days back and 8 forward, 360 hours.</summary>
+    public const int MaximumHours = 384;
+
+    /// <summary>When the figures were fetched, ISO 8601 UTC.</summary>
+    public string FetchedAt { get; set; } = string.Empty;
+
+    /// <summary>The location sent to Open-Meteo (two decimal places). Kept in storage only: the Functions app never sends it out.</summary>
+    public double? Latitude { get; set; }
+
+    public double? Longitude { get; set; }
+
+    /// <summary>The UTC start of the first hour, ISO 8601. Each value after it is the next hour.</summary>
+    public string From { get; set; } = string.Empty;
+
+    /// <summary>Shortwave radiation in W/m², hour by hour; null for an hour Open-Meteo gave nothing for.</summary>
+    public List<double?> Wm2 { get; set; } = [];
+
+    /// <summary>Whether this is worth storing: readable times, a sensible number of hours and a location on the globe.</summary>
+    public bool IsValid() =>
+        Wm2 is { Count: > 0 and <= MaximumHours }
+        && DateTimeOffset.TryParse(FetchedAt, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out _)
+        && DateTimeOffset.TryParse(From, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out _)
+        && Latitude is null or (>= -90 and <= 90)
+        && Longitude is null or (>= -180 and <= 180);
+
+    /// <summary>A copy safe to send to a browser: the figures without where the house is (the house ID is the only credential).</summary>
+    public ForecastSunlightDto WithoutLocation() => new() { FetchedAt = FetchedAt, From = From, Wm2 = Wm2 };
 }
 
 public class ForecastSnapshotsDto

@@ -8,8 +8,14 @@ using System.Threading.Tasks;
 
 namespace HomeAssistant.Services.Energy.Auto;
 
+/// <summary>One successful read of Open-Meteo: the figures, when they were read and the location asked about.</summary>
+public record SunlightFetch(IReadOnlyDictionary<DateTime, double> Hours, DateTimeOffset FetchedAt, double Latitude, double Longitude);
+
 public interface ISunlightForecast
 {
+    /// <summary>The read behind what <see cref="GetAsync"/> last returned, kept with each day's forecast; null before the first one.</summary>
+    SunlightFetch? LastFetch { get; }
+
     /// <summary>
     /// Sunlight (shortwave radiation, W/m²) by UTC hour start, for the last 7 days (observed) and today plus the next 7 (forecast),
     /// or null when the house's location is unknown or Open-Meteo can't be reached and nothing is cached.
@@ -36,6 +42,8 @@ internal class OpenMeteoClient : ISunlightForecast
     private IReadOnlyDictionary<DateTime, double>? _cached;
     private DateTimeOffset _refreshAfter = DateTimeOffset.MinValue;
     private bool _warnedNoLocation;
+
+    public SunlightFetch? LastFetch { get; private set; }
 
     public OpenMeteoClient(HttpClient httpClient, LocationProvider location, TimeProvider timeProvider, ILogger<OpenMeteoClient> logger)
     {
@@ -81,6 +89,8 @@ internal class OpenMeteoClient : ISunlightForecast
             using HttpResponseMessage response = await _httpClient.GetAsync(url, timeout.Token);
             response.EnsureSuccessStatusCode();
             _cached = Parse(await response.Content.ReadAsStringAsync(timeout.Token));
+            // Rounded as they were written into the request.
+            LastFetch = new SunlightFetch(_cached, now, Math.Round(location.Latitude, 2), Math.Round(location.Longitude, 2));
 
             // Open-Meteo updates hourly; fetch again five minutes past the next hour.
             DateTimeOffset hourStart = new(now.Year, now.Month, now.Day, now.Hour, 0, 0, TimeSpan.Zero);

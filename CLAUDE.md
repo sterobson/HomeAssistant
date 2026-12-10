@@ -1332,6 +1332,14 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   `select.solax_inverter_lock_state` (a fixed ID, `SolaxInverter.LockStateEntityId`) is watched too: `Locked` warns once and
   is published, with the revert state, as `inverter` on `battery-plan` (`InverterStatusDto`; null when fine), which the
   battery page shows as a warning. Tests: `InverterObedienceTests`.
+- **Each day's prediction keeps the sunlight it was forecast from** (owner, 2026-12-10; built, tested with fakes, **not
+  deployed, never written to real storage**). `OpenMeteoClient.LastFetch` is the read behind its cache (figures, when, and the
+  location as sent, two decimals); the projection carries it (`AutoProjection.Sunlight`) and the day's snapshot stores the
+  hours from a week before it was made to the end of the day (`ForecastSnapshots.SunlightFor`, `ForecastSunlightDto`), in the
+  `SunlightJson` column. **The location stays in table storage**: no endpoint returns it, since the house ID is the only
+  credential. It came from a house whose `zone.home` was still the default (central Amsterdam), so its solar was forecast
+  from the wrong weather (HOME-ASSISTANT.md gotcha 67). The shared DTO is linked into Functions: **deploy Functions first**,
+  or that day's row is written without the sunlight and kept. Nothing yet warns of a default or missing location.
 - **Forecast vs actual** (owner request, 2026-12-02; built, not deployed): the live projection is overwritten every
   15 minutes, so [ForecastSnapshots](Backend/App/Services/Energy/Auto/ForecastSnapshots.cs) (pure) keeps the prediction
   for each local day. `BatteryControlService.StoreForecastSnapshotsIfDue` runs after each projection refresh and uploads,

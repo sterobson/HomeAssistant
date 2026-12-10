@@ -217,4 +217,97 @@ public sealed class ForecastSnapshotTests
         back!.Date.ShouldBe("2026-12-03");
         back.Points.Count.ShouldBe(snapshot!.Points.Count);
     }
+
+    // ----- the sunlight behind the forecast -----
+
+    /// <summary>A read of Open-Meteo as it really comes: 7 days back and 8 forward from the day it was made, hourly, the value the hour's index.</summary>
+    private static SunlightFetch Fetch(DateTimeOffset madeAt)
+    {
+        DateTime first = DateTime.SpecifyKind(madeAt.UtcDateTime.Date.AddDays(-7), DateTimeKind.Utc);
+        Dictionary<DateTime, double> hours = Enumerable.Range(0, 15 * 24).ToDictionary(i => first.AddHours(i), i => (double)i);
+        return new SunlightFetch(hours, madeAt.AddMinutes(-20), 53.5, -1.25);
+    }
+
+    [TestMethod]
+    public void ASnapshot_KeepsTheSunlightFromAWeekBackToTheEndOfItsDay()
+    {
+        DateTimeOffset madeAt = new(2026, 12, 2, 22, 5, 0, TimeSpan.Zero);
+
+        ForecastSnapshotDto snapshot = ForecastSnapshots.Build(new DateOnly(2026, 12, 3),
+            Hours(new DateTimeOffset(2026, 12, 2, 22, 0, 0, TimeSpan.Zero), 30), madeAt, London, Fetch(madeAt))!;
+
+        ForecastSunlightDto sunlight = snapshot.Sunlight!;
+        DateTimeOffset.Parse(sunlight.From).ShouldBe(new DateTimeOffset(2026, 11, 25, 0, 0, 0, TimeSpan.Zero));
+        sunlight.Wm2.Count.ShouldBe(9 * 24);
+        sunlight.Wm2[0].ShouldBe(0);
+        sunlight.Wm2[^1].ShouldBe((9 * 24) - 1);
+        DateTimeOffset.Parse(sunlight.FetchedAt).ShouldBe(madeAt.AddMinutes(-20));
+        sunlight.Latitude.ShouldBe(53.5);
+        sunlight.Longitude.ShouldBe(-1.25);
+        sunlight.IsValid().ShouldBeTrue();
+    }
+
+    [TestMethod]
+    public void AnHourOpenMeteoGaveNothingFor_IsAGapNotAShift()
+    {
+        DateTimeOffset madeAt = new(2026, 12, 2, 22, 5, 0, TimeSpan.Zero);
+        SunlightFetch whole = Fetch(madeAt);
+        Dictionary<DateTime, double> hours = whole.Hours.ToDictionary(kv => kv.Key, kv => kv.Value);
+        hours.Remove(new DateTime(2026, 11, 25, 1, 0, 0, DateTimeKind.Utc));
+
+        ForecastSunlightDto sunlight = ForecastSnapshots.SunlightFor(new DateOnly(2026, 12, 3), whole with { Hours = hours }, madeAt, London)!;
+
+        sunlight.Wm2[1].ShouldBeNull();
+        sunlight.Wm2[2].ShouldBe(2);
+    }
+
+    [TestMethod]
+    public void InSummer_TheSunlightKeptFollowsTheLocalDays()
+    {
+        DateTimeOffset madeAt = new(2026, 7, 10, 21, 5, 0, TimeSpan.Zero);
+
+        ForecastSunlightDto sunlight = ForecastSnapshots.SunlightFor(new DateOnly(2026, 7, 11), Fetch(madeAt), madeAt, London)!;
+
+        DateTimeOffset.Parse(sunlight.From).ShouldBe(new DateTimeOffset(2026, 7, 3, 0, 0, 0, TimeSpan.Zero));
+        sunlight.Wm2[^1].ShouldNotBeNull();
+        DateTimeOffset.Parse(sunlight.From).AddHours(sunlight.Wm2.Count).ShouldBe(new DateTimeOffset(2026, 7, 11, 23, 0, 0, TimeSpan.Zero));
+    }
+
+    [TestMethod]
+    public void WithoutAReadOfOpenMeteo_TheSnapshotHasNoSunlight()
+    {
+        DateTimeOffset madeAt = new(2026, 12, 2, 22, 5, 0, TimeSpan.Zero);
+
+        ForecastSnapshotDto snapshot = ForecastSnapshots.Build(new DateOnly(2026, 12, 3),
+            Hours(new DateTimeOffset(2026, 12, 2, 22, 0, 0, TimeSpan.Zero), 30), madeAt, London)!;
+
+        snapshot.Sunlight.ShouldBeNull();
+    }
+
+    [TestMethod]
+    public void WhatGoesToABrowser_HasNoLocation()
+    {
+        ForecastSunlightDto stored = ForecastSnapshots.SunlightFor(new DateOnly(2026, 12, 3),
+            Fetch(new DateTimeOffset(2026, 12, 2, 22, 5, 0, TimeSpan.Zero)), new DateTimeOffset(2026, 12, 2, 22, 5, 0, TimeSpan.Zero), London)!;
+
+        ForecastSunlightDto sent = stored.WithoutLocation();
+
+        sent.Latitude.ShouldBeNull();
+        sent.Longitude.ShouldBeNull();
+        sent.Wm2.ShouldBe(stored.Wm2);
+        sent.From.ShouldBe(stored.From);
+        sent.FetchedAt.ShouldBe(stored.FetchedAt);
+    }
+
+    [TestMethod]
+    public void NonsenseSunlight_IsNotValid()
+    {
+        ForecastSunlightDto good = new() { FetchedAt = "2026-12-02T22:00:00Z", From = "2026-11-25T00:00:00Z", Wm2 = [1, null, 3], Latitude = 53, Longitude = -1 };
+
+        good.IsValid().ShouldBeTrue();
+        new ForecastSunlightDto { FetchedAt = good.FetchedAt, From = good.From, Wm2 = [] }.IsValid().ShouldBeFalse();
+        new ForecastSunlightDto { FetchedAt = good.FetchedAt, From = "x", Wm2 = [1] }.IsValid().ShouldBeFalse();
+        new ForecastSunlightDto { FetchedAt = good.FetchedAt, From = good.From, Wm2 = [1], Latitude = 100 }.IsValid().ShouldBeFalse();
+        new ForecastSunlightDto { FetchedAt = good.FetchedAt, From = good.From, Wm2 = [.. new double?[ForecastSunlightDto.MaximumHours + 1]] }.IsValid().ShouldBeFalse();
+    }
 }
