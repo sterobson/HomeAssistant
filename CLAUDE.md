@@ -684,26 +684,28 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   - **`MorningSelfUse`** (`WithMorningSelfUse`): from the end of the night rate until the best of the recent days' sun would
     cover the house (noon at the latest), a battery above its target covers the house instead of holding or buying. Not before
     a VPP event or on one price all day. Tests: `MorningSelfUseTests`.
-  - **Replay** (`AutoReplay.CompareRules`; March to November 2026, the next 6 hours' forecasts refreshed; change in income
-    against both off, with the "off" row matching the earlier baseline):
+  - **Replay** (`AutoReplay.CompareRules`; owner March to November 2026, the second house 10 March to 9 December; the next 6
+    hours' forecasts refreshed unless said; change in income against both off; the owner's "off" row matches the earlier
+    baseline):
 
     | Data and tariff | Both off | Top-up limit | Morning self-use | Both |
     |---|---|---|---|---|
     | Owner, Intelligent Go (274 days) | £646.56 | £0.00 | -£0.01 | -£0.01 |
-    | Second house, Flux (263 days) | £705.64 | -£1.51 | +£0.68 | -£0.89 |
-    | The same, day-ahead forecasts only | £704.88 | -£2.30 | +£0.36 | -£2.01 |
+    | Second house, Flux (272 days) | £708.41 | -£1.57 | +£0.79 | -£0.84 |
+    | The same, day-ahead forecasts only | £707.78 | -£2.35 | +£0.39 | -£2.04 |
     | Owner's data on Flux prices (274 days) | £823.61 | -£0.03 | +£0.32 | -£0.02 |
 
-  - **Neither changes the solar lost** (277.6, 0, 0 and 189.4 kWh). Cycles: the limit takes 227 to 214 on the second house
-    (228 to 213 day-ahead; 189 to 187 on the owner's data on Flux, 260 unchanged on Go), morning self-use adds at most 1.
-  - **Why off:** the limit loses money, because the thin trades do earn (about 209 kWh less imported for £1.51 less income).
-    Morning self-use gains under £1 and saves no solar. **If battery wear is ever counted, look at the limit again:** the
-    cycles it saves are about 195 kWh of discharge, roughly £7 to £18 at the 3.5-9p estimate.
+  - **Neither changes the solar lost** (277.6, 0, 0 and 189.4 kWh). Cycles: the limit takes 235 to 222 on the second house
+    (236 to 220 day-ahead; 189 to 187 on the owner's data on Flux, 260 unchanged on Go), morning self-use adds at most 1.
+    On the second house's 1-9 December alone every change is within 12p.
+  - **Why off:** the limit gives up the thin profit it was asked to stop (about 216 kWh less imported for £1.57 less income).
+    Morning self-use gains under £1 and saves no solar. **The owner's call on the limit:** it saves 13 to 16 cycles (about
+    195-240 kWh of discharge), roughly £7 to £22 at the 3.5-9p wear estimate the planner does not currently count.
   - **A tried idea not to build:** letting a holding battery take surplus sun (it would need the controller to watch live
     readings) lost £11.53 on the owner's Go data and £7.43 on Flux prices, from solar clipped later in the day; it gained
     under 50p on the second house.
-  - **Not covered:** December to February (no data for either house, and the hardest case for the morning rule), the car, VPP
-    events and Octoplus sessions. The second house is replayed with York-area sunlight (as if its home location were right),
+  - **Not covered:** January and February (nothing recorded, and the hardest case for the morning rule), most of December,
+    the car, VPP events and Octoplus sessions. The second house is replayed with York-area sunlight (as if its home location were right),
     an assumed 7.6 kW export limit (its history shows 6.2 kWh exported in an hour), and one set of Flux rates for all months.
 - **The page draws a planned smart charge's price before the stored prices have it** (owner, 2026-12-03: "why no dip for the car charge
   the plan already prices at 7.6p?"; built, committed, **not deployed**). `AutoPlanService.BuildSlotsWithCar` prices a slot a
@@ -1368,8 +1370,8 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   location as sent, two decimals); the projection carries it (`AutoProjection.Sunlight`) and the day's snapshot stores the
   hours from a week before it was made to the end of the day (`ForecastSnapshots.SunlightFor`, `ForecastSunlightDto`), in the
   `SunlightJson` column. **The location stays in table storage**: no endpoint returns it, since the house ID is the only
-  credential. It came from a bad week of solar forecasts on a house that could not be traced afterwards; that house's
-  `zone.home` also turned out to be the default (central Amsterdam), which is not shown to be the cause (HOME-ASSISTANT.md
+  credential. It came from a bad week of solar forecasts on a house that could not be traced from what was stored; that
+  house's `zone.home` turned out to be the default (central Amsterdam), very likely the cause (HOME-ASSISTANT.md
   gotcha 67). The shared DTO is linked into Functions: **deploy Functions first**,
   or that day's row is written without the sunlight and kept. Nothing yet warns of a default or missing location.
 - **Forecast vs actual** (owner request, 2026-12-02; built, not deployed): the live projection is overwritten every

@@ -375,7 +375,7 @@ public sealed class AutoReplay
             double Gain(Func<(DateOnly Date, double Cost, double Solar), bool> which) =>
                 (results[0].Days.Where(which).Sum(d => d.Cost) - r.Days.Where(which).Sum(d => d.Cost)) / 100;
             Console.WriteLine($"RESULT | {variants[v].Name,-38} | income £{-r.Cost / 100,8:F2} | vs off £{(results[0].Cost - r.Cost) / 100,6:F2} " +
-                $"(sunny {Gain(d => d.Solar > sunny),6:F2}, dull {Gain(d => d.Solar < dull),6:F2}, cold {Gain(d => d.Date.Month >= 11 || d.Date.Month < 3 || (d.Date.Month == 3 && d.Date.Day <= 15)),6:F2}) " +
+                $"(sunny {Gain(d => d.Solar > sunny),6:F2}, dull {Gain(d => d.Solar < dull),6:F2}, cold {Gain(d => d.Date.Month >= 11 || d.Date.Month < 3 || (d.Date.Month == 3 && d.Date.Day <= 15)),6:F2}, December {Gain(d => d.Date.Month == 12),6:F2}) " +
                 $"| solar lost {r.Clipped,6:F1} | cycles {r.Discharged / battery.CapacityKwh,4:F0} | import {r.Import,6:F0} export {r.Export,6:F0} | charged above cheapest {r.DearCharge,6:F1} kWh | left at end {r.SocEnd,4:F1} kWh");
         }
     }
