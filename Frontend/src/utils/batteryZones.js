@@ -270,7 +270,7 @@ export function uncoveredZones(zones, state) {
   }))
 }
 
-/** True when Auto plans the battery somewhere: a drawn Auto zone, or the gaps being Auto (the usage boost modal asks). */
+/** True when Auto plans the battery somewhere: a drawn Auto zone, or the gaps being Auto (the Planned usage dialog asks). */
 export function hasAutoAnywhere(rules, state) {
   return isOutsideZonesAuto(state) || (Array.isArray(rules) && rules.some(rule => rule && rule.action === 'auto'))
 }

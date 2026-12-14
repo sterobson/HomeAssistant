@@ -11,11 +11,6 @@
       </div>
 
       <div class="override-body">
-        <p v-if="draft.kind === 'usage' && editing" class="auto-note" :class="{ 'auto-note-warning': !hasAutoZone }" data-testid="auto-note">
-          <template v-if="hasAutoZone">Auto zones plan around usage boosts: the battery keeps or buys charge for them.</template>
-          <template v-else>Only Auto zones plan around usage boosts; the prediction still includes it.</template>
-        </p>
-
         <p v-if="loadFailed" class="error-text" role="alert">
           The settings couldn't be loaded, so changes can't be saved yet. Close this and try again.
         </p>
@@ -74,11 +69,6 @@
             </label>
           </fieldset>
 
-          <label v-if="draft.kind === 'usage'" class="field">
-            <span>Energy to use (kWh)</span>
-            <input v-model="draft.kwh" type="number" min="0.1" :max="MAX_BOOST_KWH" step="0.1" inputmode="decimal" required />
-          </label>
-
           <label v-if="draft.kind === 'charge' || draft.kind === 'discharge'" class="field">
             <span>{{ draft.kind === 'charge' ? 'Charge up to (%)' : 'Discharge down to (%)' }}</span>
             <input v-model="draft.target" type="number" min="0" max="100" step="1" inputmode="numeric"
@@ -132,10 +122,9 @@
         <p v-if="error" class="error-text" role="alert">{{ error }}</p>
 
         <p class="override-intro">
-          Tell the battery what is coming, or take it over for a while. A usage boost is extra electricity you will use, such as cooking. The
-          others charge the battery, hold it, discharge it, or stop it exporting, and win over your zones, Auto and an Axle export event.
-          Every boost is saved at once, ends by itself and can be cancelled at any time. Usage boosts can overlap anything; if two of the
-          others disagree, the newest wins.
+          Take the battery over for a while: charge it, hold it, discharge it, or stop it exporting. A battery boost wins over your zones,
+          Auto and an Axle export event. Every boost is saved at once, ends by itself and can be cancelled at any time. If two disagree,
+          the newest wins. Extra electricity you will use, such as cooking, goes under Planned usage instead.
         </p>
       </div>
 
@@ -147,7 +136,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useDeviceSettings } from '../composables/useDeviceSettings.js'
 import { useFormatting } from '../composables/useFormatting.js'
 import {
@@ -165,7 +154,6 @@ import {
   nextWholeHour,
   noExportToday,
   BOOST_KINDS,
-  formForKind,
   overrideDateRange,
   overrideStatusText,
   overrideToForm,
@@ -174,24 +162,22 @@ import {
   vppWarningText,
   withoutOverride
 } from '../utils/batteryOverrides.js'
-import { MAX_BOOST_KWH } from '../utils/usageBoosts.js'
 
 // The battery boost modal (owner, 2026-12-02), opened by the Boost button in the battery page's date row: the quick actions (charge for
-// an hour, hold until, no export today) at the top, the list of what is set with edit and cancel, and the editor for every kind. Each
+// an hour, hold until, no export today) at the top, the list of what is set with edit and cancel, and the editor for the four kinds
+// (planned usage, which used to be a fifth, has its own dialog since 2026-12-14: PlannedUsageModal.vue). Each
 // add, edit or cancel is saved at once, so the app hears of it straight away. Anything that would replace an Axle export event says so,
 // in the list, in the editor, and (for a quick action) asks first, before anything is saved.
 const props = defineProps({
   // Opened from the battery page, so the base modal level; raise it by 100 when opened from another modal.
   zIndex: { type: Number, default: 1000 },
   // The Axle events as the page holds them, to warn before one is replaced
-  vppEvents: { type: Array, default: () => [] },
-  // Whether any Auto zone exists: only those plan around a usage boost, so the editor says what happens without one
-  hasAutoZone: { type: Boolean, default: false }
+  vppEvents: { type: Array, default: () => [] }
 })
 
 const emit = defineEmits(['close'])
 
-const { batteryBoosts, loadSettings, changeBoosts, error: settingsError } = useDeviceSettings()
+const { batteryOverrides, loadSettings, changeBoosts, error: settingsError } = useDeviceSettings()
 const { formatTimeDisplay } = useFormatting()
 
 const saving = ref(false)
@@ -216,7 +202,8 @@ onMounted(async () => {
 
 onUnmounted(() => clearInterval(timer))
 
-const current = computed(() => currentOverrides(batteryBoosts.value, now.value))
+// Only the battery boosts are listed; planned usage has its own dialog. What is saved is still the whole list (see changeBoosts).
+const current = computed(() => currentOverrides(batteryOverrides.value, now.value))
 
 const minDate = computed(() => overrideDateRange(now.value).min)
 const maxDate = computed(() => overrideDateRange(now.value).max)
@@ -247,13 +234,6 @@ const cancelEdit = () => {
 }
 
 // A new one takes its id when saved; an edit keeps its own
-// Switching the kind of a new boost moves its start: a usage boost at the next whole hour, an action boost now
-watch(() => draft.kind, (kind, was) => {
-  if (!editing.value || !editingIsNew.value || kind === was) return
-  const usageSwitch = (kind === 'usage') !== (was === 'usage')
-  if (usageSwitch) loadDraft(formForKind({ ...draft }, kind, new Date()))
-})
-
 const draftOverride = computed(() => formToOverride(draft, now.value))
 const draftError = computed(() => validateOverride(draftOverride.value, now.value))
 
@@ -267,7 +247,7 @@ const previewText = computed(() => {
 const conflictText = computed(() => {
   const o = { ...draftOverride.value, id: draft.id }
   if (!o.start || !o.end) return ''
-  const others = batteryBoosts.value.filter(b => b.id !== draft.id)
+  const others = batteryOverrides.value.filter(b => b.id !== draft.id)
   if (conflictingOverrides(current.value.filter(b => b.id !== draft.id), o).length === 0) return ''
   const { notes } = addOverride(others, o, now.value, { formatTime: formatTimeDisplay })
   return `The newest wins. ${notes.join('. ')}.`
@@ -442,20 +422,6 @@ async function cancelOverride(item) {
   margin: 1rem 0 0;
   font-size: 0.85rem;
   color: var(--text-secondary);
-}
-
-.auto-note {
-  margin: 0 0 0.75rem;
-  padding: 0.5rem 0.75rem;
-  font-size: 0.85rem;
-  color: var(--text-primary);
-  background: var(--bg-primary);
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-}
-
-.auto-note-warning {
-  border-color: var(--color-warning, #f39c12);
 }
 
 .none-yet {

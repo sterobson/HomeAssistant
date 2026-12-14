@@ -1,29 +1,49 @@
-// "Usage boosts" (owner, 2026-12-02): tell the battery planner about extra electricity you will use at a known time, such
-// as "4 kWh between 16:00 and 18:00 today" for cooking. Like a heating boost it is a one-off that ends by itself.
-// Saved in the device settings as `battery.usageBoosts`, a list of
+// "Planned usage" (owner, 2026-12-02 as "usage boosts"; renamed 2026-12-14: "the usage entries are not boosts, they are planned
+// usage"): tell the battery planner about extra electricity you will use at a known time, such as "4 kWh between 16:00 and
+// 18:00 today" for cooking. Like a heating boost it is a one-off that ends by itself.
+// Saved in the device settings as `battery.usageBoosts` (the key keeps its old name), inside the one list that also holds the
+// battery boosts (utils/batteryOverrides.js), as
 //
-//   { id, kwh: number, start: ISO instant, end: ISO instant }
+//   { id, kind?: 'usage', kwh: number, start: ISO instant, end: ISO instant, name?: string }
 //
-// The NetDaemon app adds each boost's energy, spread evenly over the time, to the forecast house use of the half hours
-// it covers (a boost already under way counts only what is left of it), in the Auto plan and in the 7-day prediction
+// `name` (since 2026-12-14) is what the owner calls it, "Oven": trimmed, at most 20 characters, left out when there is none.
+// An entry saved before names, or with no kind, is planned usage with no name. Whether it was entered as power for a time
+// or as energy is not stored: only `kwh` and the two times.
+//
+// The NetDaemon app adds each entry's energy, spread evenly over the time, to the forecast house use of the half hours
+// it covers (one already under way counts only what is left of it), in the Auto plan and in the 7-day prediction
 // alike, and counts it as house draw when it plans for a VPP event. Only Auto zones plan around it; the prediction
 // includes it whatever the zones.
 //
-// Everything on the page is on the house's wall clock in Europe/London, never the browser's own zone.
+// Everything on the page is on the house's wall clock in Europe/London, never the browser's own zone. The pure rules for the
+// Planned usage dialog and button (the form, kW x hours, the summary, the labels) are in utils/plannedUsage.js.
 
 import { HOUSE_TIME_ZONE, parseInstant, vppBandsForDay, wallClock } from './vppEvents.js'
 import { localDayWindow } from './batteryDecisions.js'
 import { lastProjectionDay } from './projection.js'
-import { BOOST_WORD, BOOST_WORD_PLURAL } from './boostWord.js'
+import { PLANNED_USAGE_LABEL, PLANNED_USAGE_WORD } from './boostWord.js'
 
-// What the page calls one of these lives in boostWord.js, so renaming is a one-word change.
-export { BOOST_WORD, BOOST_WORD_PLURAL }
+// What the page calls these lives in boostWord.js, so renaming is a change in one place.
+export { PLANNED_USAGE_LABEL, PLANNED_USAGE_WORD }
 
-/** The most one boost may be, well past a day of cooking. */
+/** The most one entry may be, well past a day of cooking. */
 export const MAX_BOOST_KWH = 100
 
-/** A boost lasts at most a day: it is for a short while, not a change in habits (that is what average use is for). */
+/** An entry lasts at most a day: it is for a short while, not a change in habits (that is what average use is for). */
 export const MAX_BOOST_HOURS = 24
+
+/** The longest a name may be. */
+export const MAX_NAME_LENGTH = 20
+
+/** A name as it is kept: trimmed, cut to the most it may be, and '' when there is none (or it is not text). */
+export const cleanName = (name) => (typeof name === 'string' ? name.trim().slice(0, MAX_NAME_LENGTH).trim() : '')
+
+/**
+ * Whether an entry of the one list is planned usage: a missing, empty or 'usage' kind. The others are the battery boosts
+ * (charge, hold, discharge, don't export).
+ */
+export const isPlannedUsage = (entry) =>
+  !!entry && typeof entry === 'object' && (entry.kind == null || entry.kind === '' || entry.kind === 'usage')
 
 const HOUR_MS = 3600000
 
@@ -43,20 +63,19 @@ const finiteNumberOrNull = (value) => {
 /**
  * The boosts as the settings hold them, made safe: anything unreadable (no energy, a time that is not a time, an end not
  * after the start) is dropped, and they are in start order.
- * @returns {Array<{ id: string, kwh: number, start: Date, end: Date }>}
+ * @returns {Array<{ id: string, kwh: number, start: Date, end: Date, name: string }>} `name` is '' when there is none
  */
 export function normaliseUsageBoosts(raw) {
   if (!Array.isArray(raw)) return []
   return raw
     .map(b => {
-      if (!b || typeof b !== 'object') return null
-      // The one list also holds the action boosts (utils/batteryOverrides.js): only a missing kind or 'usage' is a usage boost
-      if (b.kind != null && b.kind !== '' && b.kind !== 'usage') return null
+      // The one list also holds the battery boosts (utils/batteryOverrides.js): only a missing kind or 'usage' is planned usage
+      if (!isPlannedUsage(b)) return null
       const kwh = finiteNumberOrNull(b.kwh)
       const start = parseInstant(b.start)
       const end = parseInstant(b.end)
       if (kwh === null || kwh <= 0 || !start || !end || end <= start) return null
-      return { id: typeof b.id === 'string' && b.id ? b.id : makeId(), kwh, start, end }
+      return { id: typeof b.id === 'string' && b.id ? b.id : makeId(), kwh, start, end, name: cleanName(b.name) }
     })
     .filter(Boolean)
     .sort((a, b) => a.start - b.start || a.end - b.end)
@@ -77,7 +96,13 @@ export function usageBoostsForSave(boosts, now = new Date()) {
   return (Array.isArray(boosts) ? boosts : [])
     .filter(b => b && b.end instanceof Date && b.start instanceof Date && b.end > now)
     .sort((a, b) => a.start - b.start || a.end - b.end)
-    .map(b => ({ id: b.id, kwh: Math.round(b.kwh * 100) / 100, start: b.start.toISOString(), end: b.end.toISOString() }))
+    .map(b => {
+      const saved = { id: b.id, kwh: Math.round(b.kwh * 100) / 100, start: b.start.toISOString(), end: b.end.toISOString() }
+      // Every save of the one list passes through here, the Boost dialog's too, so a name must be kept or it is wiped
+      const name = cleanName(b.name)
+      if (name) saved.name = name
+      return saved
+    })
 }
 
 /** The boosts without the one with this id: cancelling it, whether it has started or not, which takes any energy it had left out of the plan. */
@@ -107,7 +132,7 @@ export function validateBoost(boost, now = new Date(), timeZone = HOUSE_TIME_ZON
   const { start, end } = boost
   if (!(start instanceof Date) || isNaN(start) || !(end instanceof Date) || isNaN(end)) return 'Choose a start and an end.'
   if (end <= start) return 'The end must be after the start.'
-  if ((end - start) / HOUR_MS > MAX_BOOST_HOURS) return `A ${BOOST_WORD} can last at most ${MAX_BOOST_HOURS} hours.`
+  if ((end - start) / HOUR_MS > MAX_BOOST_HOURS) return `${PLANNED_USAGE_LABEL} can last at most ${MAX_BOOST_HOURS} hours.`
   if (end <= now) return 'The end must be in the future.'
   // It may run past the end of the last day (the part beyond is stored and counts once the prediction reaches it), but must start inside
   const last = localDayWindow(lastProjectionDay(now, timeZone), timeZone)
@@ -181,7 +206,7 @@ const dateKeyPlusOne = (dateKey) => {
 }
 
 /** 'today', 'tomorrow', or 'Thu 3 Dec' for a wall-clock date, as seen on the day `todayKey`. */
-function dayWord(dateKey, todayKey) {
+export function dayWord(dateKey, todayKey) {
   if (dateKey === todayKey) return 'today'
   if (dateKey === dateKeyPlusOne(todayKey)) return 'tomorrow'
   const [y, m, d] = dateKey.split('-').map(Number)
@@ -229,21 +254,21 @@ export function remainingKwh(boost, now = new Date()) {
 /**
  * The part of each boost that falls on one local day, as minutes of that day for the day chart's x axis, as the VPP
  * bands are (a boost across midnight is cut at both ends).
- * @returns {Array<{ id, kwh, startMinutes, endMinutes, start, end }>}
+ * @returns {Array<{ id, kwh, name, startMinutes, endMinutes, start, end }>} `name` is '' when the entry has none
  */
 export function boostBandsForDay(boosts, dateKey, timeZone = HOUSE_TIME_ZONE) {
   if (!Array.isArray(boosts) || !dateKey) return []
   return boosts.flatMap(b =>
     vppBandsForDay([{ start: b.start, end: b.end }], dateKey, timeZone)
-      .map(band => ({ id: b.id, kwh: b.kwh, startMinutes: band.startMinutes, endMinutes: band.endMinutes, start: b.start, end: b.end }))
+      .map(band => ({ id: b.id, kwh: b.kwh, name: b.name || '', startMinutes: band.startMinutes, endMinutes: band.endMinutes, start: b.start, end: b.end }))
   )
 }
 
 /**
- * One line of the page's notice for a boost, e.g. "Usage boost: 4 kWh, today 16:00–18:00" (an upcoming or running one).
+ * One line for an entry, e.g. "Oven: 4 kWh, today 16:00–18:00", or "Planned usage: ..." with no name (an upcoming or running one).
  */
 export function boostNoticeText(boost, formatTime = t => t, now = new Date(), timeZone = HOUSE_TIME_ZONE) {
   const when = describeBoostWindow(boost, formatTime, now, timeZone)
   const lower = /^(Today|Tomorrow)/.test(when) ? when.charAt(0).toLowerCase() + when.slice(1) : when
-  return `Usage ${BOOST_WORD}: ${boostEnergyText(boost)}, ${lower}${boostStatus(boost, now) === 'underway' ? ' (under way)' : ''}`
+  return `${boost.name || PLANNED_USAGE_LABEL}: ${boostEnergyText(boost)}, ${lower}${boostStatus(boost, now) === 'underway' ? ' (under way)' : ''}`
 }

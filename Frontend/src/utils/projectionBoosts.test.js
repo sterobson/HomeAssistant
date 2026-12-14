@@ -62,12 +62,29 @@ describe("the owner's usage boosts in the projection", () => {
 
   it("mentions the boost in a day's tooltip and an hour's, only when there is some", () => {
     const [today] = dailyProjectionTotals(projectionOf(raw), NOW)
-    expect(dailyTotalsTooltipLines(today, 'energy')).toContain('Usage boost 4.0 kWh')
+    expect(dailyTotalsTooltipLines(today, 'energy')).toContain('Planned usage 4.0 kWh')
     const [none] = dailyProjectionTotals(projectionOf(run(START, 12)), NOW)
-    expect(dailyTotalsTooltipLines(none, 'energy').some(l => l.startsWith('Usage boost'))).toBe(false)
+    expect(dailyTotalsTooltipLines(none, 'energy').some(l => l.startsWith('Planned usage'))).toBe(false)
     const withBoost = projectionOf([point('2026-12-02T16:00:00Z', { boostKwh: 2, loadKwh: 2.5 })])
-    expect(outlookTooltipLines({ slot: withBoost.slots[0], x: 0, y: 50 })).toContain('Includes your usage boost: 2.0 kWh')
-    expect(outlookTooltipLines({ slot: projectionOf([point('2026-12-02T16:00:00Z')]).slots[0], x: 0, y: 50 }).some(l => l.includes('boost'))).toBe(false)
+    expect(outlookTooltipLines({ slot: withBoost.slots[0], x: 0, y: 50 })).toContain('Includes your planned usage: 2.0 kWh')
+    expect(outlookTooltipLines({ slot: projectionOf([point('2026-12-02T16:00:00Z')]).slots[0], x: 0, y: 50 }).some(l => /boost|planned usage/i.test(l))).toBe(false)
+  })
+
+  it("names the planned usage over an hour in that hour's tooltip, when it has a name", () => {
+    const boosts = [
+      { id: 'oven', name: 'Oven', kwh: 2, start: new Date('2026-12-02T16:00:00Z'), end: new Date('2026-12-02T18:00:00Z') },
+      { id: 'plain', name: '', kwh: 1, start: new Date('2026-12-02T16:30:00Z'), end: new Date('2026-12-02T17:30:00Z') },
+      { id: 'later', name: 'Washing', kwh: 1, start: new Date('2026-12-02T19:00:00Z'), end: new Date('2026-12-02T20:00:00Z') }
+    ]
+    const model = outlookModel(projectionOf(run(START, 12, i => ({ boostKwh: i === 4 ? 2 : 0, loadKwh: 2.5 }))), [], 50, NOW, undefined, boosts)
+    expect(model.boostBands.map(b => b.name)).toEqual(['Oven', '', 'Washing'])
+    const hour = model.solar.find(p => p.slot.start.getTime() === Date.parse('2026-12-02T16:00:00Z'))
+    expect(hour.plannedUsageNames).toEqual(['Oven'])
+    expect(outlookTooltipLines(hour)).toContain('Includes your planned usage: 2.0 kWh (Oven)')
+    // an hour with no named entry over it says only the energy, and one with none says nothing
+    const other = model.solar.find(p => p.slot.start.getTime() === Date.parse('2026-12-02T14:00:00Z'))
+    expect(other.plannedUsageNames).toBeUndefined()
+    expect(model.solar.find(p => p.slot.start.getTime() === Date.parse('2026-12-02T19:00:00Z')).plannedUsageNames).toEqual(['Washing'])
   })
 })
 

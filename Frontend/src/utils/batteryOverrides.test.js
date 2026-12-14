@@ -2,13 +2,13 @@ import { describe, expect, it } from 'vitest'
 import { normaliseUsageBoosts } from './usageBoosts.js'
 import {
   addOverride,
+  BOOST_KINDS,
   bannerText,
   boostButtonSummary,
   chargeFor,
   conflictingOverrides,
   currentOverrides,
   defaultOverrideForm,
-  formForKind,
   boostsForSave,
   normaliseBoosts,
   describeOverride,
@@ -239,22 +239,14 @@ describe('the quick actions', () => {
 })
 
 describe('the editor form', () => {
-  it('starts as a usage boost at the next whole hour, for an hour, as it always has', () => {
-    const o = formToOverride(defaultOverrideForm(NOON), NOON)
-    expect(o).toMatchObject({ kind: 'usage', kwh: 2, targetPercent: null })
-    expect(o.start).toEqual(at(13))
-    expect(o.end).toEqual(at(14))
-  })
-
-  it('starts an action boost now, for an hour, and moves a new form between the two when its kind changes', () => {
-    const charge = formToOverride(defaultOverrideForm(NOON, undefined, 'charge'), NOON)
+  it('starts as a charge now, for an hour, and has no energy field: planned usage has its own dialog', () => {
+    const charge = formToOverride(defaultOverrideForm(NOON), NOON)
     expect(charge).toMatchObject({ kind: 'charge', targetPercent: null })
     expect(charge.start).toEqual(NOON)
     expect(charge.end).toEqual(new Date('2026-12-02T13:10:00Z'))
-    const switched = formToOverride(formForKind(defaultOverrideForm(NOON), 'hold', NOON), NOON)
-    expect(switched.kind).toBe('hold')
-    expect(switched.start).toEqual(NOON)
-    expect(formToOverride(formForKind({ ...defaultOverrideForm(NOON, undefined, 'hold'), kwh: '5' }, 'usage', NOON), NOON)).toMatchObject({ kind: 'usage', kwh: 5, start: at(13) })
+    expect(charge).not.toHaveProperty('kwh')
+    expect(defaultOverrideForm(NOON)).not.toHaveProperty('kwh')
+    expect(formToOverride(defaultOverrideForm(NOON, undefined, 'hold'), NOON).kind).toBe('hold')
   })
 
   it('reads a later start and an until time, and a level for charge only', () => {
@@ -349,8 +341,13 @@ describe('the one Boost button', () => {
     expect(summary([make('a', 'charge', at(14), at(16)), make('b', 'hold', at(11), at(13))]).detail).toBe('hold until 13:00')
   })
 
-  it('names a usage boost under way', () => {
-    expect(summary([{ id: 'u', kind: 'usage', kwh: 4, start: at(11), end: at(17), targetPercent: null, created: at(11) }]).detail).toBe('usage boost 4 kWh until 17:00')
+  it('leaves planned usage to its own button: it is not a boost, not counted, not named', () => {
+    const usage = { id: 'u', kind: 'usage', kwh: 4, start: at(11), end: at(17), targetPercent: null, created: at(11), name: 'Oven' }
+    expect(summary([usage])).toMatchObject({ detail: '', count: 0, active: false })
+    const withHold = summary([usage, make('a', 'hold', at(11), at(16))])
+    expect(withHold).toMatchObject({ detail: 'hold until 16:00', others: 0, count: 1 })
+    expect(withHold.title).not.toMatch(/usage|oven/i)
+    expect(summary([]).title).toBe('Battery boost: charge, hold, discharge or stop exporting')
   })
 
   it('carries the VPP warning in the summary and the tooltip', () => {
@@ -424,19 +421,24 @@ describe('one list for every kind of boost', () => {
     expect(overrideBandsForDay([usage], '2026-12-02')).toEqual([])
   })
 
-  it('validates a usage boost as it always was, and says what is wrong in sentence case', () => {
-    const usage = { kind: 'usage', kwh: 4, start: at(16), end: at(18) }
-    expect(validateOverride(usage, NOON)).toBe('')
-    expect(validateOverride({ ...usage, kwh: 0 }, NOON)).toBe(`Enter how many kWh you'll use.`)
-    expect(validateOverride({ ...usage, end: at(16) }, NOON)).toBe('The end must be after the start.')
-    expect(validateOverride({ ...usage, start: at(8), end: at(11) }, NOON)).toBe('The end must be in the future.')
+  it('does not offer planned usage as a kind of boost: the Boost dialog refuses it', () => {
+    expect(BOOST_KINDS).toEqual(['charge', 'hold', 'discharge', 'noExport'])
+    expect(validateOverride({ kind: 'usage', kwh: 4, start: at(16), end: at(18) }, NOON)).toBe('Choose what the boost should do.')
   })
 
-  it('describes a usage boost beside the others', () => {
-    const usage = { id: 'u', kind: 'usage', kwh: 4, start: at(16), end: at(18), targetPercent: null, created: at(12) }
-    expect(kindText(usage)).toBe('Usage boost 4 kWh')
-    expect(describeOverride(usage, t => t, NOON)).toBe('Usage boost 4 kWh from 16:00 until 18:00')
-    expect(bannerText({ ...usage, start: at(11) }, t => t, NOON)).toBe('Usage boost: 4 kWh until 18:00')
-    expect(overrideStatusText({ ...usage, start: at(12), end: at(15) }, t => t, NOON)).toMatch(/^Under way: \d/)
+  it('carries planned usage, with its name, through a save made from the Boost dialog untouched', () => {
+    // The Boost dialog is handed the whole list and hands it all back: a name must not be wiped by adding a hold
+    const everything = normaliseBoosts([
+      { id: 'oven', kind: 'usage', name: 'Oven', kwh: 2, start: '2026-12-02T18:00:00Z', end: '2026-12-02T19:00:00Z' },
+      { id: 'old', kwh: 4, start: '2026-12-02T16:00:00Z', end: '2026-12-02T17:00:00Z' }
+    ])
+    const saved = boostsForSave(addOverride(everything, make('h', 'hold', at(15), at(19)), NOON).list, NOON)
+    expect(saved.find(b => b.id === 'oven')).toEqual({ kind: 'usage', id: 'oven', name: 'Oven', kwh: 2, start: '2026-12-02T18:00:00.000Z', end: '2026-12-02T19:00:00.000Z' })
+    // An entry saved before names has none, and none is written for it
+    expect(saved.find(b => b.id === 'old')).not.toHaveProperty('name')
+    expect(saved.find(b => b.id === 'old')).toMatchObject({ kind: 'usage', kwh: 4 })
+    expect(saved.find(b => b.id === 'h')).toMatchObject({ kind: 'hold' })
+    // and cancelling the hold leaves them too
+    expect(boostsForSave(withoutOverride(normaliseBoosts(saved), 'h'), NOON).map(b => b.id).sort()).toEqual(['old', 'oven'])
   })
 })

@@ -18,6 +18,7 @@
         </svg>
       </button>
       <BatteryBoostButton v-if="!isYearlyMode && !isMonthlyMode" class="boost-slot" :vpp-events="vppEvents" @open="showBoostModal = true" />
+      <PlannedUsageButton v-if="!isYearlyMode && !isMonthlyMode" class="boost-slot planned-slot" @open="showPlannedModal = true" />
     </div>
 
     <Toast
@@ -178,7 +179,8 @@
 
     <ExpectedCarChargingModal v-if="showCarModal" @save="showCarModal = false" @cancel="showCarModal = false" />
 
-    <BatteryBoostModal v-if="showBoostModal" :has-auto-zone="hasAutoZone" :vpp-events="vppEvents" @close="showBoostModal = false" />
+    <BatteryBoostModal v-if="showBoostModal" :vpp-events="vppEvents" @close="showBoostModal = false" />
+    <PlannedUsageModal v-if="showPlannedModal" :has-auto-zone="hasAutoZone" @close="showPlannedModal = false" />
 
     <BatterySetupModal
       v-if="showSetupModal"
@@ -211,6 +213,8 @@ import { useForecastRecap } from '../composables/useForecastRecap.js'
 import ExpectedCarChargingModal from '../components/ExpectedCarChargingModal.vue'
 import BatteryBoostButton from '../components/BatteryBoostButton.vue'
 import BatteryBoostModal from '../components/BatteryBoostModal.vue'
+import PlannedUsageButton from '../components/PlannedUsageButton.vue'
+import PlannedUsageModal from '../components/PlannedUsageModal.vue'
 import { useDeviceSettings } from '../composables/useDeviceSettings.js'
 import { boostBandsForDay, currentBoosts } from '../utils/usageBoosts.js'
 import { currentOverrides, overrideBandsForDay } from '../utils/batteryOverrides.js'
@@ -943,7 +947,7 @@ const nowTimer = setInterval(() => { now.value = new Date() }, 60000)
 
 const { formatTimeDisplay } = useFormatting()
 
-// The owner's usage boosts (extra use they said they'd have, see utils/usageBoosts.js): the ones not yet over, marked on the
+// The owner's planned usage (extra use they said they'd have, see utils/usageBoosts.js): the ones not yet over, marked on the
 // shown day's chart and drawn on the 7-day overview. Read here so they show without opening the editor.
 const { usageBoosts, batteryOverrides, pauseCarForVppEnabled, savePauseCarForVpp, loadSettings: loadDeviceSettings, reloadSettings: reloadDeviceSettings } = useDeviceSettings()
 
@@ -1326,9 +1330,11 @@ function handleEditZoneFromList(ruleId) {
 // Setup modal state
 const showSetupModal = ref(false)
 const showCarModal = ref(false)
-// The battery boost modal (every kind of boost, the quick actions, one list), opened by the Boost button in the date row
+// The battery boost modal (the four kinds of boost, the quick actions, one list), opened by the Boost button in the date row
 const showBoostModal = ref(false)
-// Only Auto plans around a usage boost (a drawn Auto zone, or the gaps being Auto), so the editor says so when there is none
+// The planned usage modal, opened by the Planned usage button beside it
+const showPlannedModal = ref(false)
+// Only Auto plans around planned usage (a drawn Auto zone, or the gaps being Auto), so the dialog says so when there is none
 const hasAutoZone = computed(() => hasAutoAnywhere(rules.value, outsideZones.value))
 
 // Modal state
@@ -1520,7 +1526,7 @@ function handleDelete(ruleId) {
   letter-spacing: 0.01em;
 }
 
-/* The Boost button shares the date row (no row of its own). It gives way first: an active boost's text is cut short with an ellipsis. */
+/* The Boost and Planned usage buttons share the date row (no row of their own). They give way first: an active one's text is cut short with an ellipsis. */
 .boost-slot {
   flex: 0 1 auto;
   min-width: 0;

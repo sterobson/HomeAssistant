@@ -270,7 +270,7 @@ async function savePauseCarForVpp(enabled) {
 }
 
 // The owner's battery boosts: one list in the device settings (`battery.usageBoosts`) holding every kind (utils/batteryOverrides.js):
-// the usage boost (extra use at a known time, for the Auto plan and the prediction) and the action boosts (charge now, hold,
+// planned usage (extra use at a known time, for the Auto plan and the prediction) and the action boosts (charge now, hold,
 // discharge, don't export, each for a while). `batteryBoosts` is all of them, start-ordered, as { id, kind, start: Date, end: Date,
 // kwh (usage), targetPercent, created }; `usageBoosts` and `batteryOverrides` are its two halves. One that has ended is still in
 // it until the next save drops it, so filter with currentBoosts / currentOverrides before showing or counting.

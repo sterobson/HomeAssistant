@@ -117,7 +117,8 @@ import { netCostPence, vppEarningsPence, vppEventLabel, VPP_ESTIMATE_NOTE } from
 import { decisionTooltipLines, segmentAtMinute } from '../utils/batteryDecisions.js'
 import { plannedTooltipLines, predictionWhyLines } from '../utils/autoPlan.js'
 import { dispatchPriceAtMinute, importLineWithDispatches, withDispatchPrices } from '../utils/dispatchPrices.js'
-import { BOOST_WORD } from '../utils/boostWord.js'
+import { PLANNED_USAGE_LABEL } from '../utils/boostWord.js'
+import { plannedUsageBandLabel } from '../utils/plannedUsage.js'
 import {
   DECISION_STRIP_SPACE,
   PLAN_HOLD_DASH,
@@ -242,8 +243,9 @@ const props = defineProps({
     type: Array,
     default: () => []
   },
-  // The owner's usage boosts on this day (utils/usageBoosts.js → boostBandsForDay), as minutes of the day:
-  // [{ id, kwh, startMinutes, endMinutes }]. Marked as a faint pink band with its energy; draw-only.
+  // The owner's planned usage on this day (utils/usageBoosts.js → boostBandsForDay), as minutes of the day:
+  // [{ id, kwh, name, startMinutes, endMinutes }]. Marked as a faint pink band, labelled with its name (or "Planned usage")
+  // and energy; draw-only.
   boostBands: {
     type: Array,
     default: () => []
@@ -695,9 +697,13 @@ const vppEventPlugin = {
   }
 }
 
-// The owner's usage boosts (extra use they said they'd have) as a faint pink band over the window they cover, with the
-// energy in a small pill at the foot of the plot. Draw-only, like the VPP bands, so the zone interactions are untouched.
+// The owner's planned usage (extra use they said they'd have) as a faint pink band over the window it covers, with a small label
+// at the top of the plot: its name and energy ("Oven 2 kWh"), or "Planned usage 2 kWh" with no name. Draw-only, like the VPP
+// bands, so the zone interactions are untouched.
 const BOOST_COLOUR = '#e84393'
+// How far below the top of the plot each row of labels starts. The first is clear of the zones' clock icons (the top 20px) and the
+// battery boosts' pills (26px down, 14 high); a label that would overlap another takes the next row.
+const PLANNED_LABEL_ROWS = [44, 62, 80]
 
 const hasVisibleBoostBands = computed(() =>
   MINUTE_AXIS_MODES.includes(props.chartMode) && props.boostBands.length > 0
@@ -749,14 +755,19 @@ const usageBoostPlugin = {
     ctx.font = 'bold 10px sans-serif'
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
+    // The label is never left out for a narrow band (it is what names the band) and may be wider than it
+    const rowEdges = PLANNED_LABEL_ROWS.map(() => -Infinity)
     for (const band of props.boostBands) {
       const { left, right } = boostBandPixels(chart, band)
       if (right <= left) continue
-      const text = `+${Math.round(band.kwh * 10) / 10} kWh`
+      const text = plannedUsageBandLabel(band)
       const pillW = ctx.measureText(text).width + 10
       const pillH = 14
       const centerX = Math.max(chartArea.left + pillW / 2, Math.min(chartArea.right - pillW / 2, (left + right) / 2))
-      const pillY = chartArea.bottom - pillH - 4
+      let row = rowEdges.findIndex(edge => centerX - pillW / 2 >= edge + 3)
+      if (row < 0) row = rowEdges.length - 1
+      rowEdges[row] = centerX + pillW / 2
+      const pillY = chartArea.top + PLANNED_LABEL_ROWS[row]
       ctx.globalAlpha = 1
       ctx.fillStyle = themeColors.value.bgTertiary
       ctx.strokeStyle = BOOST_COLOUR
@@ -776,13 +787,13 @@ const usageBoostPlugin = {
   }
 }
 
-// Repaint when the boosts change; they are drawn by a plugin, not a dataset.
+// Repaint when the planned usage changes; it is drawn by a plugin, not a dataset.
 watch(() => props.boostBands, () => {
   chartRef.value?.chart?.update('none')
 })
 
 // The owner's quick battery overrides (charge now, hold, discharge, don't export) as a faint teal band over the time they cover,
-// edged with solid lines (the usage boosts' are dotted), and named in a small pill at the top of the plot. Draw-only, like the
+// edged with solid lines (the planned usage's are dotted), and named in a small pill at the top of the plot. Draw-only, like the
 // VPP and boost bands, so the zone interactions are untouched.
 const OVERRIDE_COLOUR = '#16a085'
 
@@ -2224,7 +2235,7 @@ const ASSUMED_PRICE_DASH = [3, 3]
 // The prediction's bars for any energy chart, in the real bars' colours and positions (solar, import and discharge up; use,
 // export and charge down), faint and dashed. `points` are [{ x, solarKwh, houseKwh, carKwh, boostKwh, importKwh, exportKwh,
 // chargeKwh, dischargeKwh }]: the grid and battery flows only where the prediction carries them (the past-day recap's
-// bars are solar and use alone), and the car and the usage boosts only when there is some, each apart from the house.
+// bars are solar and use alone), and the car and the planned usage only when there is some, each apart from the house.
 function forecastEnergyDatasets(points, base) {
   const bar = (label, key, sign, rgb, order) => ({
     ...base,
@@ -2247,7 +2258,7 @@ function forecastEnergyDatasets(points, base) {
     )
   }
   if (points.some(f => f.carKwh > 0)) datasets.push(bar('Forecast car', 'carKwh', -1, '26, 188, 156', 14))
-  if (points.some(f => f.boostKwh > 0)) datasets.push(bar(`Forecast usage ${BOOST_WORD}`, 'boostKwh', -1, '232, 67, 147', 15))
+  if (points.some(f => f.boostKwh > 0)) datasets.push(bar(`Forecast ${PLANNED_USAGE_LABEL.toLowerCase()}`, 'boostKwh', -1, '232, 67, 147', 15))
   return datasets
 }
 
