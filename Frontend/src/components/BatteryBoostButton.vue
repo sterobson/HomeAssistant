@@ -13,8 +13,8 @@
     </svg>
     <span class="boost-word">Boost</span>
     <span v-if="summary.detail" class="boost-detail boost-detail-full" data-testid="boost-detail">{{ summary.detail }}</span>
-    <span v-if="summary.detail" class="boost-detail boost-detail-short" aria-hidden="true">{{ summary.shortDetail }}</span>
     <span v-if="summary.others > 0" class="boost-more" data-testid="boost-more">+{{ summary.others }}</span>
+    <span v-if="summary.count > 0" class="boost-count" aria-hidden="true" data-testid="boost-count">{{ summary.count }}</span>
     <span v-if="summary.warning" class="boost-warn" aria-hidden="true" data-testid="boost-warning">!</span>
   </button>
 </template>
@@ -124,22 +124,27 @@ const ariaLabel = computed(() => (summary.value.count > 0 ? `Battery boost. ${su
   color: var(--text-secondary);
 }
 
-.boost-detail-short {
+.boost-count {
   display: none;
 }
 
-/* A phone has room for only the detail, and a short form of it: the word "Boost" goes, the lightning bolt stays to say what this is */
+/* A phone has room for an icon and a number, not words (a clipped word reads worse than none): the lightning bolt says what this is and a count says how many are set, with the
+   whole of it in the tooltip and the screen-reader label. The orange "!" still sits on the corner. */
 @media (max-width: 600px) {
-  .boost-detail-full {
+  .boost-detail,
+  .boost-more {
     display: none;
   }
 
-  .boost-detail-short {
-    display: block;
+  .boost-count {
+    display: inline;
+    font-weight: 700;
+    color: var(--text-primary);
   }
 
   .boost-btn {
     padding: 0.4rem 0.5rem;
+    gap: 0.3rem;
   }
 
   .boost-btn.has-detail .boost-word {

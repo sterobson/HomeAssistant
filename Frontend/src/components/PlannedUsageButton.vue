@@ -14,8 +14,8 @@
     </svg>
     <span class="planned-word">Planned usage</span>
     <span v-if="summary.detail" class="planned-detail planned-detail-full" data-testid="planned-detail">{{ summary.detail }}</span>
-    <span v-if="summary.detail" class="planned-detail planned-detail-short" aria-hidden="true">{{ summary.shortDetail }}</span>
     <span v-if="summary.others > 0" class="planned-more" data-testid="planned-more">+{{ summary.others }}</span>
+    <span v-if="summary.count > 0" class="planned-count" aria-hidden="true" data-testid="planned-count">{{ summary.count }}</span>
   </button>
 </template>
 
@@ -122,22 +122,27 @@ const ariaLabel = computed(() => (summary.value.count > 0 ? `Planned usage. ${su
   color: var(--text-secondary);
 }
 
-.planned-detail-short {
+.planned-count {
   display: none;
 }
 
-/* A phone has room for little: the words go whatever is planned, and the detail takes its short form */
+/* A phone has room for an icon and a number, not words (a clipped word reads worse than none): the words go whatever is planned, the calendar icon says what this is and a count
+   says how many are planned, with the whole of it in the tooltip and the screen-reader label */
 @media (max-width: 600px) {
-  .planned-detail-full {
+  .planned-detail,
+  .planned-more {
     display: none;
   }
 
-  .planned-detail-short {
-    display: block;
+  .planned-count {
+    display: inline;
+    font-weight: 700;
+    color: var(--text-primary);
   }
 
   .planned-btn {
     padding: 0.4rem 0.5rem;
+    gap: 0.3rem;
   }
 
   .planned-word {

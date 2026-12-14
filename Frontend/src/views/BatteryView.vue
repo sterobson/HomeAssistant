@@ -1563,6 +1563,30 @@ function handleDelete(ruleId) {
   }
 }
 
+/* The narrowest phones (320px): everything in the row tightens a little so all six controls fit on the one line, whole, with the counts showing */
+@media (max-width: 360px) {
+  .date-nav {
+    padding-left: 0.25rem;
+    padding-right: 0.25rem;
+    gap: 0.25rem;
+  }
+
+  .date-label {
+    font-size: 0.8rem;
+  }
+
+  .date-nav-btn {
+    padding-left: 0.4rem;
+    padding-right: 0.4rem;
+    font-size: 0.9rem;
+  }
+
+  .recalc-btn {
+    padding-left: 0.35rem;
+    padding-right: 0.35rem;
+  }
+}
+
 .chart-wrapper {
   position: relative;
   /* At least most of the screen, so the "Next 7 days" overview below it is reached by scrolling */

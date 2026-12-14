@@ -1220,7 +1220,7 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   - **Page: two buttons, not one (owner, 2026-12-14: usage entries are not boosts but *planned usage*; built on branch `claude/planned-usage-frontend-2f9660`, not deployed, seen only against a stub API).**
     The "Boost" button, [BatteryBoostButton.vue](Frontend/src/components/BatteryBoostButton.vue), sits in the battery page's existing date row (owner, 2026-12-02: "too many options on the
     screen ... a single boost button that doesn't cause any more vertical space"), so the page is no taller than with no boost UI. It shows what is in force on itself (the first boost's text,
-    "+N" for the rest, dashed when only waiting, an orange "!" when a boost would replace an export event; on a phone just "hold 16:00" with the tooltip holding all of it) and opens
+    "+N" for the rest, dashed when only waiting, an orange "!" when a boost would replace an export event; on a phone just the bolt and a count, with the tooltip holding all of it) and opens
     [BatteryBoostModal.vue](Frontend/src/components/BatteryBoostModal.vue): the quick actions (charge for an hour, hold until, no export today, which ask before replacing an export event), a
     list of **the four action kinds only**, with edit and cancel and the per-boost VPP warning, and a form where you choose the kind. **Beside it is a "Planned usage" button**
     ([PlannedUsageButton.vue](Frontend/src/components/PlannedUsageButton.vue), same row, same height: 46.78px measured with and without it at 375px and 1280px) that opens
