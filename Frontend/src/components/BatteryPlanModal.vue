@@ -42,7 +42,7 @@
 
           <div class="quick" role="group" aria-label="Quick battery actions" data-testid="quick-actions">
             <div class="quick-buttons">
-              <button type="button" class="quick-btn" :disabled="quickBusy" @click="request(chargeFor(new Date()))">Charge for 1 hour</button>
+              <button type="button" class="quick-btn" :disabled="quickBusy" @click="request(chargeFor(new Date()))">Charge for 1 hour<ChargeArrow kind="charge" /></button>
               <button type="button" class="quick-btn" :class="{ active: holdOpen }" :disabled="quickBusy" :aria-expanded="holdOpen" @click="toggleHold">Hold until…</button>
               <button type="button" class="quick-btn" :disabled="quickBusy" @click="request(noExportToday(new Date()))">No export today</button>
             </div>
@@ -107,7 +107,7 @@
               />
               <template v-else>
                 <div class="plan-summary">
-                  <span class="plan-chip" :class="isPlannedUsage(item) ? 'chip-planned' : 'chip-action'" data-testid="plan-chip">{{ entryChip(item) }}</span>
+                  <span class="plan-chip" :class="isPlannedUsage(item) ? 'chip-planned' : 'chip-action'" data-testid="plan-chip">{{ entryChip(item) }}<ChargeArrow :kind="item.kind" /></span>
                   <span class="plan-text">{{ entryHeadline(item, formatTimeDisplay, now) }}</span>
                   <span class="plan-status">{{ entryWhen(item, formatTimeDisplay, now) }}</span>
                   <span v-if="entryStatus(item, now)" class="plan-status">{{ entryStatus(item, now) }}</span>
@@ -134,6 +134,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import BatteryActionForm from './BatteryActionForm.vue'
+import ChargeArrow from './ChargeArrow.vue'
 import PlannedUsageForm from './PlannedUsageForm.vue'
 import { useDeviceSettings } from '../composables/useDeviceSettings.js'
 import { useFormatting } from '../composables/useFormatting.js'

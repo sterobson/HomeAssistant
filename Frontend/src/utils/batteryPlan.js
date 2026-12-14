@@ -112,7 +112,7 @@ export function planButtonSummary(entries, vppEvents = [], now = new Date(), for
     const short = plannedUsageName(first) || `${formatKwh(first.kwh)} kWh`
     detail = running ? `${short} until ${describeInstant(first.end, formatTime, now, timeZone)}` : `${short} ${describeInstant(first.start, formatTime, now, timeZone)}`
   } else {
-    detail = running ? describeOverride(first, formatTime, now, timeZone) : `${kindText(first).replace(/ now$/, '')} from ${describeInstant(first.start, formatTime, now, timeZone)}`
+    detail = running ? describeOverride(first, formatTime, now, timeZone) : `${kindText(first, { later: true })} from ${describeInstant(first.start, formatTime, now, timeZone)}`
   }
 
   const warned = all

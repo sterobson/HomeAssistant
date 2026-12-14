@@ -36,7 +36,7 @@ describe('the one button', () => {
 
   it('shows an action in force as its own words, solid, and one still to come as "from"', () => {
     expect(summary([action('a', 'hold', 11, 16)])).toMatchObject({ detail: 'Hold until 16:00', count: 1, active: true })
-    expect(summary([action('a', 'charge', 14, 16)])).toMatchObject({ detail: 'Charge from 14:00', count: 1, active: false })
+    expect(summary([action('a', 'charge', 14, 16)])).toMatchObject({ detail: 'Charge ↑ from 14:00', count: 1, active: false })
     expect(summary([action('a', 'noExport', 14, 16)]).detail).toBe(`Don't export from 14:00`)
   })
 
@@ -75,6 +75,20 @@ describe('the one button', () => {
     expect(summary([planned('p', 13, 14), action('a', 'hold', 14, 18)], [event]).warning).toContain('VPP export event')
   })
 
+  it('puts an up arrow after an action that raises the charge and a down arrow after one that lowers it, in the summary and the tooltip', () => {
+    const up = summary([action('a', 'charge', 11, 16, { targetPercent: 80 })])
+    expect(up.detail).toBe('Charge to 80% ↑ until 16:00')
+    expect(up.title).toBe('Charging now ↑: your battery action until 16:00, to 80%')
+    const down = summary([action('a', 'discharge', 11, 16, { targetPercent: 20 })])
+    expect(down.detail).toBe('Discharge to 20% ↓ until 16:00')
+    expect(down.title).toContain('Discharging now ↓')
+    expect(summary([action('a', 'discharge', 14, 16)]).detail).toBe('Discharge ↓ from 14:00')
+    // None for hold, don't export or planned usage
+    const plain = summary([action('a', 'hold', 11, 16), planned('p', 18, 19, { name: 'Oven' })])
+    expect(`${plain.detail}
+${plain.title}`).not.toMatch(/[↑↓]/)
+  })
+
   it('never uses the old word for either kind', () => {
     const s = summary([planned('p', 11, 13, { name: 'Oven' }), action('a', 'hold', 11, 16), action('b', 'noExport', 11, 30, { created: iso(11, 30) }), action('c', 'charge', 20, 21)], [event])
     expect(`${s.detail}\n${s.title}\n${s.warning}`).not.toMatch(/boost/i)
@@ -98,10 +112,19 @@ describe('the rows of the one list', () => {
     expect(entryChip(read(action('h', 'hold', 14, 15))[0])).toBe('Hold')
   })
 
+  it('carries the arrow in the row headline of an action that moves the charge, and in no other', () => {
+    const rows = read(action('c', 'charge', 14, 16), action('d', 'discharge', 14, 16, { targetPercent: 20 }), action('h', 'hold', 14, 16), planned('p', 18, 19))
+    const headline = (id) => entryHeadline(rows.find(e => e.id === id), t => t, NOW)
+    expect(headline('c')).toBe('Charge ↑ from 14:00 until 16:00')
+    expect(headline('d')).toBe('Discharge to 20% ↓ from 14:00 until 16:00')
+    expect(headline('h')).not.toMatch(/[↑↓]/)
+    expect(headline('p')).not.toMatch(/[↑↓]/)
+  })
+
   it('says each in its own words, when it runs and, for planned usage under way, how much is left', () => {
     const [q, a, p] = currentPlanEntries(list, NOW)
     expect(entryHeadline(p, t => t, NOW)).toBe('Oven: 2 kWh')
-    expect(entryHeadline(a, t => t, NOW)).toBe('Charge to 80% from 14:00 until 16:00')
+    expect(entryHeadline(a, t => t, NOW)).toBe('Charge to 80% ↑ from 14:00 until 16:00')
     expect(entryWhen(p, t => t, NOW)).toBe('Today 18:00–19:00')
     expect(entryWhen(a, t => t, NOW)).toBe('Starts 14:00')
     expect(entryStatus(q, NOW)).toBe('Under way: 0.83 kWh still to use')

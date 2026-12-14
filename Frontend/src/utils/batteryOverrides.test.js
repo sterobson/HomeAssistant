@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { normaliseUsageBoosts } from './usageBoosts.js'
 import {
+  upcomingText,
+  chargeArrow,
+  chargeArrowLabel,
+  chargeDirection,
+  withChargeArrow,
   addOverride,
   ACTION_KINDS,
   bannerText,
@@ -275,25 +280,28 @@ describe('the editor form', () => {
 
 describe('the words', () => {
   it('names a kind with its level', () => {
-    expect(kindText(make('a', 'charge', at(13), at(14)))).toBe('Charge now')
-    expect(kindText(make('a', 'charge', at(13), at(14), { targetPercent: 80 }))).toBe('Charge to 80%')
-    expect(kindText(make('a', 'discharge', at(13), at(14), { targetPercent: 30 }))).toBe('Discharge to 30%')
+    expect(kindText(make('a', 'charge', at(13), at(14)))).toBe('Charge now ↑')
+    expect(kindText(make('a', 'charge', at(13), at(14), { targetPercent: 80 }))).toBe('Charge to 80% ↑')
+    expect(kindText(make('a', 'discharge', at(13), at(14), { targetPercent: 30 }))).toBe('Discharge to 30% ↓')
+    expect(kindText(make('a', 'hold', at(13), at(14)))).toBe('Hold')
+    expect(kindText(make('a', 'noExport', at(13), at(14)))).toBe(`Don't export`)
+    expect(kindText(make('a', 'charge', at(13), at(14)), { arrow: false, later: true })).toBe('Charge')
     expect(kindText(make('a', 'noExport', at(13), at(14)))).toBe(`Don't export`)
   })
 
   it('describes when, for the list', () => {
     expect(describeOverride(make('a', 'hold', at(11), at(16)), t => t, NOON)).toBe('Hold until 16:00')
     expect(describeOverride(make('a', 'hold', at(14), at(16)), t => t, NOON)).toBe('Hold from 14:00 until 16:00')
-    expect(describeOverride(make('a', 'charge', at(14), at(16)), t => t, NOON)).toBe('Charge from 14:00 until 16:00')
+    expect(describeOverride(make('a', 'charge', at(14), at(16)), t => t, NOON)).toBe('Charge ↑ from 14:00 until 16:00')
     expect(describeOverride(make('a', 'noExport', at(11), new Date('2026-12-03T00:00:00Z')), t => t, NOON)).toBe(`Don't export until midnight`)
-    expect(describeOverride(make('a', 'charge', at(11), at(7, 0, 3), { targetPercent: 90 }), t => t, NOON)).toBe('Charge to 90% until tomorrow 07:00')
+    expect(describeOverride(make('a', 'charge', at(11), at(7, 0, 3), { targetPercent: 90 }), t => t, NOON)).toBe('Charge to 90% ↑ until tomorrow 07:00')
     expect(describeOverride(make('a', 'hold', at(11), at(9, 30, 7)), t => t, NOON)).toBe('Hold until Mon 7 Dec 09:30')
   })
 
   it("says what the battery is doing as the app's reason does", () => {
-    expect(bannerText(make('a', 'charge', at(12), at(13)), t => t, NOON)).toBe('Charging now: your battery action until 13:00')
+    expect(bannerText(make('a', 'charge', at(12), at(13)), t => t, NOON)).toBe('Charging now ↑: your battery action until 13:00')
     expect(bannerText(make('a', 'hold', at(12), at(16)), t => t, NOON)).toBe('Holding now: your battery action until 16:00')
-    expect(bannerText(make('a', 'discharge', at(12), at(16), { targetPercent: 30 }), t => t, NOON)).toBe('Discharging now: your battery action until 16:00, down to 30%')
+    expect(bannerText(make('a', 'discharge', at(12), at(16), { targetPercent: 30 }), t => t, NOON)).toBe('Discharging now ↓: your battery action until 16:00, down to 30%')
     expect(bannerText(make('a', 'noExport', at(12), new Date('2026-12-03T00:00:00Z')), t => t, NOON)).toBe('No battery export: your battery action until midnight')
   })
 })
@@ -321,7 +329,7 @@ describe('a VPP event in the way', () => {
 describe('on the chart', () => {
   it('maps overrides onto the minutes of the day shown, cut at midnight', () => {
     const bands = overrideBandsForDay([make('a', 'hold', at(23), at(1, 0, 3)), make('b', 'charge', at(13), at(14), { targetPercent: 80 })], '2026-12-02')
-    expect(bands.map(b => [b.id, b.label, b.startMinutes, b.endMinutes])).toEqual([['a', 'Hold', 1380, 1440], ['b', 'Charge to 80%', 780, 840]])
+    expect(bands.map(b => [b.id, b.label, b.startMinutes, b.endMinutes])).toEqual([['a', 'Hold', 1380, 1440], ['b', 'Charge to 80% ↑', 780, 840]])
     expect(overrideBandsForDay([make('a', 'hold', at(23), at(1, 0, 3))], '2026-12-03').map(b => [b.startMinutes, b.endMinutes])).toEqual([[0, 60]])
   })
 })
@@ -397,5 +405,43 @@ describe('one list for every kind of boost', () => {
     expect(saved.find(b => b.id === 'h')).toMatchObject({ kind: 'hold' })
     // and cancelling the hold leaves them too
     expect(boostsForSave(withoutOverride(normaliseBoosts(saved), 'h'), NOON).map(b => b.id).sort()).toEqual(['old', 'oven'])
+  })
+})
+
+describe('the arrow for an action that moves the charge', () => {
+  it('maps charge to up, discharge to down, and everything else to none', () => {
+    expect(chargeDirection('charge')).toBe('up')
+    expect(chargeDirection('discharge')).toBe('down')
+    for (const kind of ['hold', 'noExport', 'usage', '', undefined, null, 'nonsense']) expect(chargeDirection(kind)).toBeNull()
+  })
+
+  it('has the arrow and its accessible label for the two that move it, and nothing for the rest', () => {
+    expect(chargeArrow('charge')).toBe('↑')
+    expect(chargeArrow('discharge')).toBe('↓')
+    expect(chargeArrowLabel('charge')).toBe('raises the charge')
+    expect(chargeArrowLabel('discharge')).toBe('lowers the charge')
+    for (const kind of ['hold', 'noExport', 'usage']) {
+      expect(chargeArrow(kind)).toBe('')
+      expect(chargeArrowLabel(kind)).toBe('')
+    }
+  })
+
+  it('puts the arrow right after the label, and leaves a label with none as it was', () => {
+    expect(withChargeArrow('Charge for 1 hour', 'charge')).toBe('Charge for 1 hour ↑')
+    expect(withChargeArrow('Discharge to 20%', 'discharge')).toBe('Discharge to 20% ↓')
+    expect(withChargeArrow('Hold', 'hold')).toBe('Hold')
+    expect(withChargeArrow(`Don't export`, 'noExport')).toBe(`Don't export`)
+  })
+
+  it('shows in every text the page builds for an action: the list line, the banner, the later line and the chart label', () => {
+    const charge = make('a', 'charge', at(14), at(16), { targetPercent: 80 })
+    const discharge = make('b', 'discharge', at(12), at(16))
+    expect(describeOverride(discharge, t => t, NOON)).toBe('Discharge now ↓ until 16:00')
+    expect(bannerText(discharge, t => t, NOON)).toBe('Discharging now ↓: your battery action until 16:00')
+    expect(upcomingText(charge, t => t, NOON)).toBe('Later: Charge to 80% ↑ from 14:00 until 16:00')
+    expect(overrideBandsForDay([charge], '2026-12-02').map(b => b.label)).toEqual(['Charge to 80% ↑'])
+    // Hold and don't export carry none
+    expect(describeOverride(make('c', 'hold', at(12), at(16)), t => t, NOON)).toBe('Hold until 16:00')
+    expect(bannerText(make('d', 'noExport', at(12), at(16)), t => t, NOON)).toBe('No battery export: your battery action until 16:00')
   })
 })

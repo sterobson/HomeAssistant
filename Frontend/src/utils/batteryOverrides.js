@@ -42,6 +42,24 @@ export const KIND_LABELS = {
   noExport: `Don't export`
 }
 
+/**
+ * Which way a battery action moves the charge (owner, 2026-12-14): charge raises it ('up'), discharge lowers it ('down'); hold and
+ * don't export leave it to the house and the sun, and planned usage is not an action, so they have none (null). Wherever an action
+ * is named the page puts the arrow after its label, as the plain characters the page already uses for sort direction.
+ */
+export const CHARGE_DIRECTION = { charge: 'up', discharge: 'down' }
+export const DIRECTION_ARROWS = { up: '↑', down: '↓' }
+export const DIRECTION_LABELS = { up: 'raises the charge', down: 'lowers the charge' }
+
+/** 'up', 'down' or null for a kind (anything that is not charge or discharge, planned usage included, is null). */
+export const chargeDirection = (kind) => CHARGE_DIRECTION[kind] || null
+/** The arrow character for a kind, or '' when it has none. */
+export const chargeArrow = (kind) => DIRECTION_ARROWS[chargeDirection(kind)] || ''
+/** The accessible label of the arrow for a kind ("raises the charge"), or '' when it has none. */
+export const chargeArrowLabel = (kind) => DIRECTION_LABELS[chargeDirection(kind)] || ''
+/** A label with the kind's arrow after it ("Charge now ↑"), unchanged for a kind with none. */
+export const withChargeArrow = (text, kind) => (chargeArrow(kind) ? `${text} ${chargeArrow(kind)}` : text)
+
 /** One line on what each kind does, for the editor. */
 export const KIND_HELP = {
   charge: 'Force the battery to charge, from solar first and then the grid, up to the level you choose.',
@@ -343,18 +361,24 @@ export function describeInstant(instant, formatTime = t => t, now = new Date(), 
   return `${WEEKDAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()]} ${d} ${MONTHS[m - 1]} ${time}`
 }
 
-/** "Charge now", "Charge to 80%", "Hold", "Discharge to 30%", "Don't export": the kind with its level. */
-export function kindText(o) {
-  if (o.kind === 'charge') return o.targetPercent == null ? KIND_LABELS.charge : `Charge to ${trimNumber(o.targetPercent)}%`
-  if (o.kind === 'discharge') return o.targetPercent == null ? KIND_LABELS.discharge : `Discharge to ${trimNumber(o.targetPercent)}%`
-  return KIND_LABELS[o.kind] || o.kind
+/**
+ * "Charge now ↑", "Charge to 80% ↑", "Hold", "Discharge to 30% ↓", "Don't export": the kind with its level and its arrow.
+ * `later` drops "now" ("Charge ↑"), which is only true of one that has started; `arrow: false` leaves the arrow off.
+ */
+export function kindText(o, { arrow = true, later = false } = {}) {
+  let text
+  if (o.kind === 'charge') text = o.targetPercent == null ? KIND_LABELS.charge : `Charge to ${trimNumber(o.targetPercent)}%`
+  else if (o.kind === 'discharge') text = o.targetPercent == null ? KIND_LABELS.discharge : `Discharge to ${trimNumber(o.targetPercent)}%`
+  else text = KIND_LABELS[o.kind] || o.kind
+  if (later) text = text.replace(/ now$/, '')
+  return arrow ? withChargeArrow(text, o.kind) : text
 }
 
 /** One line for the list: "Hold until 16:00", "Charge to 80% until tomorrow 07:00", or from a later start "Hold 16:00–18:00". */
 export function describeOverride(o, formatTime = t => t, now = new Date(), timeZone = HOUSE_TIME_ZONE) {
   const until = describeInstant(o.end, formatTime, now, timeZone)
   // "Charge now" is only true of one that has started, so a later one drops the "now"
-  if (o.start > now) return `${kindText(o).replace(/ now$/, '')} from ${describeInstant(o.start, formatTime, now, timeZone)} until ${until}`
+  if (o.start > now) return `${kindText(o, { later: true })} from ${describeInstant(o.start, formatTime, now, timeZone)} until ${until}`
   return `${kindText(o)} until ${until}`
 }
 
@@ -375,7 +399,7 @@ export function bannerText(o, formatTime = t => t, now = new Date(), timeZone = 
     noExport: 'No battery export'
   }[o.kind]
   const level = o.targetPercent == null ? '' : o.kind === 'charge' ? `, to ${trimNumber(o.targetPercent)}%` : `, down to ${trimNumber(o.targetPercent)}%`
-  return `${what}: your ${BATTERY_ACTION_WORD} until ${until}${level}`
+  return `${withChargeArrow(what, o.kind)}: your ${BATTERY_ACTION_WORD} until ${until}${level}`
 }
 
 /** What is waiting to start, for a quieter line under the banner. */

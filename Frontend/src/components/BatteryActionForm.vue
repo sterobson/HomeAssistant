@@ -7,7 +7,7 @@
       <label v-for="kind in ACTION_KINDS" :key="kind" class="choice">
         <input v-model="draft.kind" type="radio" name="action-kind" :value="kind" />
         <span class="choice-text">
-          <span class="choice-title">{{ KIND_LABELS[kind] }}</span>
+          <span class="choice-title">{{ KIND_LABELS[kind] }}<ChargeArrow :kind="kind" /></span>
           <span class="choice-help">{{ KIND_HELP[kind] }}</span>
         </span>
       </label>
@@ -63,6 +63,7 @@
 
 <script setup>
 import { computed, reactive } from 'vue'
+import ChargeArrow from './ChargeArrow.vue'
 import { useFormatting } from '../composables/useFormatting.js'
 import {
   ACTION_KINDS,
