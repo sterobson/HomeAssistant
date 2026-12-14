@@ -1265,7 +1265,7 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   the Auto plan and the projection to be remade at once (`_forceAutoPlan`, `_forceProjection`), so adding a boost shows within
   seconds and an unrelated settings change does nothing. Published per hour as `boostKwh` (inside `loadKwh`,
   `BatteryProjectionPointDto`). Tests: `UsageBoostTests` (including the controller re-planning). The frontend is in
-  [Frontend/README.md](Frontend/README.md) ("Usage boosts"). Not seen with a real inverter or house; replayed only against a
+  [Frontend/README.md](Frontend/README.md) ("Planned usage", called "Usage boosts" until 2026-12-14). Not seen with a real inverter or house; replayed only against a
   stub API in the browser.
 - **The usage boost is "planned usage", and may have a name** (owner, 2026-12-14: they are "not really boosts", they are planned usage;
   backend built and tested with fakes, **not deployed**; the page is a separate change). User-facing, the usage kind is **planned usage**;
@@ -1340,12 +1340,17 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   - **Re-planning at once.** The `SettingsUpdated` handler compares the usage-boost key *and* the action-boost key (`BatteryOverrides.Key`), forces the Auto plan and the
     projection, and runs a pass; a wake-up is scheduled at the next start or end of any action boost (`ScheduleOverrideWake`, 1 s after) and forces both plans too.
     Unreadable settings mean no boosts, never an exception out of the pass. Pinned through the real `AutoPlanService` for the live plan, the projection and the what-if.
-  - **Page.** One control: a single "Boost" button, [BatteryBoostButton.vue](Frontend/src/components/BatteryBoostButton.vue), in the battery page's existing date row (owner,
-    2026-12-02: "too many options on the screen ... a single boost button that doesn't cause any more vertical space"), so the page is no taller than with no boost UI. It shows what is
-    in force on itself (the first boost's text, "+N" for the rest, dashed when only waiting, an orange "!" when a boost would replace an export event; on a phone just
-    "hold 16:00" with the tooltip holding all of it) and opens [BatteryBoostModal.vue](Frontend/src/components/BatteryBoostModal.vue): the quick actions (charge for an hour,
-    hold until, no export today, which ask before replacing an export event), one list of every kind with edit and cancel and the per-boost VPP warning, and a form where you choose
-    the kind. The old bar, with its banner per boost and its own rows, is gone. See [Frontend/README.md](Frontend/README.md).
+  - **Page: one button and one dialog (owner, 2026-12-14: usage entries are not boosts but *planned usage*, and "these belong in one button and one dialog"; built on branch `claude/planned-usage-frontend-2f9660`, not deployed, seen only against a stub API).**
+    The page's one control, [BatteryPlanButton.vue](Frontend/src/components/BatteryPlanButton.vue), sits in the battery page's existing date row (owner, 2026-12-02: "too many options on the screen ... a single boost button
+    that doesn't cause any more vertical space"), so the page is no taller than with no such UI (46.78px at 320, 375 and 1280). It shows the first thing in force or waiting, of either kind ("Oven 18:00", "Hold until 16:00"), "+N" for the rest, "Plan" when nothing is set,
+    dashed when only waiting, an orange "!" when a battery action would replace an export event; on a phone just the icon and a count, with the tooltip holding all of it. It opens
+    [BatteryPlanModal.vue](Frontend/src/components/BatteryPlanModal.vue), titled "Planned usage and battery actions": planned usage first (an optional name of up to 20 characters, "Power for a time" (kW and a duration) or "Energy over a time" (kWh and a duration),
+    a day and a start), then the battery actions (the quick ones: charge for an hour, hold until, no export today, which ask before replacing an export event; and a form for any of the four kinds including discharge), then **one list** of everything set, each row marked
+    with its kind, with edit (in place) and cancel and the per-entry export-event warning. Planned usage is stored as `kwh`, `start`, `end` and a new optional **`name`** (trimmed, at most 20, empty means none; `usage` entries with no name keep working, and an old one
+    opens as "Energy over a time"). **The dialog saves the whole list through `changeBoosts`**, so a battery action's save keeps every planned usage's `name`. **Deploy Functions first:** its `UsageBoostDto` copy must know `name`. The chart labels each planned usage
+    ("Oven 2 kWh") above its band and the 7-day outlook's hour tooltip names them. **No user-facing string on the page says "boost" any more** (the decision strip says "Action", its tooltip "(your battery action)"); the stored key `usageBoosts`, every `kind` value, the decision
+    cause `boost` and the code's names are unchanged. **Direction arrows (owner, 2026-12-14):** an action that raises the charge (charge) gets an up arrow after its label and one that lowers it (discharge) a down arrow, everywhere it is named (the button, the list rows, the quick buttons, the form's kinds, the chart's pills); `chargeDirection` in `utils/batteryOverrides.js` holds the mapping. **Not changed, and not the page's to change:** the app's own decision reasons ("Holding now: your battery boost until 16:00"), shown in the decision tooltip, still say "boost" until the NetDaemon side is reworded.
+    See [Frontend/README.md](Frontend/README.md) ("Planned usage and battery actions").
   - **Known limit: a stale tab can undo a boost.** `changeBoosts` fetches the settings afresh before it merges, so adding, editing or cancelling a boost is safe; but every
     *other* save in `useDeviceSettings` (boiler path, car windows, device rules...) merges into the copy that tab holds and does not refetch, so a tab left open since
     before a boost was set or cancelled can bring a cancelled one back, or drop a new one, the next time it saves something else. Action boosts move the inverter,

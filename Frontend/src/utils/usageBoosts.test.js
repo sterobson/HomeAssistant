@@ -20,17 +20,17 @@ import {
   wallTimeToInstant,
   withoutBoost
 } from './usageBoosts.js'
-import { BOOST_WORD, BOOST_WORD_PLURAL } from './boostWord.js'
+import { PLANNED_USAGE_LABEL, PLANNED_USAGE_WORD } from './boostWord.js'
 
 // Wed 2 Dec 2026, 12:10 GMT
 const NOW = new Date('2026-12-02T12:10:00Z')
 const at = iso => new Date(iso)
 const boost = (start, end, kwh = 4, id = `${start}-${end}`) => ({ id, kwh, start: at(start), end: at(end) })
 
-describe('the word for a boost', () => {
-  it('is one word in one place', () => {
-    expect(BOOST_WORD).toBe('boost')
-    expect(BOOST_WORD_PLURAL).toBe('boosts')
+describe('the words for planned usage', () => {
+  it('are whole phrases in one place, and nothing is composed around them', () => {
+    expect(PLANNED_USAGE_WORD).toBe('planned usage')
+    expect(PLANNED_USAGE_LABEL).toBe('Planned usage')
   })
 })
 
@@ -168,7 +168,7 @@ describe('validateBoost', () => {
     expect(validateBoost({ ...ok, end: new Date('nope') }, NOW)).toBe('Choose a start and an end.')
     expect(validateBoost({ ...ok, end: ok.start }, NOW)).toBe('The end must be after the start.')
     expect(validateBoost({ ...ok, start: at('2026-12-02T09:00:00Z'), end: at('2026-12-02T11:00:00Z') }, NOW)).toBe('The end must be in the future.')
-    expect(validateBoost({ ...ok, end: at('2026-12-03T17:00:00Z') }, NOW)).toBe('A boost can last at most 24 hours.')
+    expect(validateBoost({ ...ok, end: at('2026-12-03T17:00:00Z') }, NOW)).toBe('Planned usage can last at most 24 hours.')
   })
 
   it('allows one already under way, and any day the prediction covers, but not beyond', () => {
@@ -278,9 +278,9 @@ describe('describing a boost', () => {
   })
 
   it('writes the notice, marking one under way', () => {
-    expect(boostNoticeText(boost('2026-12-02T16:00:00Z', '2026-12-02T18:00:00Z'), t => t, NOW)).toBe('Usage boost: 4 kWh, today 16:00–18:00')
-    expect(boostNoticeText(boost('2026-12-02T11:00:00Z', '2026-12-02T14:00:00Z', 6), t => t, NOW)).toBe('Usage boost: 6 kWh, today 11:00–14:00 (under way)')
-    expect(boostNoticeText(boost('2026-12-05T18:00:00Z', '2026-12-05T20:00:00Z'), t => t, NOW)).toBe('Usage boost: 4 kWh, Sat 5 Dec 18:00–20:00')
+    expect(boostNoticeText(boost('2026-12-02T16:00:00Z', '2026-12-02T18:00:00Z'), t => t, NOW)).toBe('Planned usage: 4 kWh, today 16:00–18:00')
+    expect(boostNoticeText(boost('2026-12-02T11:00:00Z', '2026-12-02T14:00:00Z', 6), t => t, NOW)).toBe('Planned usage: 6 kWh, today 11:00–14:00 (under way)')
+    expect(boostNoticeText(boost('2026-12-05T18:00:00Z', '2026-12-05T20:00:00Z'), t => t, NOW)).toBe('Planned usage: 4 kWh, Sat 5 Dec 18:00–20:00')
   })
 })
 

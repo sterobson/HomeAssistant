@@ -38,7 +38,7 @@
       <p class="tuning-note">
         Measured against the forecast made the evening before, before any factor is applied, over the last {{ tuning.windowDays }} days at most.
         The factors move by at most 0.02 a day, stay within set limits, and hold until {{ tuning.minimumDays }} usable days exist.
-        A day is ignored if the energy history has gaps; a day with the car guessed rather than measured, or a usage {{ BOOST_WORD }}, counts for solar only.
+        A day is ignored if the energy history has gaps; a day with the car guessed rather than measured, or planned usage, counts for solar only.
       </p>
       <p v-if="tuning.enabled && tuning.tuned" class="tuning-note">
         Heading for use {{ factorText(tuning.useTarget) }}, solar {{ factorText(tuning.solarSunnyTarget) }} on sunny days and
@@ -57,7 +57,6 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { errorRows, factorText, tuningSummary } from '../utils/forecastTuning.js'
-import { BOOST_WORD } from '../utils/usageBoosts.js'
 import { wallClock } from '../utils/vppEvents.js'
 import { useDeviceSettings } from '../composables/useDeviceSettings.js'
 

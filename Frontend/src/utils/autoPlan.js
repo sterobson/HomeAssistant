@@ -263,7 +263,7 @@ export function slotBatteryKwh(slot) {
  * half of it and exports for the rest has both). Charge and discharge are the hour's battery balance (`slotBatteryKwh`
  * added up over the hour, so an hour that charges and then discharges shows the difference, as the real hourly history
  * does); the other is 0. `loadKwh` is the whole use; `carKwh` (the owner's expected car charging) and `boostKwh` (their
- * usage boosts) are the parts of it the projection says are those. A slot never crosses an hour (they are on the half hour; the first runs from now to the next
+ * planned usage) are the parts of it the projection says are those. A slot never crosses an hour (they are on the half hour; the first runs from now to the next
  * one), so each counts in the hour it starts. On the night the clocks go back both 01:00 hours are summed into one, as
  * the energy history does. A figure the plan does not carry reads as 0.
  */

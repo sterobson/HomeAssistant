@@ -15,7 +15,7 @@
       <li v-if="hasAssumedCheap"><span class="swatch-box swatch-cheap swatch-cheap-assumed" aria-hidden="true"></span>Cheap rate, assumed (repeats the last published day)</li>
       <li v-if="model.bands.length > 0"><span class="swatch swatch-vpp" aria-hidden="true"></span>VPP event</li>
       <li v-if="sessionLegend"><span class="swatch swatch-session" aria-hidden="true"></span>{{ sessionLegend }}</li>
-      <li v-if="model.boostBands.length > 0"><span class="swatch swatch-boost" aria-hidden="true"></span>Usage {{ BOOST_WORD }}</li>
+      <li v-if="model.boostBands.length > 0"><span class="swatch swatch-boost" aria-hidden="true"></span>{{ PLANNED_USAGE_LABEL }}</li>
     </ul>
     <ul v-else-if="mode === 'energy'" class="outlook-legend">
       <li v-for="item in energySeries" :key="item.label"><span class="swatch-box" :style="{ background: item.fill, borderColor: item.border }" aria-hidden="true"></span>{{ item.label }}</li>
@@ -47,7 +47,7 @@ import { dailyTotalsTooltipLines, outlookTooltipLines } from '../utils/projectio
 import { chartSizeDiagnostics } from '../utils/chartDiagnostics.js'
 import { chartPixelRatioGuard } from '../utils/chartPixelRatioGuard.js'
 import { registerChartTooltip, sharedTooltip } from '../utils/chartTooltip.js'
-import { BOOST_WORD, BOOST_WORD_PLURAL } from '../utils/boostWord.js'
+import { PLANNED_USAGE_LABEL, PLANNED_USAGE_WORD } from '../utils/boostWord.js'
 import { sessionName } from '../utils/octoplusSessions.js'
 import { weatherPlaceSentence } from '../utils/weatherPlace.js'
 
@@ -117,7 +117,7 @@ onMounted(() => {
   }
 })
 
-// The owner's usage boosts are marked in pink, as on the day chart.
+// The owner's planned usage is marked in pink, as on the day chart.
 const BOOST_COLOUR = '#e84393'
 // The cheap-rate window: the green of the export price line on the day chart.
 const CHEAP_COLOUR = '#27ae60'
@@ -277,14 +277,14 @@ const energySeries = computed(() => {
   const list = [...ENERGY_SERIES]
   let at = list.findIndex(s => s.field === 'houseKwh') + 1
   if (carIncluded.value) list.splice(at++, 0, CAR_SERIES)
-  if (boostIncluded.value) list.splice(at, 0, { ...BOOST_SERIES, label: `Usage ${BOOST_WORD}` })
+  if (boostIncluded.value) list.splice(at, 0, { ...BOOST_SERIES, label: PLANNED_USAGE_LABEL })
   return list
 })
-// Likewise the owner's usage boosts (extra use they said they'd have): part of use, so stacked with the house below the axis,
+// Likewise the owner's planned usage (extra use they said they'd have): part of use, so stacked with the house below the axis,
 // in pink, and only there when the projection holds some. The house bar is then the house without them.
-const BOOST_SERIES = { label: 'Usage boost', field: 'boostKwh', sign: -1, fill: 'rgba(232, 67, 147, 0.3)', border: BOOST_COLOUR }
+const BOOST_SERIES = { label: PLANNED_USAGE_LABEL, field: 'boostKwh', sign: -1, fill: 'rgba(232, 67, 147, 0.3)', border: BOOST_COLOUR }
 const boostIncluded = computed(() => props.model.boostKwh > 0)
-const boostNote = computed(() => `Includes your usage ${BOOST_WORD_PLURAL}.`)
+const boostNote = computed(() => `Includes your ${PLANNED_USAGE_WORD}.`)
 const COST_FILL = 'rgba(231, 76, 60, 0.3)'
 const COST_BORDER = '#e74c3c'
 const INCOME_FILL = 'rgba(39, 174, 96, 0.3)'

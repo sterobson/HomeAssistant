@@ -17,7 +17,7 @@
           <path d="M12.5 5.5A5 5 0 003.2 6.5M3.5 10.5A5 5 0 0012.8 9.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
       </button>
-      <BatteryBoostButton v-if="!isYearlyMode && !isMonthlyMode" class="boost-slot" :vpp-events="vppEvents" @open="showBoostModal = true" />
+      <BatteryPlanButton v-if="!isYearlyMode && !isMonthlyMode" class="plan-slot" :vpp-events="vppEvents" @open="showPlanModal = true" />
     </div>
 
     <Toast
@@ -178,7 +178,7 @@
 
     <ExpectedCarChargingModal v-if="showCarModal" @save="showCarModal = false" @cancel="showCarModal = false" />
 
-    <BatteryBoostModal v-if="showBoostModal" :has-auto-zone="hasAutoZone" :vpp-events="vppEvents" @close="showBoostModal = false" />
+    <BatteryPlanModal v-if="showPlanModal" :vpp-events="vppEvents" :has-auto-zone="hasAutoZone" @close="showPlanModal = false" />
 
     <BatterySetupModal
       v-if="showSetupModal"
@@ -209,8 +209,8 @@ import { normaliseTuning } from '../utils/forecastTuning.js'
 import BatteryHealth from '../components/BatteryHealth.vue'
 import { useForecastRecap } from '../composables/useForecastRecap.js'
 import ExpectedCarChargingModal from '../components/ExpectedCarChargingModal.vue'
-import BatteryBoostButton from '../components/BatteryBoostButton.vue'
-import BatteryBoostModal from '../components/BatteryBoostModal.vue'
+import BatteryPlanButton from '../components/BatteryPlanButton.vue'
+import BatteryPlanModal from '../components/BatteryPlanModal.vue'
 import { useDeviceSettings } from '../composables/useDeviceSettings.js'
 import { boostBandsForDay, currentBoosts } from '../utils/usageBoosts.js'
 import { currentOverrides, overrideBandsForDay } from '../utils/batteryOverrides.js'
@@ -943,7 +943,7 @@ const nowTimer = setInterval(() => { now.value = new Date() }, 60000)
 
 const { formatTimeDisplay } = useFormatting()
 
-// The owner's usage boosts (extra use they said they'd have, see utils/usageBoosts.js): the ones not yet over, marked on the
+// The owner's planned usage (extra use they said they'd have, see utils/usageBoosts.js): the ones not yet over, marked on the
 // shown day's chart and drawn on the 7-day overview. Read here so they show without opening the editor.
 const { usageBoosts, batteryOverrides, pauseCarForVppEnabled, savePauseCarForVpp, loadSettings: loadDeviceSettings, reloadSettings: reloadDeviceSettings } = useDeviceSettings()
 
@@ -1326,9 +1326,9 @@ function handleEditZoneFromList(ruleId) {
 // Setup modal state
 const showSetupModal = ref(false)
 const showCarModal = ref(false)
-// The battery boost modal (every kind of boost, the quick actions, one list), opened by the Boost button in the date row
-const showBoostModal = ref(false)
-// Only Auto plans around a usage boost (a drawn Auto zone, or the gaps being Auto), so the editor says so when there is none
+// The planned usage and battery actions dialog (planned usage, the quick actions, the action form, one list), opened by the button in the date row
+const showPlanModal = ref(false)
+// Only Auto plans around planned usage (a drawn Auto zone, or the gaps being Auto), so the dialog says so when there is none
 const hasAutoZone = computed(() => hasAutoAnywhere(rules.value, outsideZones.value))
 
 // Modal state
@@ -1521,8 +1521,8 @@ function handleDelete(ruleId) {
   letter-spacing: 0.01em;
 }
 
-/* The Boost button shares the date row (no row of its own). It gives way first: an active boost's text is cut short with an ellipsis. */
-.boost-slot {
+/* The planned usage and battery actions button shares the date row (no row of its own). It gives way first: its text is cut short with an ellipsis. */
+.plan-slot {
   flex: 0 1 auto;
   min-width: 0;
   max-width: 22rem;
@@ -1553,8 +1553,32 @@ function handleDelete(ruleId) {
     padding-right: 0.45rem;
   }
 
-  .boost-slot {
+  .plan-slot {
     margin-left: 0;
+  }
+}
+
+/* The narrowest phones (320px): everything in the row tightens a little so all five controls fit on the one line, whole, with the count showing */
+@media (max-width: 360px) {
+  .date-nav {
+    padding-left: 0.25rem;
+    padding-right: 0.25rem;
+    gap: 0.25rem;
+  }
+
+  .date-label {
+    font-size: 0.8rem;
+  }
+
+  .date-nav-btn {
+    padding-left: 0.4rem;
+    padding-right: 0.4rem;
+    font-size: 0.9rem;
+  }
+
+  .recalc-btn {
+    padding-left: 0.35rem;
+    padding-right: 0.35rem;
   }
 }
 

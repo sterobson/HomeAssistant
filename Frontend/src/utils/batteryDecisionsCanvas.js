@@ -95,7 +95,7 @@ export function drawDecisionStrip(ctx, chartArea, xScale, segments, colours) {
     }
 
     if (isBoostDecision(segment)) {
-      // The owner's action boost (2026-12-02): outlined in its colour with a heavy top edge, and "Boost" on it when there is room,
+      // The owner's battery action (2026-12-02): outlined in its colour with a heavy top edge, and "Action" on it when there is room,
       // so it reads as a row of its own on the strip even when the battery did nothing different (a "don't export" over self-use).
       const colour = colours.boost || colours.vpp
       ctx.globalAlpha = 1
@@ -109,7 +109,7 @@ export function drawDecisionStrip(ctx, chartArea, xScale, segments, colours) {
       ctx.stroke()
 
       ctx.font = 'bold 9px sans-serif'
-      const textWidth = ctx.measureText('Boost').width
+      const textWidth = ctx.measureText('Action').width
       if (width > textWidth + 10) {
         const centerX = left + width / 2
         ctx.fillStyle = colours.labelBackground
@@ -117,7 +117,7 @@ export function drawDecisionStrip(ctx, chartArea, xScale, segments, colours) {
         ctx.fillStyle = colours.labelText
         ctx.textAlign = 'center'
         ctx.textBaseline = 'middle'
-        ctx.fillText('Boost', centerX, strip.top + height / 2 + 1.5)
+        ctx.fillText('Action', centerX, strip.top + height / 2 + 1.5)
       }
     }
   }
