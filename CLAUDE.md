@@ -819,6 +819,56 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
      remote control" and falls back to the ordinary full-limit Force Discharge for 30 minutes, which a car following surplus diverts just the same; with this guard the diverted trimmed
      export is stopped to self-use at the pass that trips.
   **Deploy order:** the NetDaemon app only (`ICarCharger` gains two members; no DTO changed).
+- **The car charger is switched on to take solar that would be wasted** (owner, 2026-12-14: "we are allowed to force charge the car if the prediction is for us
+  to waste solar"; built, tested with fakes, committed on `claude/car-solar-soak-f069f8`, **not deployed**, never tried on the real charger; setting
+  `carCharger.chargeFromWastedSolar`, `bool?`, null = on, a checkbox "Charge the car from solar that would be wasted" in battery setup → Car charger). Code:
+  [CarSolarSoak.cs](Backend/App/Services/Energy/CarSolarSoak.cs) (`CarSolarSoakRules.FindWaste`, the pure `CarSolarSoak.Decide`, the service `CarChargerSolarSoak`,
+  record `car-solar-soak.json` in the cache folder), run by `BatteryControlService.UpdateCarSoakAsync` on every pass; tests `CarSolarSoakTests` and
+  `CarSolarSoakControlTests`. It sits beside `CarChargerVppPause` and copies its method: confirmed `ICarChargerControl.SetSwitchAsync`, never retried by the command
+  layer, **judged by reading the switch back 30 s later**, a command not awaited by the pass, a record that decides what the app may undo.
+  - **What counts as wasted** (`FindWaste`, from `IAutoPlanService.LatestProjection`, which pairs `Slots[i]` prices with `Plan.Slots[i]`, and must be under an hour old):
+    the slot now, or one starting within 15 minutes, that wastes at least **0.5 kWh** (an average of 1 kW: a Hypervolt will not start under 6 A, about 1.4 kW, and a slot is an
+    average of a bursty surplus). Waste is the slot's `ClippedKwh` (battery full, export limit reached) **plus solar exported at a price under the cheapest import in
+    the next 24 hours less 1p** (`min(ExportKwh, solar - load)`, never in an Export-action or VPP slot, which is battery energy). The charging loss is the same
+    through the charger whether a kWh is solar or bought, so it is not applied to the comparison. The run's end (contiguous qualifying slots, joined within 60 s because
+    a plan's first slot is part of a half hour) is the window's end.
+    **A value test as well (deviation from the brief's "clipped always counts", added after review):** a charger following surplus takes **all** of the surplus, not only the part
+    that would be lost (gotcha 59), so a slot qualifies only if `(C + E) x cheapest import ahead - E x export price` is at least 1p per kWh taken (`MinGainPencePerKwh`),
+    C being the clipped kWh and E the exported surplus. **On Intelligent Go (12p out, 7.6p night) that needs about 0.82 kWh clipped for each kWh exported** (about 1.5 kWh
+    clipped in a half hour at the 3.68 kW limit; a slot with 0.9 clipped and 1.2 exported loses money and does not start), so only heavy clipping counts there.
+    On Flux (10.6p off-peak out, 15.5p in) cheap sales count and pass. The owner may prefer the simpler rule; it is two constants in `CarSolarSoakRules`.
+  - **Switch on** only when the plan shows waste, the car is plugged in, the switch reads **off**, the mode is already **Super Eco** (never changed; **Eco and Boost: nothing is done and it
+    is logged once per stretch of waste**, for Eco as "Eco tops up from the grid". Owner, via the Axle session, 2026-12-14: "surplus only, never import". The source is the vendor's
+    description, **not verified on this unit**: Eco is solar with a grid top-up to keep its minimum charge rate, Super Eco charges from surplus alone and pauses otherwise), no dispatch covers now, no VPP export event runs or is within 10 minutes either side, the battery is not force discharging (a
+    zone's or boost's export, or a trimmed one: the car would take it, gotcha 68), the setting is on, the charger is reporting (a stale charger reads null, so
+    nothing starts), and 10 minutes have passed since the last soak ended. Words: "Car charger switched on to take 1.4 kWh of solar that would otherwise be lost" or
+    "... of solar that would be sold at 10.6p, less than charging the car later at 15.5p".
+  - **Switch off** only what the app switched on (the record; it survives a restart, and a charger already on with no record is never touched). It stays on at least 10
+    minutes, and until the plan has shown no waste for 10 minutes (each sighting restarts the hold, and the window is extended while later plans still show waste), so a
+    forecast that wobbles for one re-plan does not switch it. It goes off at once if the setting is turned off, a VPP event comes
+    within 10 minutes (**so that `VppCarPause`, which would otherwise adopt a charger that is on and charging and put it back on after the event with nobody to switch
+    it off, never sees one the soak owns**; the controller also skips the VPP pause while a soak record exists that is not `LeftOff`), or the battery starts a forced export. **Checked first,
+    before the mode: a dispatch covering now, or the car unplugged, forgets the record and sends nothing** (Octopus puts the charger in Boost for a dispatch, which must not read as "no longer
+    following surplus"; a charge it started is left running). **A mode that stops following surplus (Boost) mid-soak also forgets the record and sends nothing** (not an "off": the
+    charge in Boost is the owner's or Octopus's, and `SuppressesCarHold` reads the live mode, so the battery is held for the car again at once).
+    The decision strip gets a row when the soak switches the charger on, off, or finds it left off (cause as the battery's own, reason "the car charger is taking ..." or "Switching
+    the car charger off: ..."), even when the battery's state does not change. A charger that stops reporting keeps the record and gets no command, and the record is dropped 30 minutes after the
+    window. **Someone switching it off during the window** (seen on once, then off) is left off for the rest of that window (`LeftOff`), and a command that never landed is retried
+    once, an off that did not land three times, then an error says it needs doing by hand.
+  - **The battery is not held while the car soaks.** `ICarSolarSoak.SuppressesCarHold(mode)` is true while a record exists (not `LeftOff`), or for 90 s after the app or a person ended
+    one (the current takes a while to reach zero and the damper holds "charging" 30 s more), and only while the charger's **live** mode is still Super Eco (`CarSurplusMode.IsSuperEco`; Eco is not). The controller then sets
+    `isCarCharging` false for everything the decision does (the battery's own state, the plan's `CarChargingNow`, the damper-driven re-plans, the feed-in gate, the overrides), so the
+    battery keeps its planned action instead of `Stopped`, and the plan is never told a car is charging, which would have marked its first slot a car slot and changed the waste the soak
+    was switched on for (no flip-flop). In Boost or Eco, or for a car a person is charging in Super Eco without a record, the car is held for as ever. The VPP pause is given the raw reading.
+  - **The forced-export guard (gotcha 68) does not trip**: the soak never starts under a forced export, no forced export is planned while the car is plugged in and in a surplus
+    mode (gotcha 59), and a forced export that begins mid-soak ends the soak.
+  - **Unproven**: that a Hypervolt in Octopus activation mode charges from surplus when its switch is turned on outside a dispatch (rather than doing nothing, or charging at full
+    rate); whether Octopus then treats the charge as a bump charge or otherwise reacts to the switch; that Super Eco, as opposed to Eco, really charges from surplus alone
+    (the vendor's description, taken as the reason Eco is excluded; the history of `sensor.hypervolt_grid_power` in past sessions was **not** read: the Home Assistant token is not in the worktree it was built in); that the
+    plan's `ClippedKwh` and surplus exports match what the charger then sees; the 0.5 kWh, 15-minute lead and 10-minute holds are chosen, not fitted; Flux's house is
+    unverified to have a Hypervolt. **Limits**: a soak still running when the app restarts keeps its record but loses the 10-minute cooldown; the VPP pause's own record is not
+    visible to the soak (it is kept apart by the 10-minute lead and tail around events). **Deploy order: Functions first** (its `DeviceSettingsDto` copy must know
+    `carCharger.chargeFromWastedSolar` or a save drops it), then the NetDaemon app, then the website (which alone shows a checkbox that does nothing).
 - **An Auto zone has a "Target %" and a "Never below %"** (owner, 2026-12-04: "Target % will default to 20%, Never below % will default to 15%. If the battery
   gets below that then it will import to charge it"; built, tested with fakes, **not deployed**, never run on a real inverter). *Target* is the existing
   `targetPercent` (its label changed from "Keep at least"; **since later that day it is the plan's soft aim, not its floor: see "The target is soft" below**). *Never below* is new: `BatteryZoneRule.NeverBelowPercent` on each Auto zone

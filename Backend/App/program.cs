@@ -78,6 +78,8 @@ try
                 .AddScoped<ICarChargerControl>(provider => provider.GetRequiredService<HypervoltPro3>())
                 // Pauses the car's charging for a VPP export event and puts it back after (owner, 2026-12-03).
                 .AddScoped<ICarChargerVppPause, CarChargerVppPause>()
+                // Switches the car charger on to take solar the plan says would be wasted (owner, 2026-12-14).
+                .AddScoped<ICarSolarSoak, CarChargerSolarSoak>()
                 // Joins Octopus Power Downs and trims the export around them (owner, 2026-12-08).
                 .AddPowerDowns()
                 .AddConfiguration<NotificationConfiguration>(context, "Notifications")

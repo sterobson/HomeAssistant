@@ -829,6 +829,11 @@ when it saves, so the new fields survive an edit of the sensor. The checkbox's s
 (read back from the stub's POST), and after a failed save it is put back to the stored setting by hand: Vue does not repaint a checkbox whose bound value did not
 change, so it otherwise showed unticked while the app still paused.
 
+**Charge the car from solar that would be wasted** (owner, 2026-12-14; built, `npm run build` passes, not deployed; the checkbox was seen in the dev server with no API behind it, so only the default (ticked) and the toggle were checked, not a save or a load of a saved value): a checkbox in battery setup →
+Car charger (`BatterySetupModal`, form field `chargeFromWastedSolar`, device setting `carCharger.chargeFromWastedSolar`, on unless unticked: a missing value reads as ticked). It is saved with the
+rest of the modal, which spreads the existing `carCharger` object first, so the other fields survive. What it does is in the NetDaemon app (CLAUDE.md, Battery); it acts only when the charger is in **Super Eco**, never Eco (owner: "surplus only, never import"; the vendor describes Eco as solar with a grid top-up to keep its minimum rate, not verified on this unit); the Functions app
+must carry the field or a save drops it, so a website deployed before it would un-set the choice the next time anything saves.
+
 **Expected car charging** (owner, 2026-12-02; built, not yet deployed or tried on a real house, checked in the browser
 against a stub API): the "Expected car charging" button beside "Show next 7 days" opens
 [ExpectedCarChargingModal.vue](src/components/ExpectedCarChargingModal.vue), a list of recurring windows (days it
