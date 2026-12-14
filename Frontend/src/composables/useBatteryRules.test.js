@@ -136,3 +136,126 @@ describe('useBatteryRules: the never-below level', () => {
     expect(setRules.mock.calls[0][0]).toMatchObject({ defaultBehaviour: 'auto', defaultAutoMinPercent: 20, defaultAutoNeverBelowPercent: 10 })
   })
 })
+
+describe('useBatteryRules: aim no higher than', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    stubBrowser()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    vi.doUnmock('../utils/cookies.js')
+    vi.doUnmock('../services/batteryApi.js')
+  })
+
+  const NEW_RULE = { action: 'auto', targetPercent: 20, startTime: { type: 'fixed-time', fixedTimeMinutes: 0 }, endTime: { type: 'fixed-time', fixedTimeMinutes: 1440 } }
+
+  it('posts 100 for the default when none was ever chosen, and does not save on load', async () => {
+    const { setRules, rules } = await load(vi.fn().mockResolvedValue(structuredClone(SAVED)))
+    await settle()
+    expect(setRules).not.toHaveBeenCalled()
+    expect(rules.outsideZones.value.maxPercent).toBe(100)
+
+    rules.updateRule('auto-1', { ...SAVED.rules[0], targetPercent: 30 })
+    await settle()
+    expect(setRules.mock.calls[0][0].defaultAutoMaxPercent).toBe(100)
+  })
+
+  it('keeps a zone\'s own level through the resolved zones and a save, and the default\'s', async () => {
+    const saved = structuredClone(SAVED)
+    saved.rules[0].maxPercent = 80
+    saved.defaultAutoMaxPercent = 90
+    const { setRules, rules } = await load(vi.fn().mockResolvedValue(saved))
+    await settle()
+
+    expect(rules.getResolvedZones({ value: [] }).value[0].maxPercent).toBe(80)
+    expect(rules.outsideZones.value.maxPercent).toBe(90)
+
+    rules.updateRule('auto-1', { ...saved.rules[0], targetPercent: 25 })
+    await settle()
+    const posted = setRules.mock.calls[0][0]
+    expect(posted.rules[0].maxPercent).toBe(80)
+    expect(posted.defaultAutoMaxPercent).toBe(90)
+  })
+
+  it('saves a change to the level outside zones, once', async () => {
+    const { setRules, rules } = await load(vi.fn().mockResolvedValue(structuredClone(SAVED)))
+    await settle()
+
+    rules.setOutsideZones({ behaviour: 'auto', autoMinPercent: 20, neverBelowPercent: 15, maxPercent: 75 })
+    await settle()
+
+    expect(setRules).toHaveBeenCalledTimes(1)
+    expect(setRules.mock.calls[0][0]).toMatchObject({ defaultBehaviour: 'auto', defaultAutoMinPercent: 20, defaultAutoNeverBelowPercent: 15, defaultAutoMaxPercent: 75 })
+  })
+
+  it('keeps the level when only the target changes, and pushes it up when the target passes it', async () => {
+    const saved = structuredClone(SAVED)
+    saved.defaultAutoMaxPercent = 60
+    const { setRules, rules } = await load(vi.fn().mockResolvedValue(saved))
+    await settle()
+
+    rules.setOutsideZones({ behaviour: 'auto', autoMinPercent: 30, neverBelowPercent: 15 })
+    await settle()
+    expect(setRules.mock.calls[0][0].defaultAutoMaxPercent).toBe(60)
+
+    rules.setOutsideZones({ behaviour: 'auto', autoMinPercent: 70, neverBelowPercent: 15 })
+    await settle()
+    expect(setRules.mock.calls[1][0].defaultAutoMaxPercent).toBe(70)
+  })
+
+  it('never saves a default a failed load only filled in', async () => {
+    // Nothing cached and the load failed: the page shows the defaults, but none is something the owner chose, so a save leaves all of them out
+    const { setRules, rules } = await load(vi.fn().mockRejectedValue(new Error('offline')))
+    await settle()
+
+    rules.addRule(NEW_RULE)
+    await settle()
+
+    expect(setRules).toHaveBeenCalledTimes(1)
+    const posted = setRules.mock.calls[0][0]
+    expect(posted).not.toHaveProperty('defaultAutoMaxPercent')
+    expect(posted).not.toHaveProperty('defaultBehaviour')
+  })
+
+  it('reads a cache saved before the level existed as it was saved, and still leaves the level out of a save', async () => {
+    localStorage.setItem('cache:HOUSE:rules:outside', JSON.stringify({ behaviour: 'selfUse', autoMinPercent: 35, neverBelowPercent: 10 }))
+    const { setRules, rules } = await load(vi.fn().mockRejectedValue(new Error('offline')))
+    await settle()
+    expect(rules.outsideZones.value).toEqual({ behaviour: 'selfUse', autoMinPercent: 35, neverBelowPercent: 10, maxPercent: 100 })
+
+    rules.addRule(NEW_RULE)
+    await settle()
+
+    const posted = setRules.mock.calls[0][0]
+    expect(posted).toMatchObject({ defaultBehaviour: 'selfUse', defaultAutoMinPercent: 35, defaultAutoNeverBelowPercent: 10 })
+    expect(posted).not.toHaveProperty('defaultAutoMaxPercent')
+  })
+
+  it('reads a cache that holds the level, and posts it', async () => {
+    localStorage.setItem('cache:HOUSE:rules:outside', JSON.stringify({ behaviour: 'auto', autoMinPercent: 20, neverBelowPercent: 15, maxPercent: 85 }))
+    const { setRules, rules } = await load(vi.fn().mockRejectedValue(new Error('offline')))
+    await settle()
+    expect(rules.outsideZones.value.maxPercent).toBe(85)
+
+    rules.addRule(NEW_RULE)
+    await settle()
+    expect(setRules.mock.calls[0][0].defaultAutoMaxPercent).toBe(85)
+  })
+
+  it('does not post the 100% the list sends back with another edit while the level is not known', async () => {
+    localStorage.setItem('cache:HOUSE:rules:outside', JSON.stringify({ behaviour: 'auto', autoMinPercent: 20, neverBelowPercent: 15 }))
+    const { setRules, rules } = await load(vi.fn().mockRejectedValue(new Error('offline')))
+    await settle()
+
+    // the list always sends every field, the level it was showing (100) included
+    rules.setOutsideZones({ behaviour: 'auto', autoMinPercent: 20, neverBelowPercent: 12, maxPercent: 100 })
+    await settle()
+
+    const posted = setRules.mock.calls[0][0]
+    expect(posted.defaultAutoNeverBelowPercent).toBe(12)
+    expect(posted).not.toHaveProperty('defaultAutoMaxPercent')
+  })
+})

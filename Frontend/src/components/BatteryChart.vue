@@ -110,9 +110,10 @@ import {
   zoneShortChartLabel,
   zonesInDrawOrder,
   zoneChartLabelFallbacks,
+  zoneMaxPercent,
   uncoveredZones
 } from '../utils/batteryZones.js'
-import { drawAutoZoneArea, drawAutoZoneFloor } from '../utils/batteryZonesCanvas.js'
+import { drawAutoZoneArea, drawAutoZoneFloor, drawAutoZoneCeiling } from '../utils/batteryZonesCanvas.js'
 import { netCostPence, vppEarningsPence, vppEventLabel, VPP_ESTIMATE_NOTE } from '../utils/vppEvents.js'
 import { decisionTooltipLines, segmentAtMinute } from '../utils/batteryDecisions.js'
 import { plannedTooltipLines, predictionWhyLines } from '../utils/autoPlan.js'
@@ -1254,6 +1255,15 @@ const zoneRenderingPlugin = {
             labelBackground: themeColors.value.bgTertiary,
             labelText: themeColors.value.textPrimary
           })
+        // "Aim no higher than", only where it limits something (under 100)
+        const aimMax = zoneMaxPercent(seg)
+        if (aimMax < 100) {
+          const ceilingY = yChargeScale
+            ? yChargeScale.getPixelForValue(aimMax)
+            : chartArea.bottom - (aimMax / 100) * areaHeight
+          drawAutoZoneCeiling(ctx, chartArea, { startPx, endPx, ceilingY }, isLargest ? `aim ≤ ${aimMax}%` : null,
+            { colour: themeColors.value.auto })
+        }
       } else {
       // Target line (red for import, green for export)
       ctx.beginPath()

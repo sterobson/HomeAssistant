@@ -560,6 +560,24 @@ added to the event's energy and cut to a full battery; Auto was not following it
   note under the chart explains it (`planLegendLabels`, `planNote`). Both fields are absent from an older app's plan, which
   reads as not capped.
 
+**Aim no higher than** (owner, 2026-12-14; page side built, committed on `claude/auto-max-frontend-889b77`, **not deployed**; the planner side is
+built by another session against this contract; seen against a stub API at 375x812 and 1280x900, never against a real house). A third, **advisory** level
+on an Auto zone and on the outside-zones Auto default, 100% by default (= no limit): the plan aims for each day's highest charge, from grid charging and
+forecast sun together, to be at or under it by importing less beforehand, so surplus sun is not sold cheaply. More sun than forecast may still fill the
+rest, and imports that clearly pay (VPP events, Happy Hours, Power Ups, good exports) may go past it. The contract with the app: an Auto rule gains
+**`maxPercent`** (int 0-100) and the rules blob **`defaultAutoMaxPercent`**; a missing or null value is 100 on both sides. Rules, all in
+[utils/batteryZones.js](src/utils/batteryZones.js) (tested): `clampMaxPercent(value, target)` (a whole percentage from the **target** up to 100, anything unreadable 100),
+`zoneMaxPercent`, `maxPercentDescription` (the help text, "No limit: the plan may fill the battery to 100%." at 100), `levelsForTarget` / `ruleWithTarget` (the three levels
+stay in order: moving the target pulls "Never below" down and pushes "Aim no higher than" up, also for the chart's target drag in `handleUpdateTarget`).
+In the zone editor ([ZoneEditorModal.vue](src/components/ZoneEditorModal.vue)) the slider sits **above** "Target" for Auto zones only (range target to 100, step 1);
+raising the target past it pushes it up, but only while the zone is Auto, so a manual zone's 95% target never leaves a 95% limit behind. **Saved as `maxPercent` only below 100:**
+at 100 the field is left out (a missing one means 100, and `updateRule` replaces the whole rule, so editing a zone back to 100 removes it), so a zone nobody limits saves exactly what it
+always did and an older Functions app that drops the field loses nothing. The zones list label gains ", aim no higher than 80%" under 100; the chart's own label does not.
+On the Battery % chart `drawAutoZoneCeiling` ([utils/batteryZonesCanvas.js](src/utils/batteryZonesCanvas.js), smoke-tested) draws a faint dashed line at the level across each
+Auto segment, the default's gaps included, with a small "aim ≤ 80%" caption on the widest segment, only where the level is under 100 (the floor or "never below" is not drawn, so
+there was no existing level style to follow; the chart has no legend or tooltip entries for levels, so none was added). **Deploy order: Functions first** (both rule and blob DTO copies must know
+the fields or a save drops them), then the app, then the website; the website before the app shows the slider but nothing acts on it.
+
 **Auto zones and the Auto plan** (built 2026-12-01, backend not yet live). A battery rule's `action` is `import`,
 `export` or **`auto`**: inside an Auto zone the NetDaemon app plans the battery itself, and `targetPercent` is the
 charge it aims to stay at or above ("Target", 20% for a new one; **soft**: the plan dips below it only where there is no alternative, such as covering the house through the evening peak instead of buying at 35.6p) and `neverBelowPercent` ("Never below", 15% for a new one, 0 is off, never more than the target: the slider stops there
@@ -588,7 +606,12 @@ VPP events and the prediction, never battery or energy history, and never asks t
 editor has been seen rendered; the Auto zone on the chart has not yet been drawn against real data.
 
 **Outside zones** (owner, 2026-12-02; built, not deployed; seen rendered at 375×812 and desktop size against a stub
-API, never against a real house). What the battery does at times no zone covers: **Self-use** (the inverter's own, as
+API, never against a real house). **Since 2026-12-14 the Auto default also has "aim no higher than N%"** (see above): a third number box in the same row, saved as
+`defaultAutoMaxPercent` (state field `maxPercent`), with its help line under it; raising the target past it pushes it up. It is posted with the other defaults on every save,
+**except while it is not known**: the cache is read in the page's own shape (`outsideZonesFromCache`; before 2026-12-14 it was fed through the API reader, which read every cached
+field as missing, so after a failed load a cached self-use came back as Auto 20/15) and a cache that predates the level, or a failed load with no cache, leaves the level out of the
+save (`outsideMaxKnown` in `useBatteryRules`; the list sends back its 100% with every other edit, which does not count as choosing it), so a failed load never posts a value the
+owner did not choose (`useBatteryRules.test.js`). What the battery does at times no zone covers: **Self-use** (the inverter's own, as
 before) or **Auto, target N%, never below M%** (the app's planner, defaults 20% and 15%; the zones list has a number box for each, and the labels read "Auto, target 20%, never below 15%", the chart's just "Auto, target 20%"). **Auto is the default**: a house whose rules
 blob has no `defaultBehaviour` reads as Auto at 20%, in the page and in the NetDaemon app alike (`outsideZonesFromApi`).
 The setting lives in the zones list (`ZonesListModal`, "Outside zones", two radio rows; the number commits on change

@@ -117,3 +117,43 @@ export function drawAutoZoneFloor(ctx, chartArea, seg, label, shortLabel, colour
   }
   ctx.restore()
 }
+
+/**
+ * The "aim no higher than" level (owner, 2026-12-14): a faint dashed line across the zone, much lighter than the floor's solid
+ * one because it is advisory, with a small caption under it on the zone's widest segment, if the caption fits. Not called
+ * at 100%, which is no limit.
+ *
+ * @param {{ startPx: number, endPx: number, ceilingY: number }} seg
+ * @param {string|null} caption - e.g. "aim ≤ 80%", or null for a segment that carries none
+ * @param {{ colour: string }} colours
+ */
+export function drawAutoZoneCeiling(ctx, chartArea, seg, caption, colours) {
+  const width = seg.endPx - seg.startPx
+  if (!(width > 0)) return
+  const y = Math.max(chartArea.top, Math.min(chartArea.bottom, seg.ceilingY))
+
+  ctx.save()
+  ctx.globalAlpha = 0.55
+  ctx.strokeStyle = colours.colour
+  ctx.lineWidth = 1.25
+  ctx.setLineDash([5, 4])
+  ctx.beginPath()
+  ctx.moveTo(seg.startPx, y)
+  ctx.lineTo(seg.endPx, y)
+  ctx.stroke()
+  ctx.setLineDash([])
+
+  if (caption) {
+    ctx.font = '10px sans-serif'
+    if (width > ctx.measureText(caption).width + 12) {
+      ctx.globalAlpha = 0.85
+      ctx.fillStyle = colours.colour
+      ctx.textAlign = 'left'
+      // Under the line, or above it when the line is too near the bottom
+      const below = y + 12 <= chartArea.bottom
+      ctx.textBaseline = below ? 'top' : 'bottom'
+      ctx.fillText(caption, seg.startPx + 5, below ? y + 2 : y - 2)
+    }
+  }
+  ctx.restore()
+}
