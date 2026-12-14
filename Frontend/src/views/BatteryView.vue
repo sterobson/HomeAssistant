@@ -218,7 +218,7 @@ import Toast from '../components/Toast.vue'
 import { batteryApi } from '../services/batteryApi.js'
 import { batteryPlanApi } from '../services/batteryPlanApi.js'
 import { useBatteryRules } from '../composables/useBatteryRules.js'
-import { AUTO_DEFAULT_TARGET_PERCENT, hasAutoAnywhere } from '../utils/batteryZones.js'
+import { AUTO_DEFAULT_TARGET_PERCENT, hasAutoAnywhere, ruleWithTarget } from '../utils/batteryZones.js'
 import { useSignalR } from '../composables/useSignalR.js'
 import { getHouseId } from '../utils/cookies.js'
 import { getCache, setCache, pruneCache } from '../utils/apiCache.js'
@@ -1412,7 +1412,8 @@ function closeModal() {
 function handleUpdateTarget({ ruleId, targetPercent }) {
   const rule = getRuleById(ruleId)
   if (!rule) return
-  updateRule(ruleId, { ...rule, targetPercent })
+  // An Auto rule's other levels follow the target: never below is pulled down to it, aim no higher than pushed up
+  updateRule(ruleId, ruleWithTarget(rule, targetPercent))
 }
 
 function handleUpdateEdgeTime({ ruleId, edge, minutes }) {

@@ -15,6 +15,7 @@ import {
   hasOverlap,
   DEFAULT_ZONE_ID,
   outsideZonesFromApi,
+  outsideZonesFromCache,
   outsideZonesToApi
 } from '../utils/batteryZones.js'
 
@@ -68,14 +69,34 @@ const savingRuleIds = ref(new Set())
 // defaultAutoNeverBelowPercent }) and every save has to carry it, since a save replaces the whole blob. A missing value
 // is Auto with a target of 20% and never below 15%, as in the app.
 function loadOutsideZonesFromCache() {
-  const cached = cachedHouseId ? getCache(cachedHouseId, 'rules', 'outside') : null
-  if (cached) outsideZonesKnown = true
-  return outsideZonesFromApi(cached)
+  const cached = outsideZonesFromCache(cachedHouseId ? getCache(cachedHouseId, 'rules', 'outside') : null)
+  if (!cached) return outsideZonesFromApi(null)
+  outsideZonesKnown = true
+  outsideMaxKnown = outsideMaxKnown || cached.maxKnown
+  return cached.state
 }
 
-// Whether the two fields came from the API, the cache or the owner. Until then the state is only the default, and a save
+// Whether the fields came from the API, the cache or the owner. Until then the state is only the default, and a save
 // leaves them out (the Functions app keeps what is stored), so a failed load cannot overwrite a saved self-use with it.
 let outsideZonesKnown = false
+// The same for the Auto default's "aim no higher than" level (2026-12-14), which is separate: a cache saved before it existed
+// knows the other fields but not this one, and a save must not post its 100% in place of a level chosen on another device.
+let outsideMaxKnown = false
+
+// What a save posts of the defaults: nothing until they are known, and never a level that was only filled in.
+function outsideZonesFields() {
+  if (!outsideZonesKnown) return {}
+  const fields = outsideZonesToApi(outsideZones.value)
+  if (!outsideMaxKnown) delete fields.defaultAutoMaxPercent
+  return fields
+}
+
+// The cache keeps the page's own shape, with the level only when it is known (see outsideZonesFromCache).
+function outsideZonesForCache() {
+  const state = { ...outsideZones.value }
+  if (!outsideMaxKnown) delete state.maxPercent
+  return state
+}
 
 const outsideZones = ref(loadOutsideZonesFromCache())
 
@@ -105,10 +126,11 @@ async function loadFromApi() {
       rules.value = response.rules
       outsideZones.value = outsideZonesFromApi(response)
       outsideZonesKnown = true
+      outsideMaxKnown = true // a missing level in a response is "no limit", which is what the app reads too
       // Update houseId-scoped cache and remove legacy key
       if (cachedHouseId) {
         setCache(cachedHouseId, 'rules', 'current', response.rules)
-        setCache(cachedHouseId, 'rules', 'outside', outsideZones.value)
+        setCache(cachedHouseId, 'rules', 'outside', outsideZonesForCache())
       }
       localStorage.removeItem(LEGACY_STORAGE_KEY)
     }
@@ -133,11 +155,11 @@ function saveToApi() {
     _preChangeSnapshot = null
     try {
       saveError.value = null
-      await batteryApi.setRules({ rules: rules.value, ...(outsideZonesKnown ? outsideZonesToApi(outsideZones.value) : {}) })
+      await batteryApi.setRules({ rules: rules.value, ...outsideZonesFields() })
       // Update cache on successful save
       if (cachedHouseId) {
         setCache(cachedHouseId, 'rules', 'current', rules.value)
-        setCache(cachedHouseId, 'rules', 'outside', outsideZones.value)
+        setCache(cachedHouseId, 'rules', 'outside', outsideZonesForCache())
       }
     } catch (error) {
       console.error('Failed to save battery rules to API:', error)
@@ -251,6 +273,7 @@ function evaluateZoneRule(rule, pricingData) {
         action: rule.action,
         targetPercent: rule.targetPercent,
         neverBelowPercent: rule.neverBelowPercent,
+        maxPercent: rule.maxPercent,
         rateMode: rule.rateMode || 'by-end',
         startTimeType: rule.startTime?.type || 'fixed-time',
         endTimeType: rule.endTime?.type || 'fixed-time'
@@ -285,6 +308,7 @@ function evaluateZoneRule(rule, pricingData) {
         action: rule.action,
         targetPercent: rule.targetPercent,
         neverBelowPercent: rule.neverBelowPercent,
+        maxPercent: rule.maxPercent,
         rateMode: rule.rateMode || 'by-end',
         startTimeType: rule.startTime?.type || 'fixed-time',
         endTimeType: rule.endTime?.type || 'fixed-time'
@@ -342,21 +366,28 @@ export function useBatteryRules() {
     rules.value = []
   }
 
-  /** Choose what happens outside the zones: { behaviour: 'auto' | 'selfUse', autoMinPercent, neverBelowPercent }. Saved with the rules. */
+  /**
+   * Choose what happens outside the zones: { behaviour: 'auto' | 'selfUse', autoMinPercent, neverBelowPercent, maxPercent }.
+   * Saved with the rules. A `maxPercent` left out keeps the current one.
+   */
   function setOutsideZones(next) {
+    const current = outsideZones.value
     const normal = outsideZonesFromApi({
       defaultBehaviour: next.behaviour,
       defaultAutoMinPercent: next.autoMinPercent,
-      defaultAutoNeverBelowPercent: next.neverBelowPercent
+      defaultAutoNeverBelowPercent: next.neverBelowPercent,
+      defaultAutoMaxPercent: next.maxPercent == null ? current.maxPercent : next.maxPercent
     })
-    const current = outsideZones.value
     if (
       normal.behaviour === current.behaviour &&
       normal.autoMinPercent === current.autoMinPercent &&
-      normal.neverBelowPercent === current.neverBelowPercent
+      normal.neverBelowPercent === current.neverBelowPercent &&
+      normal.maxPercent === current.maxPercent
     ) return
     markSaving(DEFAULT_ZONE_ID)
     outsideZonesKnown = true
+    // Only a level the owner changes becomes "known": the list sends back the 100% it was showing with every other edit
+    if (normal.maxPercent !== current.maxPercent) outsideMaxKnown = true
     outsideZones.value = normal
   }
 

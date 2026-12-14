@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { drawAutoZoneArea, drawAutoZoneFloor } from './batteryZonesCanvas.js'
+import { drawAutoZoneArea, drawAutoZoneCeiling, drawAutoZoneFloor } from './batteryZonesCanvas.js'
 
 // A stand-in 2D context that records every call and assignment, so the drawing code can run without a browser.
 function stubContext() {
@@ -96,5 +96,41 @@ describe('drawAutoZoneFloor', () => {
     drawAutoZoneFloor(ctx, chartArea, { startPx: 100, endPx: 500, floorY: 340 }, null, 'Auto ≥ 20%', colours)
     expect(calls.some(c => c[0] === 'fillText')).toBe(false)
     expect(calls.filter(c => c[0] === 'stroke').length).toBe(1)
+  })
+})
+
+describe('drawAutoZoneCeiling', () => {
+  it('draws a faint dashed line across the zone and a caption under it, balanced', () => {
+    const { ctx, calls } = stubContext()
+    drawAutoZoneCeiling(ctx, chartArea, { startPx: 100, endPx: 500, ceilingY: 100 }, 'aim ≤ 80%', colours)
+    expect(calls).toContainEqual(['setLineDash', [5, 4]])
+    expect(calls).toContainEqual(['moveTo', 100, 100])
+    expect(calls).toContainEqual(['lineTo', 500, 100])
+    expect(calls).toContainEqual(['fillText', 'aim ≤ 80%', 105, 102])
+    expect(balanced(calls)).toBe(true)
+  })
+
+  it('draws no caption when the segment is too narrow, or none is given, and nothing for an empty segment', () => {
+    const narrow = stubContext()
+    drawAutoZoneCeiling(narrow.ctx, chartArea, { startPx: 100, endPx: 120, ceilingY: 100 }, 'aim ≤ 80%', colours)
+    expect(narrow.calls.some(c => c[0] === 'fillText')).toBe(false)
+    expect(narrow.calls.some(c => c[0] === 'stroke')).toBe(true)
+
+    const none = stubContext()
+    drawAutoZoneCeiling(none.ctx, chartArea, { startPx: 100, endPx: 500, ceilingY: 100 }, null, colours)
+    expect(none.calls.some(c => c[0] === 'fillText')).toBe(false)
+
+    const empty = stubContext()
+    drawAutoZoneCeiling(empty.ctx, chartArea, { startPx: 100, endPx: 100, ceilingY: 100 }, 'aim ≤ 80%', colours)
+    expect(empty.calls).toEqual([])
+  })
+
+  it('keeps the line and its caption inside the chart, whatever the level', () => {
+    const high = stubContext()
+    drawAutoZoneCeiling(high.ctx, chartArea, { startPx: 100, endPx: 500, ceilingY: -50 }, 'aim ≤ 99%', colours)
+    expect(high.calls).toContainEqual(['moveTo', 100, chartArea.top])
+    const low = stubContext()
+    drawAutoZoneCeiling(low.ctx, chartArea, { startPx: 100, endPx: 500, ceilingY: chartArea.bottom }, 'aim ≤ 0%', colours)
+    expect(low.calls).toContainEqual(['fillText', 'aim ≤ 0%', 105, chartArea.bottom - 2])
   })
 })

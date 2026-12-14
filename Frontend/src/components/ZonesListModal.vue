@@ -77,7 +77,25 @@
             />
             <span aria-hidden="true">%</span>
           </span>
+          <span class="outside-choice-text">aim no higher than</span>
+          <span class="outside-percent">
+            <input
+              v-model="maxDraft"
+              class="outside-percent-input"
+              type="number"
+              inputmode="numeric"
+              :min="minPercent"
+              max="100"
+              step="1"
+              aria-label="Aim no higher than, for Auto outside zones, in percent: the plan aims for each day's highest charge to be at or under this by buying less beforehand. 100 is no limit."
+              data-testid="outside-max-percent"
+              @change="commitMax"
+              @keydown.enter.prevent="commitMax"
+            />
+            <span aria-hidden="true">%</span>
+          </span>
         </label>
+        <p v-if="behaviour === 'auto'" class="outside-zones-help outside-max-help" data-testid="outside-max-description">{{ maxPercentDescription(maxPercent) }}</p>
       </div>
 
       <!-- An Auto zone may cover manual zones, which the chart's click and drag cannot start, so it is added here:
@@ -92,17 +110,17 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { formatMinutesAsTime } from '../utils/time.js'
-import { zoneActionLabel, clampAutoMinPercent, clampNeverBelowPercent, isOutsideZonesAuto, MIN_PERCENT_RANGE } from '../utils/batteryZones.js'
+import { zoneActionLabel, clampAutoMinPercent, clampNeverBelowPercent, clampMaxPercent, maxPercentDescription, isOutsideZonesAuto, MIN_PERCENT_RANGE } from '../utils/batteryZones.js'
 
 const props = defineProps({
   rules: {
     type: Array,
     required: true
   },
-  // What happens at times no zone covers: { behaviour: 'auto' | 'selfUse', autoMinPercent, neverBelowPercent }
+  // What happens at times no zone covers: { behaviour: 'auto' | 'selfUse', autoMinPercent, neverBelowPercent, maxPercent }
   outsideZones: {
     type: Object,
-    default: () => ({ behaviour: 'auto', autoMinPercent: 20, neverBelowPercent: 15 })
+    default: () => ({ behaviour: 'auto', autoMinPercent: 20, neverBelowPercent: 15, maxPercent: 100 })
   },
   resolvedZones: {
     type: Array,
@@ -119,30 +137,46 @@ const emit = defineEmits(['cancel', 'edit', 'add-auto', 'update-outside-zones'])
 const behaviour = computed(() => (isOutsideZonesAuto(props.outsideZones) ? 'auto' : 'selfUse'))
 const minPercent = computed(() => clampAutoMinPercent(props.outsideZones && props.outsideZones.autoMinPercent))
 const neverBelowPercent = computed(() => clampNeverBelowPercent(props.outsideZones && props.outsideZones.neverBelowPercent))
+// "Aim no higher than": never under the target, 100 is no limit
+const maxPercent = computed(() => clampMaxPercent(props.outsideZones && props.outsideZones.maxPercent, minPercent.value))
 
 // The numbers being typed, committed on change or Enter; an empty or out-of-range entry snaps back into range
 const minDraft = ref(minPercent.value)
 watch(minPercent, value => { minDraft.value = value })
 const neverBelowDraft = ref(neverBelowPercent.value)
 watch(neverBelowPercent, value => { neverBelowDraft.value = value })
+const maxDraft = ref(maxPercent.value)
+watch(maxPercent, value => { maxDraft.value = value })
+
+function levels(overrides) {
+  return { behaviour: 'auto', autoMinPercent: minPercent.value, neverBelowPercent: neverBelowPercent.value, maxPercent: maxPercent.value, ...overrides }
+}
 
 function choose(next) {
   if (next === behaviour.value) return
-  emit('update-outside-zones', { behaviour: next, autoMinPercent: minPercent.value, neverBelowPercent: neverBelowPercent.value })
+  emit('update-outside-zones', levels({ behaviour: next }))
 }
 
 function commitMin() {
   const value = clampAutoMinPercent(minDraft.value)
   minDraft.value = value
   if (value === minPercent.value && behaviour.value === 'auto') return
-  emit('update-outside-zones', { behaviour: 'auto', autoMinPercent: value, neverBelowPercent: neverBelowPercent.value })
+  // Raising the target past "aim no higher than" pushes it up, as the zone editor does
+  emit('update-outside-zones', levels({ autoMinPercent: value, maxPercent: clampMaxPercent(maxPercent.value, value) }))
 }
 
 function commitNeverBelow() {
   const value = clampNeverBelowPercent(neverBelowDraft.value)
   neverBelowDraft.value = value
   if (value === neverBelowPercent.value && behaviour.value === 'auto') return
-  emit('update-outside-zones', { behaviour: 'auto', autoMinPercent: minPercent.value, neverBelowPercent: value })
+  emit('update-outside-zones', levels({ neverBelowPercent: value }))
+}
+
+function commitMax() {
+  const value = clampMaxPercent(maxDraft.value, minPercent.value)
+  maxDraft.value = value
+  if (value === maxPercent.value && behaviour.value === 'auto') return
+  emit('update-outside-zones', levels({ maxPercent: value }))
 }
 
 const ruleTypeLabels = {
@@ -369,6 +403,10 @@ const items = computed(() => {
   margin: 0.15rem 0 0.5rem;
   font-size: 0.78rem;
   color: var(--text-secondary);
+}
+
+.outside-max-help {
+  margin: 0.2rem 0 0;
 }
 
 .outside-choice {

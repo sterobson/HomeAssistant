@@ -203,6 +203,28 @@
           </span>
         </div>
 
+        <!-- Aim no higher than (Auto only, owner 2026-12-14): advisory; the plan buys less beforehand so each day's highest charge stays at or under it -->
+        <div v-if="isAuto" class="form-group">
+          <label for="max-slider">Aim no higher than</label>
+          <div class="charge-selector">
+            <input
+              id="max-slider"
+              type="range"
+              :min="targetPercent"
+              max="100"
+              step="1"
+              v-model.number="maxPercent"
+              class="charge-slider"
+              data-testid="max-slider"
+            />
+            <div class="charge-display">
+              <span class="charge-value">{{ maxPercent }}</span>
+              <span class="charge-unit">%</span>
+            </div>
+          </div>
+          <span class="rule-description" data-testid="max-description">{{ maxPercentDescription(maxPercent) }}</span>
+        </div>
+
         <!-- Target (for Auto, the charge the plan aims to stay at or above, soft since 2026-12-04, and what a "never below" charge goes back up to) -->
         <div class="form-group">
           <label for="target-slider">Target</label>
@@ -299,7 +321,14 @@
 <script setup>
 import { ref, computed, onMounted, watch } from 'vue'
 import { getAllRuleTypes, findExportExceedsImportCrossovers, findImportExceedsExportCrossovers } from '../utils/priceAnalysis.js'
-import { AUTO_DEFAULT_TARGET_PERCENT, AUTO_DEFAULT_NEVER_BELOW_PERCENT, clampNeverBelowPercent } from '../utils/batteryZones.js'
+import {
+  AUTO_DEFAULT_TARGET_PERCENT,
+  AUTO_DEFAULT_NEVER_BELOW_PERCENT,
+  AUTO_DEFAULT_MAX_PERCENT,
+  clampNeverBelowPercent,
+  clampMaxPercent,
+  maxPercentDescription
+} from '../utils/batteryZones.js'
 
 const props = defineProps({
   startMinutes: {
@@ -348,6 +377,7 @@ const isEditing = computed(() => props.editingRule !== null)
 const action = ref('import')
 const targetPercent = ref(50)
 const neverBelowPercent = ref(AUTO_DEFAULT_NEVER_BELOW_PERCENT)
+const maxPercent = ref(AUTO_DEFAULT_MAX_PERCENT)
 const rateMode = ref('by-end')
 
 // What a "never below" charge goes back up to: the target, but at least 2% above the level (as in the app, NeverBelowGuard).
@@ -356,6 +386,9 @@ const neverBelowRecoverPercent = computed(() => Math.min(100, Math.max(targetPer
 // "Never below" can be no higher than the target (the slider stops there), so lowering the target takes it down too.
 watch(targetPercent, value => {
   if (neverBelowPercent.value > value) neverBelowPercent.value = value
+  // ...and "aim no higher than" can be no lower than it (its slider starts there), so raising the target pushes it up
+  // (only while the zone is Auto: a manual zone's 95% target must not leave a 95% limit behind for when it is switched back)
+  if (isAuto.value && maxPercent.value < value) maxPercent.value = value
 })
 const startRuleTypeKey = ref('fixed-time')
 const endRuleTypeKey = ref('fixed-time')
@@ -469,6 +502,7 @@ onMounted(() => {
     action.value = props.editingRule.action || 'import'
     targetPercent.value = props.editingRule.targetPercent ?? 50
     neverBelowPercent.value = Math.min(clampNeverBelowPercent(props.editingRule.neverBelowPercent), targetPercent.value)
+    maxPercent.value = clampMaxPercent(props.editingRule.maxPercent, targetPercent.value)
     rateMode.value = props.editingRule.rateMode || 'by-end'
 
     if (props.editingRule.startTime) {
@@ -568,6 +602,10 @@ function handleSave() {
     targetPercent: targetPercent.value,
     // Only an Auto zone has a "never below" level; a manual zone saves none (the app reads a missing one as 15 and ignores it there)
     ...(isAuto.value ? { neverBelowPercent: Math.min(neverBelowPercent.value, targetPercent.value) } : {}),
+    // "Aim no higher than" is left out at 100 (no limit, which is what a missing one means), so a zone nobody limits saves exactly what it always did
+    ...(isAuto.value && clampMaxPercent(maxPercent.value, targetPercent.value) < AUTO_DEFAULT_MAX_PERCENT
+      ? { maxPercent: clampMaxPercent(maxPercent.value, targetPercent.value) }
+      : {}),
     rateMode: rateMode.value
   }
 

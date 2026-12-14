@@ -1,10 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import {
+  AUTO_DEFAULT_MAX_PERCENT,
   AUTO_DEFAULT_NEVER_BELOW_PERCENT,
   AUTO_DEFAULT_TARGET_PERCENT,
   DEFAULT_ZONE_ID,
   clampAutoMinPercent,
+  clampMaxPercent,
   clampNeverBelowPercent,
+  isMaxPercentActive,
+  levelsForTarget,
+  maxPercentDescription,
+  outsideZonesFromCache,
+  ruleWithTarget,
+  zoneMaxPercent,
   hasAutoAnywhere,
   isOutsideZonesAuto,
   outsideZonesFromApi,
@@ -126,7 +134,7 @@ describe('zonesInDrawOrder', () => {
 
 describe('the outside-zones setting', () => {
   it('is Auto with a target of 20% and never below 15% when missing, whatever is missing', () => {
-    const auto20 = { behaviour: 'auto', autoMinPercent: 20, neverBelowPercent: 15 }
+    const auto20 = { behaviour: 'auto', autoMinPercent: 20, neverBelowPercent: 15, maxPercent: 100 }
     expect(outsideZonesFromApi(undefined)).toEqual(auto20)
     expect(outsideZonesFromApi(null)).toEqual(auto20)
     expect(outsideZonesFromApi({ rules: [] })).toEqual(auto20)
@@ -136,7 +144,7 @@ describe('the outside-zones setting', () => {
 
   it('reads self-use, in any case, and keeps the minimum for when Auto is chosen again', () => {
     expect(outsideZonesFromApi({ defaultBehaviour: 'selfUse', defaultAutoMinPercent: 35, defaultAutoNeverBelowPercent: 10 }))
-      .toEqual({ behaviour: 'selfUse', autoMinPercent: 35, neverBelowPercent: 10 })
+      .toEqual({ behaviour: 'selfUse', autoMinPercent: 35, neverBelowPercent: 10, maxPercent: 100 })
     expect(outsideZonesFromApi({ defaultBehaviour: 'SELFUSE' }).behaviour).toBe('selfUse')
   })
 
@@ -159,15 +167,32 @@ describe('the outside-zones setting', () => {
     expect(clampNeverBelowPercent(undefined)).toBe(15)
   })
 
-  it('is posted as the three fields the app reads, and reads back the same', () => {
+  it('is posted as the four fields the app reads, and reads back the same', () => {
     expect(outsideZonesToApi({ behaviour: 'selfUse', autoMinPercent: 35, neverBelowPercent: 10 }))
-      .toEqual({ defaultBehaviour: 'selfUse', defaultAutoMinPercent: 35, defaultAutoNeverBelowPercent: 10 })
-    expect(outsideZonesToApi({ behaviour: 'auto', autoMinPercent: 20 }))
-      .toEqual({ defaultBehaviour: 'auto', defaultAutoMinPercent: 20, defaultAutoNeverBelowPercent: 15 })
+      .toEqual({ defaultBehaviour: 'selfUse', defaultAutoMinPercent: 35, defaultAutoNeverBelowPercent: 10, defaultAutoMaxPercent: 100 })
+    expect(outsideZonesToApi({ behaviour: 'auto', autoMinPercent: 20, maxPercent: 80 }))
+      .toEqual({ defaultBehaviour: 'auto', defaultAutoMinPercent: 20, defaultAutoNeverBelowPercent: 15, defaultAutoMaxPercent: 80 })
     expect(outsideZonesToApi(undefined))
-      .toEqual({ defaultBehaviour: 'auto', defaultAutoMinPercent: 20, defaultAutoNeverBelowPercent: 15 })
-    const state = { behaviour: 'selfUse', autoMinPercent: 55, neverBelowPercent: 0 }
+      .toEqual({ defaultBehaviour: 'auto', defaultAutoMinPercent: 20, defaultAutoNeverBelowPercent: 15, defaultAutoMaxPercent: 100 })
+    const state = { behaviour: 'selfUse', autoMinPercent: 55, neverBelowPercent: 0, maxPercent: 90 }
     expect(outsideZonesFromApi(outsideZonesToApi(state))).toEqual(state)
+  })
+
+  it('reads the aim-no-higher-than level, never under the target and 100 when missing', () => {
+    expect(outsideZonesFromApi({ defaultAutoMaxPercent: 85 }).maxPercent).toBe(85)
+    expect(outsideZonesFromApi({ defaultAutoMaxPercent: null }).maxPercent).toBe(100)
+    expect(outsideZonesFromApi({ defaultAutoMaxPercent: 30, defaultAutoMinPercent: 45 }).maxPercent).toBe(45)
+    expect(outsideZonesFromApi({ defaultAutoMaxPercent: 400 }).maxPercent).toBe(100)
+  })
+
+  it('reads the cached state back in the page\'s own shape, and says whether the level was ever known', () => {
+    const cached = { behaviour: 'selfUse', autoMinPercent: 35, neverBelowPercent: 10, maxPercent: 70 }
+    expect(outsideZonesFromCache(cached)).toEqual({ state: cached, maxKnown: true })
+    // A cache from before the level existed: everything else is read as saved, the level shows as 100 and is not known
+    const { maxPercent, ...old } = cached
+    expect(outsideZonesFromCache(old)).toEqual({ state: { ...old, maxPercent: 100 }, maxKnown: false })
+    expect(outsideZonesFromCache(null)).toBeNull()
+    expect(outsideZonesFromCache(undefined)).toBeNull()
   })
 
   it('is labelled with the zones list wording', () => {
@@ -175,6 +200,8 @@ describe('the outside-zones setting', () => {
     expect(outsideZonesLabel({ behaviour: 'auto', autoMinPercent: 20 })).toBe('Auto, target 20%, never below 15%')
     expect(outsideZonesLabel({ behaviour: 'auto', autoMinPercent: 45, neverBelowPercent: 30 })).toBe('Auto, target 45%, never below 30%')
     expect(outsideZonesLabel({ behaviour: 'auto', autoMinPercent: 45, neverBelowPercent: 0 })).toBe('Auto, target 45%')
+    expect(outsideZonesLabel({ behaviour: 'auto', autoMinPercent: 20, maxPercent: 80 })).toBe('Auto, target 20%, never below 15%, aim no higher than 80%')
+    expect(outsideZonesLabel({ behaviour: 'selfUse', autoMinPercent: 20, maxPercent: 80 })).toBe('Self-use')
     expect(isOutsideZonesAuto(undefined)).toBe(true)
   })
 
@@ -211,7 +238,12 @@ describe('uncoveredZones', () => {
 
   it('is the whole day when there are no zones', () => {
     const [gap] = uncoveredZones([], auto20)
-    expect(gap).toMatchObject({ ruleId: DEFAULT_ZONE_ID, startMinutes: 0, endMinutes: 1440, action: 'auto', targetPercent: 20, neverBelowPercent: 15, isDefault: true })
+    expect(gap).toMatchObject({ ruleId: DEFAULT_ZONE_ID, startMinutes: 0, endMinutes: 1440, action: 'auto', targetPercent: 20, neverBelowPercent: 15, maxPercent: 100, isDefault: true })
+  })
+
+  it('carries the default\'s aim-no-higher-than level, never under its target', () => {
+    expect(uncoveredZones([], { behaviour: 'auto', autoMinPercent: 20, maxPercent: 80 })[0].maxPercent).toBe(80)
+    expect(uncoveredZones([], { behaviour: 'auto', autoMinPercent: 50, maxPercent: 30 })[0].maxPercent).toBe(50)
   })
 
   it('is the stretches between zones, with the minimum chosen', () => {
@@ -250,5 +282,71 @@ describe('uncoveredZones', () => {
     uncoveredZones(zones, auto20)
     expect(zones).toEqual([nightImport])
     expect(zoneAtMinute([...zones, ...uncoveredZones(zones, auto20)], 600)?.isDefault).toBe(true)
+  })
+})
+
+describe('aim no higher than', () => {
+  it('starts at 100, which is no limit', () => {
+    expect(AUTO_DEFAULT_MAX_PERCENT).toBe(100)
+    expect(isMaxPercentActive(100)).toBe(false)
+    expect(isMaxPercentActive(undefined)).toBe(false)
+    expect(isMaxPercentActive(95)).toBe(true)
+  })
+
+  it('is a whole percentage from the target to 100, and a missing or unreadable one is 100', () => {
+    expect(clampMaxPercent(undefined, 20)).toBe(100)
+    expect(clampMaxPercent(null, 20)).toBe(100)
+    expect(clampMaxPercent('', 20)).toBe(100)
+    expect(clampMaxPercent('abc', 20)).toBe(100)
+    expect(clampMaxPercent(80.4, 20)).toBe(80)
+    expect(clampMaxPercent(250, 20)).toBe(100)
+    expect(clampMaxPercent(10, 20)).toBe(20)
+    expect(clampMaxPercent(-5)).toBe(0)
+    expect(clampMaxPercent(0, 0)).toBe(0)
+    expect(clampMaxPercent(60, 'x')).toBe(60)
+  })
+
+  it('is read from a zone against that zone\'s own target', () => {
+    expect(zoneMaxPercent(zone('a', 0, 1440, 'auto', 20, { maxPercent: 85 }))).toBe(85)
+    expect(zoneMaxPercent(zone('a', 0, 1440, 'auto', 40, { maxPercent: 30 }))).toBe(40)
+    expect(zoneMaxPercent(allDayAuto)).toBe(100)
+    expect(zoneMaxPercent(null)).toBe(100)
+  })
+
+  it('has help text that says what it does, and that 100 is no limit', () => {
+    expect(maxPercentDescription(100)).toBe('No limit: the plan may fill the battery to 100%.')
+    expect(maxPercentDescription(undefined)).toBe('No limit: the plan may fill the battery to 100%.')
+    const text = maxPercentDescription(80)
+    expect(text).toContain('no more than 80%')
+    expect(text).toContain('by buying less beforehand')
+    expect(text).toContain('More sun than forecast can still fill the rest')
+    expect(text).toContain('VPP export event')
+  })
+
+  it('shows on the zones list label only when it limits something, and not on the chart label', () => {
+    const limited = zone('a', 0, 1440, 'auto', 20, { neverBelowPercent: 15, maxPercent: 80 })
+    expect(zoneActionLabel(limited)).toBe('Auto, target 20%, never below 15%, aim no higher than 80%')
+    expect(zoneActionLabel({ ...limited, maxPercent: 100 })).toBe('Auto, target 20%, never below 15%')
+    expect(zoneActionLabel({ ...limited, maxPercent: undefined })).toBe('Auto, target 20%, never below 15%')
+    expect(zoneChartLabel(limited)).toBe('Auto, target 20%')
+    // A manual zone has none, whatever it carries
+    expect(zoneActionLabel(zone('n', 30, 330, 'import', 95, { maxPercent: 50 }))).toBe('Import to 95%')
+  })
+
+  it('keeps the three levels in order when the target moves: never below follows it down, aim no higher than up', () => {
+    expect(levelsForTarget({ targetPercent: 10, neverBelowPercent: 15, maxPercent: 80 }))
+      .toEqual({ targetPercent: 10, neverBelowPercent: 10, maxPercent: 80 })
+    expect(levelsForTarget({ targetPercent: 90, neverBelowPercent: 15, maxPercent: 80 }))
+      .toEqual({ targetPercent: 90, neverBelowPercent: 15, maxPercent: 90 })
+    expect(levelsForTarget({ targetPercent: 20, neverBelowPercent: undefined, maxPercent: undefined }))
+      .toEqual({ targetPercent: 20, neverBelowPercent: 15, maxPercent: 100 })
+  })
+
+  it('follows the chart\'s target drag for an Auto rule, and drops a level that is back to 100', () => {
+    const rule = { id: 'r', action: 'auto', targetPercent: 20, neverBelowPercent: 15, maxPercent: 80 }
+    expect(ruleWithTarget(rule, 90)).toEqual({ id: 'r', action: 'auto', targetPercent: 90, neverBelowPercent: 15, maxPercent: 90 })
+    expect(ruleWithTarget({ ...rule, maxPercent: undefined }, 30)).toEqual({ id: 'r', action: 'auto', targetPercent: 30, neverBelowPercent: 15, maxPercent: undefined })
+    expect('maxPercent' in ruleWithTarget({ ...rule, maxPercent: 100 }, 30)).toBe(false)
+    expect(ruleWithTarget({ id: 'm', action: 'import', targetPercent: 95 }, 70)).toEqual({ id: 'm', action: 'import', targetPercent: 70 })
   })
 })
