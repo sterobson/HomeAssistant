@@ -837,8 +837,9 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
     C being the clipped kWh and E the exported surplus. **On Intelligent Go (12p out, 7.6p night) that needs about 0.82 kWh clipped for each kWh exported** (about 1.5 kWh
     clipped in a half hour at the 3.68 kW limit; a slot with 0.9 clipped and 1.2 exported loses money and does not start), so only heavy clipping counts there.
     On Flux (10.6p off-peak out, 15.5p in) cheap sales count and pass. The owner may prefer the simpler rule; it is two constants in `CarSolarSoakRules`.
-  - **Switch on** only when the plan shows waste, the car is plugged in, the switch reads **off**, the mode is already **Eco or Super Eco** (never changed; **Boost: nothing is done and it
-    is logged once per stretch of waste**), no dispatch covers now, no VPP export event runs or is within 10 minutes either side, the battery is not force discharging (a
+  - **Switch on** only when the plan shows waste, the car is plugged in, the switch reads **off**, the mode is already **Super Eco** (never changed; **Eco and Boost: nothing is done and it
+    is logged once per stretch of waste**, for Eco as "Eco tops up from the grid". Owner, via the Axle session, 2026-12-14: "surplus only, never import". The source is the vendor's
+    description, **not verified on this unit**: Eco is solar with a grid top-up to keep its minimum charge rate, Super Eco charges from surplus alone and pauses otherwise), no dispatch covers now, no VPP export event runs or is within 10 minutes either side, the battery is not force discharging (a
     zone's or boost's export, or a trimmed one: the car would take it, gotcha 68), the setting is on, the charger is reporting (a stale charger reads null, so
     nothing starts), and 10 minutes have passed since the last soak ended. Words: "Car charger switched on to take 1.4 kWh of solar that would otherwise be lost" or
     "... of solar that would be sold at 10.6p, less than charging the car later at 15.5p".
@@ -855,15 +856,15 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
     window. **Someone switching it off during the window** (seen on once, then off) is left off for the rest of that window (`LeftOff`), and a command that never landed is retried
     once, an off that did not land three times, then an error says it needs doing by hand.
   - **The battery is not held while the car soaks.** `ICarSolarSoak.SuppressesCarHold(mode)` is true while a record exists (not `LeftOff`), or for 90 s after the app or a person ended
-    one (the current takes a while to reach zero and the damper holds "charging" 30 s more), and only while the charger's **live** mode still follows surplus. The controller then sets
+    one (the current takes a while to reach zero and the damper holds "charging" 30 s more), and only while the charger's **live** mode is still Super Eco (`CarSurplusMode.IsSuperEco`; Eco is not). The controller then sets
     `isCarCharging` false for everything the decision does (the battery's own state, the plan's `CarChargingNow`, the damper-driven re-plans, the feed-in gate, the overrides), so the
     battery keeps its planned action instead of `Stopped`, and the plan is never told a car is charging, which would have marked its first slot a car slot and changed the waste the soak
-    was switched on for (no flip-flop). In Boost, or for a car a person is charging in Eco without a record, the car is held for as ever. The VPP pause is given the raw reading.
+    was switched on for (no flip-flop). In Boost or Eco, or for a car a person is charging in Super Eco without a record, the car is held for as ever. The VPP pause is given the raw reading.
   - **The forced-export guard (gotcha 68) does not trip**: the soak never starts under a forced export, no forced export is planned while the car is plugged in and in a surplus
     mode (gotcha 59), and a forced export that begins mid-soak ends the soak.
   - **Unproven**: that a Hypervolt in Octopus activation mode charges from surplus when its switch is turned on outside a dispatch (rather than doing nothing, or charging at full
-    rate); whether Octopus then treats the charge as a bump charge or otherwise reacts to the switch; that Eco, as opposed to Super Eco, does not top up from the grid to hold
-    its 6 A minimum (the history of `sensor.hypervolt_grid_power` in past Eco sessions was **not** read: the Home Assistant token is not in the worktree it was built in); that the
+    rate); whether Octopus then treats the charge as a bump charge or otherwise reacts to the switch; that Super Eco, as opposed to Eco, really charges from surplus alone
+    (the vendor's description, taken as the reason Eco is excluded; the history of `sensor.hypervolt_grid_power` in past sessions was **not** read: the Home Assistant token is not in the worktree it was built in); that the
     plan's `ClippedKwh` and surplus exports match what the charger then sees; the 0.5 kWh, 15-minute lead and 10-minute holds are chosen, not fitted; Flux's house is
     unverified to have a Hypervolt. **Limits**: a soak still running when the app restarts keeps its record but loses the 10-minute cooldown; the VPP pause's own record is not
     visible to the soak (it is kept apart by the 10-minute lead and tail around events). **Deploy order: Functions first** (its `DeviceSettingsDto` copy must know

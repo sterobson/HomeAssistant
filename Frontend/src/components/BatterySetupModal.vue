@@ -225,7 +225,7 @@
                 <input type="checkbox" v-model="form.chargeFromWastedSolar" />
                 Charge the car from solar that would be wasted
               </label>
-              <small class="hint">When the plan expects solar to be lost, or sold for less than charging the car later would cost, and the charger is plugged in and already in Eco or Super Eco, the app switches the charger on so the car takes only that surplus. It never changes the charge mode, does nothing in Boost, and switches the charger off again afterwards (never during an Octopus dispatch).</small>
+              <small class="hint">When the plan expects solar to be lost, or sold for less than charging the car later would cost, and the charger is plugged in and already in Super Eco, the app switches the charger on so the car takes only that surplus. It never changes the charge mode, does nothing in Eco (which tops up from the grid) or Boost, and switches the charger off again afterwards (never during an Octopus dispatch).</small>
             </div>
           </template>
 

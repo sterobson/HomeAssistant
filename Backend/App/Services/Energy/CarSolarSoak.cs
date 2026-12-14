@@ -135,7 +135,7 @@ public static class CarSolarSoakRules
             bool worthIt = false;
             if (importAhead is { } later)
             {
-                // A charger following surplus (Eco, Super Eco) takes all of the surplus, not only the part that would be lost (gotcha 59), so the
+                // A charger in Super Eco takes all of the surplus, not only the part that would be lost (gotcha 59), so the
                 // export it takes is a cost: what that export would have earned. What it charges is worth what the same kWh would cost to buy later.
                 double taken = slotClipped + slotExported;
                 double gain = taken * later - slotExported * input.ExportPence;
@@ -256,8 +256,8 @@ public sealed record SolarSoakFacts(DateTimeOffset Now, bool Enabled, bool HasSw
     bool DispatchCoversNow, bool VppEventNear, bool BatteryExporting, WastedSolar? Waste, TimeSpan SinceLastEnded);
 
 /// <summary>
-/// Charging the car from solar that would be wasted (owner, 2026-12-14). Switches the charger on only while its mode already follows surplus
-/// (Eco, Super Eco), so the car takes only what would otherwise be exported or lost and never imports; never changes the mode. Pure, so every
+/// Charging the car from solar that would be wasted (owner, 2026-12-14). Switches the charger on only while its mode already is Super Eco
+/// (surplus only, never import; Eco tops up from the grid, per the vendor's description), so the car takes only what would otherwise be exported or lost; never changes the mode. Pure, so every
 /// rule is a test; the service below keeps the record and sends the commands.
 /// </summary>
 public static class CarSolarSoak
@@ -340,12 +340,13 @@ public static class CarSolarSoak
                 : new SolarSoakStep(SolarSoakKind.Nothing, "The car charger is not reporting: keeping what the app did and sending nothing", TimeSpan.FromMinutes(1));
         }
 
-        // A mode that no longer follows surplus (Boost): the charger is no longer ours to judge, whoever changed it. Sending "off" would stop a
-        // charge the owner or Octopus wants, so nothing is sent; the battery is held for the car again (SuppressesCarHold reads the live mode).
-        if (!CarSurplusMode.FollowsSurplus(f.ChargeMode))
+        // A mode that is no longer Super Eco (Boost, or Eco, which tops up from the grid): the charger is no longer ours to judge, whoever changed
+        // it. Sending "off" would stop a charge the owner or Octopus wants, so nothing is sent; the battery is held for the car again
+        // (SuppressesCarHold reads the live mode).
+        if (!CarSurplusMode.IsSuperEco(f.ChargeMode))
         {
             return new SolarSoakStep(SolarSoakKind.Release,
-                $"The charge mode is now {f.ChargeMode}, which does not follow surplus: the car charger is left as it is");
+                $"The charge mode is now {f.ChargeMode}, which is not Super Eco: the car charger is left as it is");
         }
 
         if (record.LeftOff)
@@ -464,11 +465,14 @@ public static class CarSolarSoak
             return Nothing("The charge mode cannot be read");
         }
 
-        if (!CarSurplusMode.FollowsSurplus(f.ChargeMode))
+        if (!CarSurplusMode.IsSuperEco(f.ChargeMode))
         {
-            // Boost would charge from the grid. The mode is never changed: the owner chose it. One line in the log, not one a pass.
+            // Only Super Eco charges from surplus alone (owner: "surplus only, never import"; the vendor's description, not verified on this unit).
+            // Eco tops up from the grid to keep its minimum rate, Boost charges whatever the surplus. The mode is never changed: the owner chose it.
+            // One line in the log, not one a pass.
+            string why = CarSurplusMode.FollowsSurplus(f.ChargeMode) ? "Eco tops up from the grid" : "it would not take only surplus";
             return new SolarSoakStep(SolarSoakKind.Nothing,
-                $"The plan shows wasted solar, but the car charger is in {f.ChargeMode}: it would not take only surplus, so it is left alone (the mode is never changed)", null, LogOnce: true);
+                $"The plan shows wasted solar, but the car charger is in {f.ChargeMode} ({why}), so it is left alone (the mode is never changed; only Super Eco is used)", null, LogOnce: true);
         }
 
         if (f.DispatchCoversNow)
@@ -580,7 +584,7 @@ public sealed class CarChargerSolarSoak : ICarSolarSoak
 
     public bool SuppressesCarHold(string? mode)
     {
-        if (!CarSurplusMode.FollowsSurplus(mode))
+        if (!CarSurplusMode.IsSuperEco(mode))
         {
             return false;
         }

@@ -220,9 +220,23 @@ public sealed class CarSolarSoakTests
     }
 
     [TestMethod]
-    public void InEcoToo_NotOnlySuperEco()
+    public void InEco_NothingIsDone_BecauseEcoTopsUpFromTheGrid_AndItIsLoggedOnce()
     {
-        CarSolarSoak.Decide(Facts(mode: "Eco"), null).Kind.ShouldBe(SolarSoakKind.SwitchOn);
+        // Owner: "surplus only, never import". The vendor describes Eco as solar with a grid top-up to keep its minimum rate, and Super Eco as
+        // surplus only (the vendor's description, not verified on this unit), so only Super Eco is used.
+        SolarSoakStep step = CarSolarSoak.Decide(Facts(mode: "Eco"), null);
+
+        step.Kind.ShouldBe(SolarSoakKind.Nothing);
+        step.LogOnce.ShouldBeTrue();
+        step.Reason.ShouldContain("Eco tops up from the grid");
+        CarSolarSoak.Decide(Facts(mode: "super_eco"), null).Kind.ShouldBe(SolarSoakKind.SwitchOn);
+        CarSolarSoak.Decide(Facts(mode: "Super-Eco"), null).Kind.ShouldBe(SolarSoakKind.SwitchOn);
+    }
+
+    [TestMethod]
+    public void AChargerMovedFromSuperEcoToEcoMidSoak_ReleasesTheRecord_AndSendsNothing()
+    {
+        CarSolarSoak.Decide(Facts(5, switchOn: true, mode: "Eco"), Record()).Kind.ShouldBe(SolarSoakKind.Release);
     }
 
     [TestMethod]
@@ -533,10 +547,12 @@ public sealed class CarSolarSoakTests
     }
 
     [TestMethod]
-    public async Task InBoost_NoCommandIsSent_AndTheModeIsLeftAlone()
+    [DataRow("Boost")]
+    [DataRow("Eco")]
+    public async Task InBoostOrEco_NoCommandIsSent_AndTheModeIsLeftAlone(string mode)
     {
         using Rig rig = new();
-        rig.Mode = "Boost";
+        rig.Mode = mode;
 
         SolarSoakOutcome outcome = await rig.PassAsync(At(0), Clipping(At(0), 0, 30));
 
@@ -695,7 +711,7 @@ public sealed class CarSolarSoakTests
 
         await rig.PassAsync(At(0), Clipping(At(0), 0, 30));
         rig.Sut.SuppressesCarHold("Super Eco").ShouldBeTrue();
-        rig.Sut.SuppressesCarHold("Eco").ShouldBeTrue();
+        rig.Sut.SuppressesCarHold("Eco").ShouldBeFalse("Eco tops up from the grid, so the battery is held for it as ever");
         rig.Sut.SuppressesCarHold("Boost").ShouldBeFalse("a charge that is not surplus-only holds the battery as ever");
         rig.Sut.SuppressesCarHold(null).ShouldBeFalse();
 
