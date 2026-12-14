@@ -412,11 +412,41 @@ public sealed class CarReadingGuardTests
         rig.Charger.IsSwitchOn.ShouldBeNull();
         CarSurplusMode.AbsorbsExport(rig.Charger.IsPluggedIn, rig.Charger.ChargeMode).ShouldBeFalse();
 
+        // The live reads stay null, but what Home Assistant still holds is there for the export guard, which must not take a quiet charger for
+        // "no car" (2026-12-14, gotcha 68): plugged in and in Super Eco is still what it says.
+        rig.Charger.LastKnownIsPluggedIn.ShouldBe(true);
+        rig.Charger.LastKnownChargeMode.ShouldBe("Super Eco");
+        CarSurplusMode.AbsorbsExport(rig.Charger.LastKnownIsPluggedIn, rig.Charger.LastKnownChargeMode).ShouldBeTrue();
+
         // An export event with a stale charger: the pause neither sends "off" to a charger that cannot hear it nor claims a pause.
         VppEvent evt = new(Start, Start.AddHours(1), VppEventDirection.Export, false);
         CarPauseStep step = VppCarPause.Decide(new CarPauseFacts(Start, true, true, rig.Charger.IsSwitchOn, evt, false, true, false, true), null);
         step.Kind.ShouldBe(CarPauseKind.Nothing);
         step.Reason.ShouldContain("not on");
+    }
+
+    [TestMethod]
+    public void TheLastKnownPlugAndMode_AreWhatHomeAssistantHolds_QuietOrNot_AndNullWhenUnreadable()
+    {
+        ChargerRig rig = new(Start);
+        rig.Charger.LastKnownIsPluggedIn.ShouldBe(rig.Charger.IsPluggedIn);
+        rig.Charger.LastKnownChargeMode.ShouldBe(rig.Charger.ChargeMode);
+
+        rig.Set("binary_sensor.hypervolt_car_plugged", "off", Start.AddDays(-2));
+        rig.Charger.LastKnownIsPluggedIn.ShouldBe(false);
+
+        // Unknown or unavailable (an integration reloaded with the charger offline) is no information, not "plugged in".
+        rig.Set("binary_sensor.hypervolt_car_plugged", "unavailable", Start);
+        rig.Set("select.hypervolt_charge_mode", "unknown", Start);
+        rig.Charger.LastKnownIsPluggedIn.ShouldBeNull();
+        rig.Charger.LastKnownChargeMode.ShouldBeNull();
+
+        // A house without the entities: nothing to read.
+        ChargerRig bare = new(Start);
+        bare.Ha.GetState("binary_sensor.hypervolt_car_plugged").Returns((EntityState?)null);
+        bare.Ha.GetState("select.hypervolt_charge_mode").Returns((EntityState?)null);
+        bare.Charger.LastKnownIsPluggedIn.ShouldBeNull();
+        bare.Charger.LastKnownChargeMode.ShouldBeNull();
     }
 
     [TestMethod]

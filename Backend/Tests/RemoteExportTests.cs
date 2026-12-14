@@ -132,7 +132,7 @@ internal sealed class FakeRemoteControl
 [TestClass]
 public sealed class SolaxRemoteExportTests
 {
-    private static readonly DateTimeOffset Five = PowerDownFixtures.Utc(12, 8, 17);
+    internal static readonly DateTimeOffset Five = PowerDownFixtures.Utc(12, 8, 17);
 
     private sealed class Rig
     {
@@ -386,9 +386,9 @@ public sealed class SolaxRemoteExportTests
 public sealed class TrimmedExportControlTests
 {
     // 8 December: yesterday had a Power Down at 17:00-18:00, so those half hours are trimmed today.
-    private static readonly DateTimeOffset Five = PowerDownFixtures.Utc(12, 8, 17);
+    internal static readonly DateTimeOffset Five = PowerDownFixtures.Utc(12, 8, 17);
 
-    private static (CarLoopControlTests.Rig Rig, FakeRemoteControl Fake) Make(DateTimeOffset now, FakeRemoteControl? fake = null,
+    internal static (CarLoopControlTests.Rig Rig, FakeRemoteControl Fake) Make(DateTimeOffset now, FakeRemoteControl? fake = null,
         IReadOnlyList<VppEvent>? events = null, bool trimOn = true, params PowerDownSession[] more)
     {
         fake ??= new FakeRemoteControl();
