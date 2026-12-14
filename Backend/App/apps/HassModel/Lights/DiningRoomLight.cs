@@ -24,7 +24,7 @@ internal class DiningRoomLight
             ProcessPeriodicCheck(namedEntities);
         });
 
-        SonoffButtonGroup buttonGroup = new(ha, namedEntities.DiningRoomBookshelfButton, namedEntities.LivingRoomChristmasTreeButton);
+        SonoffButtonGroup buttonGroup = new(ha, namedEntities.DiningRoomBookshelfButton);
 
         // Single press to turn on or off.
         buttonGroup.SinglePressed().SubscribeAsync(async e =>
@@ -50,22 +50,30 @@ internal class DiningRoomLight
             await ProcessMotionDetected(namedEntities, e);
         });
 
-        // When the Christmas tree is turned on or off, ensure that the bookshelf does the same.
-        namedEntities.LivingRoomChristmasTreePlugOnOff.SubscribeToStateChangesAsync(async e =>
-        {
-            await SynchronisePlugStates(e,
-                namedEntities.DiningBookshelfLightStripPlugOnOff,
-                namedEntities.DiningRoomLegoVillage
-                );
-        });
-
-        // When the bookshelf is turned on or off, ensure that the Christmas tree does the same.
+        // When the bookshelf is turned on or off, ensure that the Lego village does the same.
+        // The Christmas tree is independent of the bookshelf (decoupled 2026-12-14).
         namedEntities.DiningBookshelfLightStripPlugOnOff.SubscribeToStateChangesAsync(async e =>
         {
-            await SynchronisePlugStates(e,
-                namedEntities.LivingRoomChristmasTreePlugOnOff,
-                namedEntities.DiningRoomLegoVillage);
+            await SynchronisePlugStates(e, namedEntities.DiningRoomLegoVillage);
         });
+
+        // The Christmas tree button toggles the tree plug only. Its double and long presses do nothing.
+        namedEntities.LivingRoomChristmasTreeButton.SinglePressed().SubscribeAsync(async e =>
+        {
+            await ToggleChristmasTree(namedEntities);
+        });
+    }
+
+    private static async Task ToggleChristmasTree(NamedEntities namedEntities)
+    {
+        if (namedEntities.LivingRoomChristmasTreePlugOnOff.IsOn())
+        {
+            namedEntities.LivingRoomChristmasTreePlugOnOff.TurnOff();
+        }
+        else
+        {
+            namedEntities.LivingRoomChristmasTreePlugOnOff.TurnOn();
+        }
     }
 
     private static async Task SynchronisePlugStates(ICustomSwitchEntity primary, params ICustomSwitchEntity[] secondaries)
