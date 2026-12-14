@@ -10,7 +10,11 @@ namespace HomeAssistant.Services.Energy.Auto;
 /// <see cref="Start"/> and <see cref="End"/>, on top of the forecast house use. The planner adds it to the slots it covers,
 /// and the VPP event planner counts it as house draw. Pure.
 /// </summary>
-public readonly record struct UsageBoost(DateTimeOffset Start, DateTimeOffset End, double Kwh)
+/// <remarks>
+/// The owner now calls it planned usage (2026-12-14) and may name it ("Oven", at most <see cref="UsageBoostName.MaxLength"/> characters,
+/// <see cref="Name"/>); the plan's reasons use the name, or say "planned usage" when there is none. The code keeps the old name.
+/// </remarks>
+public readonly record struct UsageBoost(DateTimeOffset Start, DateTimeOffset End, double Kwh, string? Name = null)
 {
     /// <summary>
     /// The energy used in [<paramref name="from"/>, <paramref name="to"/>): the boost's share of the time they overlap. A
@@ -26,6 +30,9 @@ public readonly record struct UsageBoost(DateTimeOffset Start, DateTimeOffset En
     /// <summary>The boost is over: its end has passed.</summary>
     public bool HasEndedAt(DateTimeOffset now) => End <= now;
 }
+
+/// <summary>One planned usage inside a slot, for the plan's reasons: its optional name and its whole size in kWh.</summary>
+public readonly record struct UsageBoostPart(string? Name, double Kwh);
 
 /// <summary>Reading the owner's boosts from the device settings, and adding them up over a stretch of time.</summary>
 public static class UsageBoosts
@@ -53,7 +60,7 @@ public static class UsageBoosts
                 && DateTimeOffset.TryParse(dto.End, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTimeOffset end)
                 && end > start)
             {
-                UsageBoost boost = new(start.ToUniversalTime(), end.ToUniversalTime(), dto.Kwh);
+                UsageBoost boost = new(start.ToUniversalTime(), end.ToUniversalTime(), dto.Kwh, UsageBoostName.Normalize(dto.Name));
                 if (!boost.HasEndedAt(now))
                 {
                     boosts.Add(boost);
@@ -74,12 +81,21 @@ public static class UsageBoosts
 
     /// <summary>
     /// The whole size of the boosts that use any energy in [<paramref name="from"/>, <paramref name="to"/>), for the planner's
-    /// reasons ("your 4 kWh boost"): summed, when more than one overlaps.
+    /// reasons ("your 4 kWh of planned usage"): summed, when more than one overlaps.
     /// </summary>
     public static double TotalKwhOfThoseBetween(IReadOnlyList<UsageBoost>? boosts, DateTimeOffset from, DateTimeOffset to) =>
         boosts == null ? 0 : boosts.Where(b => b.KwhBetween(from, to) > 0).Sum(b => b.Kwh);
 
-    /// <summary>A stable text for the boosts, to tell whether they changed.</summary>
+    /// <summary>
+    /// Each usage using energy in [<paramref name="from"/>, <paramref name="to"/>) with its name and whole size, soonest first, for the
+    /// planner's reasons. Empty when none does.
+    /// </summary>
+    public static List<UsageBoostPart> PartsBetween(IReadOnlyList<UsageBoost>? boosts, DateTimeOffset from, DateTimeOffset to) =>
+        boosts == null
+            ? []
+            : [.. boosts.Where(b => b.KwhBetween(from, to) > 0).OrderBy(b => b.Start).ThenBy(b => b.Name, StringComparer.OrdinalIgnoreCase).ThenBy(b => b.Kwh).Select(b => new UsageBoostPart(b.Name, b.Kwh))];
+
+    /// <summary>A stable text for the boosts, to tell whether they changed. The name is in it: a rename changes the plan's reasons.</summary>
     public static string Key(IEnumerable<UsageBoost> boosts) =>
-        string.Join(';', boosts.Select(b => string.Create(CultureInfo.InvariantCulture, $"{b.Start:O}|{b.End:O}|{b.Kwh}")));
+        string.Join(';', boosts.Select(b => string.Create(CultureInfo.InvariantCulture, $"{b.Start:O}|{b.End:O}|{b.Kwh}|{b.Name}")));
 }

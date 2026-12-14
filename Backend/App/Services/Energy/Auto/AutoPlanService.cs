@@ -718,7 +718,8 @@ internal class AutoPlanService : IAutoPlanService
             slots.Add(new AutoSlot(start, slotHours, import, export,
                 solar.GetValueOrDefault(hourKey) * solarFactor * slotHours, slotLoad,
                 vpp, car, rule, boostKwh, boostTotalKwh, CarPaused: carPaused, OctopusDispatch: dispatch, CarAbsorbsExport: absorbs,
-                ExportTrimKw: exportTrimKw, PowerDown: powerDown, FreeImportKwh: freeImportKwh, PowerUp: powerUp));
+                ExportTrimKw: exportTrimKw, PowerDown: powerDown, FreeImportKwh: freeImportKwh, PowerUp: powerUp,
+                BoostParts: boostKwh > 0 ? UsageBoosts.PartsBetween(boosts, start, next) : null));
             carKwhBySlot.Add(expectedKwh);
             start = next;
         }

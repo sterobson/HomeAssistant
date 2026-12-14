@@ -1184,9 +1184,9 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   projection include it (unlike the expected car charging, which is the projection's alone), whether or not there is an Auto
   zone; but only Auto (a drawn zone, or the gaps under the outside-zones default) can act on it: elsewhere the slot's rule fixes the action, so the boost changes the
   predicted use and nothing else (the modal says so). Unlike the car it does not hold the battery. The planner's reasons name it
-  where it is why charge is bought or kept ("Charging at 7.6p for your 6 kWh boost at 16:00, when power costs 35.6p",
-  "Keeping charge for your 6 kWh boost at 16:00, when power costs 35.6p", "Self-use: the battery covers the house and your 6
-  kWh boost"; the word is `AutoPlanner.BoostWord`). A charge or hold names a boost only if it starts within 24 hours
+  where it is why charge is bought or kept (since 2026-12-14 in the owner's words, "planned usage", see the next bullet: "Charging at 7.6p for your 6 kWh of planned usage at 16:00, when power costs 35.6p",
+  "Keeping charge for your 6 kWh of planned usage at 16:00, when power costs 35.6p", "Self-use: the battery covers the house and your 6
+  kWh of planned usage"; before then "your 6 kWh boost", from `AutoPlanner.BoostWord`, now removed). A charge or hold names a boost only if it starts within 24 hours
   (`BoostReasonHorizon`) and power then costs at least what it does now; it is a proximity rule, not a counterfactual, so
   a charge that would have happened anyway can still cite a boost the next evening. **At the real Intelligent Octopus Go
   prices the boost rarely changes what is bought**: the plan fills the battery overnight with or without it (to sell in the
@@ -1205,6 +1205,35 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   `BatteryProjectionPointDto`). Tests: `UsageBoostTests` (including the controller re-planning). The frontend is in
   [Frontend/README.md](Frontend/README.md) ("Usage boosts"). Not seen with a real inverter or house; replayed only against a
   stub API in the browser.
+- **The usage boost is "planned usage", and may have a name** (owner, 2026-12-14: they are "not really boosts", they are planned usage;
+  backend built and tested with fakes, **not deployed**; the page is a separate change). User-facing, the usage kind is **planned usage**;
+  the action kinds stay **battery boosts**, and the code, the setting's key (`battery.usageBoosts`) and the decision cause `boost` keep their
+  names (no migration). Stored shape: a usage entry gains an optional **`name`**: trimmed, empty or white space means none, **at most 20
+  characters, counted as a person counts them (code points, so an emoji is one)**. Existing entries without one are unchanged. The page also
+  lets the owner enter "2 kW for 1 hour" or "4 kWh over 2 hours", but it converts both to `kwh` + `start`/`end` before saving, so the app and
+  Functions know nothing of kW.
+  - **One rule for the name**: [UsageBoostName.Normalize](Backend/App/Shared/UsageBoostName.cs) (in `Shared`, linked into Functions). **A longer
+    name is cut to 20, not refused** (the brief for this change, 2026-12-14), so a save never fails over it; the cut drops trailing spaces and never
+    splits an emoji. The Functions app does it on `SetDeviceSettings` (`UsageBoostRetention.NormalizeNames`, beside `DropEnded`; GET does not
+    rewrite names), and `UsageBoosts.Current` applies it again so an older Functions app or another client cannot put a long or blank name
+    into a reason. The names are on every kind of entry, but only the usage kind reads one. `UsageBoostDto.Name` is in **both** DTO copies
+    (a missing one in the Functions copy would drop it on every save); `UsageBoost.Name` is the app's. `UsageBoosts.Key` includes the name,
+    so a rename re-plans at once.
+  - **Plan reasons** (`AutoPlanner.UsageText`): a named one is its name, the time, then its size, an unnamed one says planned usage. Examples,
+    as pinned by `UsageBoostTests`: "Charging at 7.6p for Oven at 16:00 (6 kWh), when power costs 35.6p"; "Charging at 7.6p for your 2.5 kWh of
+    planned usage at 16:00, when power costs 35.6p"; "Keeping charge for Oven at 16:00 (6 kWh), when power costs 35.6p"; "Self-use: the battery
+    covers the house and Oven (4 kWh)" or "... and your 4 kWh of planned usage". Several in the first slot a reason refers to: two or three named,
+    "Kettle and Oven at 16:00 (8 kWh)" / "Iron, Kettle and Oven ..." (alphabetical, so the order never depends on how they were saved); more, "Item 1,
+    Item 2 and 3 more"; some without a name, "Oven and 1 other planned usage at 16:00 (6 kWh)"; none named, "your 6 kWh of planned usage".
+    The slot carries `AutoSlot.BoostParts` (each usage's name and whole size) beside `BoostTotalKwh`. The reason names the usages in the slot a
+    charge or hold looks ahead to, not every one in the plan. Action-boost reasons ("your battery boost until 12:00") are unchanged, and so is
+    the VPP planner (it counts the energy only; it has no wording about them).
+  - **No plan or projection field was added**: the page reads names from the device settings it already loads (checked: nothing in
+    `BatteryPlanDto` or the projection points needs one, and the hourly `boostKwh` is unchanged).
+  - **Deploy order: Functions first** (its DTO copy and the cut; an older one drops `name` on save), then the app, then the website.
+    Tests: `UsageBoostTests` (names, wording, the cut, the key), `UsageBoostLifecycleTests` (a name through the Functions DTO copy, JSON and
+    `NormalizeNames`; the Functions entry points themselves, `SetDeviceSettings`, are not unit-tested, since `Backend/Tests` links only the DTO copy and
+    `UsageBoostRetention`). **Unproven:** a real save through the deployed Functions app.
 - **Battery boosts: the usage boost and the action boosts are one feature** (owner, 2026-12-02: "these should be merged with the boosts"; the action
   kinds are built, **not yet deployed or tried on a real inverter**: tested with fakes only, and the page seen against a stub API at 375x812 and
   desktop size). The one list `battery.usageBoosts` (above) holds every kind, each entry with an optional **`kind`**: `usage` (the default: **a

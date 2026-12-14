@@ -208,6 +208,13 @@ public class UsageBoostDto
     /// </summary>
     public string? Kind { get; set; }
 
+    /// <summary>
+    /// Usage only (the owner calls these "planned usage", 2026-12-14): an optional short name, "Oven", shown on the battery chart and
+    /// used in the plan's reasons. Trimmed; empty means none; at most <see cref="UsageBoostName.MaxLength"/> characters (the Functions
+    /// app cuts a longer one). Entries without one keep working.
+    /// </summary>
+    public string? Name { get; set; }
+
     /// <summary>Usage only: energy used over the whole window, kWh, above the house's usual use. Greater than 0. Not used by the action kinds.</summary>
     public double Kwh { get; set; }
 

@@ -280,6 +280,61 @@ public sealed class UsageBoostLifecycleTests
         UsageBoostRetention.DropEnded(new HomeAssistant.Functions.Models.DeviceSettingsDto { Battery = new HomeAssistant.Functions.Models.BatterySettingsDto { UsageBoosts = [] } }, Noon).ShouldBeFalse();
     }
 
+    [TestMethod]
+    public void ANameSurvivesASaveThroughTheFunctionsApp_TrimmedAndCutAtTwentyCharacters()
+    {
+        // The body a page would post, read and kept the way SetDeviceSettings does it: DropEnded, then NormalizeNames, then stored as JSON.
+        string body = """
+            { "battery": { "usageBoosts": [
+              { "id": "a", "kwh": 2, "start": "2026-12-02T16:00:00Z", "end": "2026-12-02T17:00:00Z", "name": "  Oven  " },
+              { "id": "b", "kwh": 2, "start": "2026-12-02T16:00:00Z", "end": "2026-12-02T17:00:00Z", "name": "Washing machine and tumble dryer" },
+              { "id": "c", "kwh": 2, "start": "2026-12-02T16:00:00Z", "end": "2026-12-02T17:00:00Z", "name": "   " },
+              { "id": "d", "kwh": 2, "start": "2026-12-02T16:00:00Z", "end": "2026-12-02T17:00:00Z" },
+              { "id": "e", "kind": "hold", "start": "2026-12-02T16:00:00Z", "end": "2026-12-02T17:00:00Z" }
+            ] } }
+            """;
+        HomeAssistant.Functions.Models.DeviceSettingsDto settings =
+            System.Text.Json.JsonSerializer.Deserialize<HomeAssistant.Functions.Models.DeviceSettingsDto>(body, HomeAssistant.Functions.JsonConfiguration.CreateOptions())!;
+
+        UsageBoostRetention.DropEnded(settings, Noon).ShouldBeFalse();
+        UsageBoostRetention.NormalizeNames(settings).ShouldBeTrue();
+
+        string stored = System.Text.Json.JsonSerializer.Serialize(settings, HomeAssistant.Functions.JsonConfiguration.CreateOptions());
+        HomeAssistant.Functions.Models.DeviceSettingsDto readBack =
+            System.Text.Json.JsonSerializer.Deserialize<HomeAssistant.Functions.Models.DeviceSettingsDto>(stored, HomeAssistant.Functions.JsonConfiguration.CreateOptions())!;
+        readBack.Battery!.UsageBoosts!.Select(b => b.Name).ShouldBe(["Oven", "Washing machine and", null, null, null]);
+        readBack.Battery.UsageBoosts!.Select(b => b.Id).ShouldBe(["a", "b", "c", "d", "e"]);
+
+        // Already tidy: nothing changes, and the entries the retention keeps still have their names.
+        UsageBoostRetention.NormalizeNames(readBack).ShouldBeFalse();
+        UsageBoostRetention.DropEnded(readBack, new DateTimeOffset(2026, 12, 2, 16, 30, 0, TimeSpan.Zero)).ShouldBeFalse();
+        readBack.Battery.UsageBoosts!.First().Name.ShouldBe("Oven");
+
+        // The app reads what Functions stored: the same name, as the same usage.
+        UsageBoosts.Current(readBack.Battery.UsageBoosts!.Select(b => new UsageBoostDto { Id = b.Id, Kind = b.Kind, Kwh = b.Kwh, Name = b.Name, Start = b.Start, End = b.End }).ToList(), Noon)
+            .Select(b => b.Name).ShouldBe(["Oven", "Washing machine and", null, null]);
+    }
+
+    [TestMethod]
+    public void ANameDoesNotChangeWhichBoostsAreKept_WhenOneEndsAndTheNamedOneRuns()
+    {
+        HomeAssistant.Functions.Models.DeviceSettingsDto settings = new()
+        {
+            Battery = new HomeAssistant.Functions.Models.BatterySettingsDto
+            {
+                UsageBoosts =
+                [
+                    new HomeAssistant.Functions.Models.UsageBoostDto { Id = "over", Name = "Old", Kwh = 3, Start = "2026-12-02T08:00:00Z", End = "2026-12-02T10:00:00Z" },
+                    new HomeAssistant.Functions.Models.UsageBoostDto { Id = "later", Name = "Oven", Kwh = 4, Start = "2026-12-02T16:00:00Z", End = "2026-12-02T18:00:00Z" },
+                ],
+            },
+        };
+
+        UsageBoostRetention.DropEnded(settings, Noon).ShouldBeTrue();
+
+        settings.Battery!.UsageBoosts!.Select(b => (b.Id, b.Name)).ShouldBe([("later", "Oven")]);
+    }
+
     // ----- A week ahead -----
 
     [TestMethod]

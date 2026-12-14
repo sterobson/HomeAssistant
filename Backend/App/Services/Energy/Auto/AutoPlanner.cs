@@ -71,7 +71,9 @@ public abstract record SlotRule
 /// <param name="BoostKwh">The energy the owner's usage boosts add in this slot (2026-12-02). Already inside <paramref name="LoadKwh"/>
 /// (divided by <see cref="AutoPlanner.LoadMargin"/> first, so the planned use holds exactly this much), kept apart so it can be
 /// shown and explained.</param>
-/// <param name="BoostTotalKwh">The whole size of the boost(s) using energy in this slot, for the reasons ("your 4 kWh boost").</param>
+/// <param name="BoostTotalKwh">The whole size of the planned usage(s) using energy in this slot, for the reasons ("your 4 kWh of planned usage").</param>
+/// <param name="BoostParts">Each planned usage using energy in this slot with its optional name and whole size (2026-12-14), so a reason can
+/// name it ("Oven at 18:00 (2 kWh)"). Null or empty: unnamed, described by <paramref name="BoostTotalKwh"/> alone.</param>
 /// <param name="ExportTrimKw">How far under the inverter's export limit this slot exports (<see cref="PowerDownRules.PowerDownExportTrimW"/> at a time
 /// of day that has had a Power Down recently, otherwise 0; never in a VPP export event or a joined session).</param>
 /// <param name="PowerDown">A Power Down the house has joined covers this slot: nothing is bought to charge the battery in it unless it
@@ -87,7 +89,7 @@ public record AutoSlot(DateTimeOffset Start, double Hours, double ImportPence, d
     bool IsVppExport, bool CarCharging, SlotRule Rule, double BoostKwh = 0, double BoostTotalKwh = 0, double ReserveKwh = 0,
     bool CarPaused = false, bool OctopusDispatch = false, bool CarAbsorbsExport = false, double ExportTrimKw = 0,
     PowerDownWindow? PowerDown = null, double FreeImportKwh = 0, PowerUpWindow? PowerUp = null, double? ChargeCapKwh = null,
-    bool RunFromBattery = false);
+    bool RunFromBattery = false, IReadOnlyList<UsageBoostPart>? BoostParts = null);
 
 /// <param name="SolarMargin">Forecast solar is planned as this share of itself.</param>
 /// <param name="LoadMargin">Forecast use is planned as this share of itself.</param>
@@ -234,8 +236,6 @@ public static class AutoPlanner
     public const double LoadMargin = 1.1;
     public const double SolarMargin = 1.0;
 
-    /// <summary>What the planner's reasons call a usage boost (the battery page's word is Frontend/src/utils/boostWord.js): renaming it is changing this one word.</summary>
-    public const string BoostWord = "boost";
 
     /// <summary>How far ahead of a slot a usage boost may be and still be named in its reason.</summary>
     public static readonly TimeSpan BoostReasonHorizon = TimeSpan.FromHours(24);
@@ -1207,7 +1207,7 @@ public static class AutoPlanner
                 int? boost = NextBoost();
                 if (boost != null)
                 {
-                    return $"Charging at {slot.ImportPence:F1}p for your {BoostText(slots[boost.Value])} at {At(boost.Value)}, when power costs {slots[boost.Value].ImportPence:F1}p";
+                    return $"Charging at {slot.ImportPence:F1}p for {UsageText(slots[boost.Value], At(boost.Value))}, when power costs {slots[boost.Value].ImportPence:F1}p";
                 }
 
                 // Buying to sell: the next export this charge is bought for, where the plan exports battery energy at a price the
@@ -1247,7 +1247,7 @@ public static class AutoPlanner
                 int? boost = NextBoost();
                 if (boost != null)
                 {
-                    return $"Keeping charge for your {BoostText(slots[boost.Value])} at {At(boost.Value)}, when power costs {slots[boost.Value].ImportPence:F1}p";
+                    return $"Keeping charge for {UsageText(slots[boost.Value], At(boost.Value))}, when power costs {slots[boost.Value].ImportPence:F1}p";
                 }
 
                 int? dearer = NextWhere(i => slots[i].ImportPence > slot.ImportPence + 1);
@@ -1269,7 +1269,7 @@ public static class AutoPlanner
 
                     if (slot.BoostKwh > 0)
                     {
-                        return $"Self-use: the battery covers the house and your {BoostText(slot)}";
+                        return $"Self-use: the battery covers the house and {UsageText(slot, null)}";
                     }
 
                     if (slot.CarAbsorbsExport && !slot.IsVppExport && slot.Rule is SlotRule.Free)
@@ -1291,6 +1291,46 @@ public static class AutoPlanner
         }
     }
 
-    /// <summary>"4 kWh boost" (or "2.5 kWh boost"): the size of the boost a slot belongs to, named with <see cref="BoostWord"/>.</summary>
-    private static string BoostText(AutoSlot slot) => $"{slot.BoostTotalKwh:0.#} kWh {BoostWord}";
+    /// <summary>
+    /// The planned usage(s) a slot belongs to, as a phrase that follows "for" or "and" in a reason (owner, 2026-12-14). With <paramref name="at"/>
+    /// (a time, "18:00") it is placed after the name. A named one is the name and its size: "Oven at 18:00 (2 kWh)", "Oven (2 kWh)".
+    /// An unnamed one is "your 2 kWh of planned usage at 18:00". Several in the slot: their names, "Oven and Kettle at 18:00 (5 kWh)", three
+    /// as "Oven, Kettle and Iron", more as "Oven, Kettle and 2 more"; where some have no name "Oven and 1 other planned usage at 18:00
+    /// (5 kWh)", and with none named "your 5 kWh of planned usage at 18:00".
+    /// </summary>
+    internal static string UsageText(AutoSlot slot, string? at)
+    {
+        string when = at == null ? string.Empty : $" at {at}";
+        string total = $"{slot.BoostTotalKwh:0.#}";
+        List<string> names = slot.BoostParts?.Where(p => p.Name != null).Select(p => p.Name!).ToList() ?? [];
+        int count = slot.BoostParts?.Count ?? 0;
+        int unnamed = Math.Max(1, count) - names.Count;
+
+        if (names.Count == 0)
+        {
+            return $"your {total} kWh of planned usage{when}";
+        }
+
+        string who;
+        if (unnamed > 0)
+        {
+            who = names.Count == 1
+                ? $"{names[0]} and {unnamed} other planned usage"
+                : $"{string.Join(", ", names.Take(names.Count - 1))} and {names[^1]} and {unnamed} other planned usage";
+        }
+        else if (names.Count == 1)
+        {
+            who = names[0];
+        }
+        else if (names.Count <= 3)
+        {
+            who = $"{string.Join(", ", names.Take(names.Count - 1))} and {names[^1]}";
+        }
+        else
+        {
+            who = $"{names[0]}, {names[1]} and {names.Count - 2} more";
+        }
+
+        return $"{who}{when} ({total} kWh)";
+    }
 }

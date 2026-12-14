@@ -139,6 +139,9 @@ public class UsageBoostDto
     /// <summary>usage (or missing), charge, hold, discharge or noExport. The one list holds every kind of battery boost.</summary>
     public string? Kind { get; set; }
 
+    /// <summary>Optional short name of a planned usage (usage kind only), at most 20 characters; see <see cref="HomeAssistant.Shared.UsageBoostName"/>. Trimmed and cut on save.</summary>
+    public string? Name { get; set; }
+
     public double Kwh { get; set; }
 
     public double? TargetPercent { get; set; }
