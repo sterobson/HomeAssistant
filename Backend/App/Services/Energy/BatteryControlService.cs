@@ -1071,6 +1071,10 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                 ? null
                 : await UpdateCarPauseAsync(vppPlan, homeBatteryChargePct, carChargingRaw, overrideEffect);
             string? carReadingNote = soak.Note == null ? carReading.Note : carReading.Note == null ? soak.Note : $"{carReading.Note}; {soak.Note}";
+            // The car charger being switched on or off, or left off, for wasted solar is a thing the owner will ask about, so it gets its row on the
+            // strip even when the battery's own state does not change (the battery is not held while the car soaks, so often it will not).
+            bool soakStepRecorded = soak.Note != null
+                && soak.Step.Kind is SolarSoakKind.SwitchOn or SolarSoakKind.SwitchOff or SolarSoakKind.LeaveOff;
 
             // Did the inverter keep the last command? Asked on every pass, even when nothing needs sending: a command is
             // judged only 30 s after it was sent, and nothing is sent again for the same state before then.
@@ -1142,7 +1146,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                 );
             }
 
-            else if (overrideChanged || powerDownChanged || trimChanged || exportDiversionNote != null)
+            else if (overrideChanged || powerDownChanged || trimChanged || exportDiversionNote != null || soakStepRecorded)
             {
                 // An override started, changed or ended without the commanded state changing (a "don't export" over self-use,
                 // a hold while the car had already stopped the battery, a cancel that leaves things as they were), or a trimmed

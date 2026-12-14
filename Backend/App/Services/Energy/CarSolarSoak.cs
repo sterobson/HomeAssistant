@@ -56,6 +56,17 @@ public static class CarSolarSoakRules
     /// <summary>A sale must beat the cheapest later import by this much (pence) to count as cheap: pennies of difference are not worth switching a contactor for.</summary>
     public const double CheapExportMarginPence = 1;
 
+    /// <summary>
+    /// Switching it on must be worth at least this many pence per kWh the car takes: the value of that kWh (the cheapest import ahead, what charging
+    /// the car later would cost) less what the export it takes would have earned. On Intelligent Go (12p out, 7.6p night) a slot with only a
+    /// little clipping fails this, because the car also takes the exported surplus at 12p; it passes only when the clipping is at least about
+    /// 0.82 kWh for each kWh exported (7.6C - 4.4E >= C + E), so at the 3.68 kW export limit (1.84 kWh a half hour) about 1.5 kWh clipped.
+    /// </summary>
+    public const double MinGainPencePerKwh = 1;
+
+    /// <summary>Two slots join when one starts within this of the other's end (a plan's first slot can be part of a half hour).</summary>
+    public static readonly TimeSpan JoinTolerance = TimeSpan.FromSeconds(60);
+
     /// <summary>"Charging the car later" looks this far ahead for its cheapest import.</summary>
     public static readonly TimeSpan ImportLookahead = TimeSpan.FromHours(24);
 
@@ -100,7 +111,7 @@ public static class CarSolarSoakRules
                 break;
             }
 
-            if (windowEnd != null && planned.Start != windowEnd)
+            if (windowEnd != null && Math.Abs((planned.Start - windowEnd.Value).TotalSeconds) > JoinTolerance.TotalSeconds)
             {
                 break;
             }
@@ -108,23 +119,30 @@ public static class CarSolarSoakRules
             AutoSlot input = projection.Slots[i];
             double slotClipped = Math.Max(0, planned.ClippedKwh);
             double slotSold = 0;
-            double? importAhead = null;
+            double slotExported = 0;
+            double? importAhead = CheapestImportFrom(projection, i, count);
             if (planned.Action != AutoAction.Export && !input.IsVppExport)
             {
                 double surplus = Math.Max(0, planned.SolarKwh - planned.LoadKwh);
-                double exported = Math.Min(Math.Max(0, planned.ExportKwh), surplus);
-                if (exported > 0)
+                slotExported = Math.Min(Math.Max(0, planned.ExportKwh), surplus);
+                if (slotExported > 0 && importAhead is { } import && input.ExportPence < import - CheapExportMarginPence)
                 {
-                    importAhead = CheapestImportFrom(projection, i, count);
-                    if (importAhead is { } import && input.ExportPence < import - CheapExportMarginPence)
-                    {
-                        slotSold = exported;
-                    }
+                    slotSold = slotExported;
                 }
             }
 
             double wasted = slotClipped + slotSold;
-            if (wasted < MinWastedKwhPerHalfHour * planned.Hours / 0.5)
+            bool worthIt = false;
+            if (importAhead is { } later)
+            {
+                // A charger following surplus (Eco, Super Eco) takes all of the surplus, not only the part that would be lost (gotcha 59), so the
+                // export it takes is a cost: what that export would have earned. What it charges is worth what the same kWh would cost to buy later.
+                double taken = slotClipped + slotExported;
+                double gain = taken * later - slotExported * input.ExportPence;
+                worthIt = taken > 0 && gain / taken >= MinGainPencePerKwh;
+            }
+
+            if (!worthIt || wasted < MinWastedKwhPerHalfHour * planned.Hours / 0.5)
             {
                 if (windowEnd == null)
                 {
@@ -322,6 +340,14 @@ public static class CarSolarSoak
                 : new SolarSoakStep(SolarSoakKind.Nothing, "The car charger is not reporting: keeping what the app did and sending nothing", TimeSpan.FromMinutes(1));
         }
 
+        // A mode that no longer follows surplus (Boost): the charger is no longer ours to judge, whoever changed it. Sending "off" would stop a
+        // charge the owner or Octopus wants, so nothing is sent; the battery is held for the car again (SuppressesCarHold reads the live mode).
+        if (!CarSurplusMode.FollowsSurplus(f.ChargeMode))
+        {
+            return new SolarSoakStep(SolarSoakKind.Release,
+                $"The charge mode is now {f.ChargeMode}, which does not follow surplus: the car charger is left as it is");
+        }
+
         if (record.LeftOff)
         {
             return f.Now >= record.WindowEnd
@@ -390,11 +416,6 @@ public static class CarSolarSoak
         if (!f.Enabled)
         {
             return "the setting is off";
-        }
-
-        if (!CarSurplusMode.FollowsSurplus(f.ChargeMode))
-        {
-            return $"the charge mode is {f.ChargeMode}, which would not take only surplus";
         }
 
         if (f.VppEventNear)
@@ -710,12 +731,17 @@ public sealed class CarChargerSolarSoak : ICarSolarSoak
                     break;
             }
 
-            holds = _record != null;
+            // A LeftOff record does not suppress the car hold (SuppressesCarHold), so it must not keep the VPP pause away either.
+            holds = _record is { LeftOff: false };
             if (_record is { LeftOff: false, Ending: false } && step.Kind != SolarSoakKind.Failed)
             {
                 note = waste != null
                     ? $"the car charger is taking {waste.Describe()}, so the battery follows its plan"
                     : "the car charger is taking solar that would otherwise be wasted, so the battery follows its plan";
+            }
+            else if (step.Kind is SolarSoakKind.SwitchOff or SolarSoakKind.LeaveOff)
+            {
+                note = step.Reason;
             }
         }
 

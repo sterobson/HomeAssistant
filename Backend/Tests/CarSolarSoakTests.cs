@@ -29,11 +29,11 @@ public sealed class CarSolarSoakTests
 
     /// <summary>One half-hour slot of a projection, starting <see cref="StartMin"/> minutes after noon.</summary>
     private sealed record S(int StartMin, double Clipped = 0, double Export = 0, double Solar = 3, double Load = 0.2, double Import = 35.6,
-        double ExportPence = 12, AutoAction Action = AutoAction.SelfUse, bool Vpp = false);
+        double ExportPence = 12, AutoAction Action = AutoAction.SelfUse, bool Vpp = false, double Hours = 0.5);
 
     private static AutoProjection Projection(DateTimeOffset madeAt, params S[] slots) => new(
-        slots.Select(s => new AutoSlot(T0.AddMinutes(s.StartMin), 0.5, s.Import, s.ExportPence, s.Solar, s.Load, s.Vpp, false, new SlotRule.Free())).ToList(),
-        new AutoPlan(slots.Select(s => new PlannedSlot(T0.AddMinutes(s.StartMin), 0.5, s.Action, 10, 10, s.Solar, s.Load, 0, s.Export, s.Clipped, 0, "plan")).ToList(), 0),
+        slots.Select(s => new AutoSlot(T0.AddMinutes(s.StartMin), s.Hours, s.Import, s.ExportPence, s.Solar, s.Load, s.Vpp, false, new SlotRule.Free())).ToList(),
+        new AutoPlan(slots.Select(s => new PlannedSlot(T0.AddMinutes(s.StartMin), s.Hours, s.Action, 10, 10, s.Solar, s.Load, 0, s.Export, s.Clipped, 0, "plan")).ToList(), 0),
         madeAt);
 
     /// <summary>Slots at these minutes after noon, each wasting 1 kWh by clipping.</summary>
@@ -106,15 +106,38 @@ public sealed class CarSolarSoakTests
     }
 
     [TestMethod]
-    public void OnIntelligentGo_ClippedSolarStillCounts()
+    public void OnIntelligentGo_LotsOfClippedSolarCounts_EvenThoughTheCarAlsoTakesTheExport()
     {
-        AutoProjection go = Projection(T0, new S(0, Clipped: 0.9, Export: 1.2, Solar: 5.0, Load: 0.3, Import: 35.6, ExportPence: 12), new S(600, Import: 7.6));
+        // The car takes the 1.2 kWh that would be exported at 12p as well as the 2.0 kWh clipped: 3.2 x 7.6p - 1.2 x 12p = 9.9p, 3.1p a kWh.
+        AutoProjection go = Projection(T0, new S(0, Clipped: 2.0, Export: 1.2, Solar: 5.0, Load: 0.3, Import: 35.6, ExportPence: 12), new S(600, Import: 7.6));
 
         WastedSolar? waste = CarSolarSoakRules.FindWaste(go, At(1));
 
         waste.ShouldNotBeNull();
         waste.SoldKwh.ShouldBe(0);
-        waste.ClippedKwh.ShouldBe(0.9, 0.001);
+        waste.ClippedKwh.ShouldBe(2.0, 0.001);
+    }
+
+    [TestMethod]
+    public void OnIntelligentGo_ALittleClippedSolar_IsNotWorthTheExportTheCarWouldAlsoTake()
+    {
+        // 0.9 x 7.6p ... the car also takes 1.2 kWh of export worth 12p: 2.1 x 7.6p - 1.2 x 12p = 1.6p, 0.74p a kWh, under the 1p margin.
+        AutoProjection go = Projection(T0, new S(0, Clipped: 0.9, Export: 1.2, Solar: 5.0, Load: 0.3, Import: 35.6, ExportPence: 12), new S(600, Import: 7.6));
+
+        CarSolarSoakRules.FindWaste(go, At(1)).ShouldBeNull();
+
+        // With nothing exported alongside, the same clipping is worth taking.
+        CarSolarSoakRules.FindWaste(Projection(T0, new S(0, Clipped: 0.9, Solar: 5.0, Load: 0.3, Import: 35.6), new S(600, Import: 7.6)), At(1)).ShouldNotBeNull();
+    }
+
+    [TestMethod]
+    public void AFirstSlotThatIsPartOfAHalfHour_StillJoinsTheSlotThatFollowsIt()
+    {
+        // The plan's first slot starts when the plan was made and runs to the next half hour: 20 minutes here, its end a tick off the next start.
+        WastedSolar? waste = CarSolarSoakRules.FindWaste(Projection(T0, new S(10, Hours: 1 / 3.0, Clipped: 1), new S(30, Clipped: 1), new S(60)), At(11));
+
+        waste.ShouldNotBeNull();
+        waste.WindowEnd.ShouldBe(At(60), "the second slot joins although the first one's end is not exactly its start");
     }
 
     [TestMethod]
@@ -287,7 +310,6 @@ public sealed class CarSolarSoakTests
 
     [TestMethod]
     [DataRow("setting")]
-    [DataRow("mode")]
     [DataRow("vpp")]
     [DataRow("exporting")]
     public void EachThingThatStopsHolding_SwitchesAnOwnedChargerOff(string what)
@@ -295,12 +317,20 @@ public sealed class CarSolarSoakTests
         SolarSoakFacts facts = what switch
         {
             "setting" => Facts(5, switchOn: true, enabled: false),
-            "mode" => Facts(5, switchOn: true, mode: "Boost"),
             "vpp" => Facts(5, switchOn: true, vpp: true),
             _ => Facts(5, switchOn: true, exporting: true),
         };
 
         CarSolarSoak.Decide(facts, Record()).Kind.ShouldBe(SolarSoakKind.SwitchOff);
+    }
+
+    [TestMethod]
+    public void AModeThatNoLongerFollowsSurplus_ReleasesTheRecord_AndSendsNothing()
+    {
+        // Someone (or Octopus) put the charger in Boost mid-soak: switching it off would stop a charge that is not ours to stop.
+        SolarSoakStep step = CarSolarSoak.Decide(Facts(5, switchOn: true, mode: "Boost"), Record());
+
+        step.Kind.ShouldBe(SolarSoakKind.Release);
     }
 
     [TestMethod]
@@ -444,6 +474,7 @@ public sealed class CarSolarSoakTests
         (await rig.PassAsync(At(5), Nothing(At(5)))).Step.Kind.ShouldBe(SolarSoakKind.Nothing);
         SolarSoakOutcome off = await rig.PassAsync(At(11), Nothing(At(11)));
         off.Step.Kind.ShouldBe(SolarSoakKind.SwitchOff);
+        off.Note.ShouldNotBeNull("switching it off is a row on the decision strip");
         rig.Control.Commands.ShouldBe([true, false]);
 
         // Read back off: the record is forgotten, the file with it.
@@ -582,7 +613,10 @@ public sealed class CarSolarSoakTests
 
         // A person switches it off in the Hypervolt app.
         rig.Control.IsSwitchOn = false;
-        (await rig.PassAsync(At(3), Clipping(At(3), 0, 30))).Step.Kind.ShouldBe(SolarSoakKind.LeaveOff);
+        SolarSoakOutcome left = await rig.PassAsync(At(3), Clipping(At(3), 0, 30));
+        left.Step.Kind.ShouldBe(SolarSoakKind.LeaveOff);
+        left.Note.ShouldNotBeNull("the decision strip gets a row for it");
+        left.HoldsCharger.ShouldBeFalse("a charger left off is not ours: the VPP pause may look at it, and the battery is held for a car that charges");
         (await rig.PassAsync(At(10), Clipping(At(10), 0, 30))).Step.Kind.ShouldBe(SolarSoakKind.Nothing);
         (await rig.PassAsync(At(40), Clipping(At(40), 0, 30))).Step.Kind.ShouldBe(SolarSoakKind.Nothing);
         rig.Control.Commands.ShouldBe([true], "it is not switched on again within the window");
@@ -590,6 +624,23 @@ public sealed class CarSolarSoakTests
         // The window was to 13:00: after it the record is forgotten.
         (await rig.PassAsync(At(61), Nothing(At(61)))).Step.Kind.ShouldBe(SolarSoakKind.Release);
         rig.Sut.Record.ShouldBeNull();
+    }
+
+    [TestMethod]
+    public async Task AChargerPutInBoostMidSoak_IsLeftAsItIs_TheRecordIsForgotten_AndTheBatteryIsHeldAgain()
+    {
+        using Rig rig = new();
+        await rig.PassAsync(At(0), Clipping(At(0), 0, 30));
+        rig.Control.Commands.ShouldBe([true]);
+        rig.Sut.SuppressesCarHold("Super Eco").ShouldBeTrue();
+
+        rig.Mode = "Boost";
+        SolarSoakOutcome outcome = await rig.PassAsync(At(5), Clipping(At(5), 0, 30));
+
+        outcome.Step.Kind.ShouldBe(SolarSoakKind.Release);
+        rig.Control.Commands.ShouldBe([true], "no off is sent: the charge is not ours to stop");
+        rig.Sut.Record.ShouldBeNull();
+        rig.Sut.SuppressesCarHold("Boost").ShouldBeFalse();
     }
 
     [TestMethod]
@@ -782,6 +833,41 @@ public sealed class CarSolarSoakControlTests
 
         s.Rig.Current.ShouldBe(BatteryState.Stopped);
         s.Control.Commands.ShouldBeEmpty();
+    }
+
+    private static async Task<bool> WaitFor(Func<bool> condition)
+    {
+        for (int i = 0; i < 100 && !condition(); i++)
+        {
+            await Task.Delay(20);
+        }
+
+        return condition();
+    }
+
+    private static bool PostedContaining(CarLoopControlTests.Rig rig, string text)
+    {
+        lock (rig.Posted)
+        {
+            return rig.Posted.Any(d => d.Reason.Contains(text, StringComparison.Ordinal));
+        }
+    }
+
+    [TestMethod]
+    public async Task SwitchingTheChargerOnAndOff_GetsARowOnTheDecisionStrip_EvenWhenTheBatteryDoesNotChange()
+    {
+        Setup s = new();
+
+        // The battery stays in self-use throughout, so only the soak gives the strip something to say.
+        await s.Rig.PassAtAsync(Noon);
+        (await WaitFor(() => PostedContaining(s.Rig, "the car charger is taking"))).ShouldBeTrue("the start is recorded");
+        s.Rig.Sent.ShouldBeEmpty();
+
+        VppEvent evt = new(Noon.AddMinutes(8), Noon.AddMinutes(68), VppEventDirection.Export, false);
+        s.Rig.Vpp.EventsBetween(Arg.Any<DateTimeOffset>(), Arg.Any<DateTimeOffset>()).Returns([evt]);
+        await s.Rig.PassAtAsync(Noon.AddMinutes(1));
+
+        (await WaitFor(() => PostedContaining(s.Rig, "Switching the car charger off"))).ShouldBeTrue("the end is recorded, with its reason");
     }
 
     [TestMethod]
