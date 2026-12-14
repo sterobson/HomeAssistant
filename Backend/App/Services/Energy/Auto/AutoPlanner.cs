@@ -83,13 +83,15 @@ public abstract record SlotRule
 /// <see cref="AutoPlanner.WithVppMargin"/>, 2026-12-03): planned as extra use, never shown as use.</param>
 /// <param name="ChargeCapKwh">The most a grid charge may fill the battery to in this slot (<see cref="AutoPlanner.WithTopUpCaps"/>);
 /// null for no limit.</param>
+/// <param name="AimCapped"><see cref="ChargeCapKwh"/> is the "Aim no higher than" level for this slot (<see cref="AutoPlanner.WithAimNoHigherCaps"/>),
+/// not a thin top-up's: the reasons say so, and the controller stops a charge at it.</param>
 /// <param name="RunFromBattery">Between the night's cheap rate and the sun coming up: the battery covers the house to make room
 /// for solar (<see cref="AutoPlanner.WithMorningSelfUse"/>).</param>
 public record AutoSlot(DateTimeOffset Start, double Hours, double ImportPence, double ExportPence, double SolarKwh, double LoadKwh,
     bool IsVppExport, bool CarCharging, SlotRule Rule, double BoostKwh = 0, double BoostTotalKwh = 0, double ReserveKwh = 0,
     bool CarPaused = false, bool OctopusDispatch = false, bool CarAbsorbsExport = false, double ExportTrimKw = 0,
     PowerDownWindow? PowerDown = null, double FreeImportKwh = 0, PowerUpWindow? PowerUp = null, double? ChargeCapKwh = null,
-    bool RunFromBattery = false, IReadOnlyList<UsageBoostPart>? BoostParts = null);
+    bool RunFromBattery = false, IReadOnlyList<UsageBoostPart>? BoostParts = null, bool AimCapped = false);
 
 /// <param name="SolarMargin">Forecast solar is planned as this share of itself.</param>
 /// <param name="LoadMargin">Forecast use is planned as this share of itself.</param>
@@ -121,14 +123,21 @@ public record AutoSlot(DateTimeOffset Start, double Hours, double ImportPence, d
 /// </param>
 /// <param name="LimitThinTopUps">Above the cheapest rate, buy no more than the house needs unless selling it clears
 /// <paramref name="MinArbitrageProfitPence"/> (<see cref="AutoPlanner.WithTopUpCaps"/>).</param>
+/// <param name="MaxKwh">"Aim no higher than" (owner, 2026-12-14): the plan aims for each day's highest planned charge, from grid charging and
+/// forecast solar together, to be at or under this, by importing less beforehand (<see cref="AutoPlanner.WithAimNoHigherCaps"/>).
+/// 0, anything not under the capacity, or anything at or under the floor or target, is no limit, and then the plan is exactly what it
+/// was without the setting.</param>
 public record AutoBattery(double CapacityKwh, double FloorKwh, double ChargeKw, double DischargeKw, double ExportLimitKw,
     double ChargeEfficiency = 0.95, double DischargeEfficiency = 0.95,
     double SolarMargin = AutoPlanner.SolarMargin, double LoadMargin = AutoPlanner.LoadMargin, bool NoArbitrageAllDay = false,
     double WearPencePerKwh = AutoPlanner.WearPencePerKwh, double MinArbitrageProfitPence = AutoPlanner.MinArbitrageProfitPence,
-    double EveningReserveFraction = AutoPlanner.EveningReserveFraction, double TargetKwh = 0, bool LimitThinTopUps = false);
+    double EveningReserveFraction = AutoPlanner.EveningReserveFraction, double TargetKwh = 0, bool LimitThinTopUps = false,
+    double MaxKwh = 0);
 
+/// <param name="AimCapKwh">The charge a grid charge in this slot stops at because of "Aim no higher than" (null: no such limit here).
+/// The controller stops an Auto charge there even when the plan it is following is a minute old.</param>
 public record PlannedSlot(DateTimeOffset Start, double Hours, AutoAction Action, double SocStartKwh, double SocEndKwh, double SolarKwh,
-    double LoadKwh, double ImportKwh, double ExportKwh, double ClippedKwh, double CostPence, string Reason);
+    double LoadKwh, double ImportKwh, double ExportKwh, double ClippedKwh, double CostPence, string Reason, double? AimCapKwh = null);
 
 public record AutoPlan(IReadOnlyList<PlannedSlot> Slots, double CostPence)
 {
@@ -253,8 +262,57 @@ public static class AutoPlanner
 
     /// <param name="displayZone">The house's time zone, for the times in the reasons; UTC if null.</param>
     public static AutoPlan Plan(IReadOnlyList<AutoSlot> slots, AutoBattery battery, double socKwh, AutoAction? currentAction = null,
-        TimeZoneInfo? displayZone = null) =>
-        PlanSlots(VppFirst(slots, battery, socKwh, currentAction, displayZone), battery, socKwh, currentAction, displayZone);
+        TimeZoneInfo? displayZone = null)
+    {
+        IReadOnlyList<AutoSlot> ordered = VppFirst(slots, battery, socKwh, currentAction, displayZone);
+        if (!AimNoHigherActive(battery))
+        {
+            return PlanSlots(ordered, battery, socKwh, currentAction, displayZone);
+        }
+
+        // "Aim no higher than": plan, cap the grid charging in the run-up to each day's peak, plan again (WithAimNoHigherCaps).
+        IReadOnlyList<AutoSlot> prepared = Prepare(ordered, battery);
+        AutoPlan plan = PlanPrepared(prepared, battery, socKwh, currentAction, displayZone);
+        TimeZoneInfo zone = displayZone ?? TimeZoneInfo.Utc;
+
+        // The plan with the least excess over the level so far; a later one replaces it only if it is lower by more than the tolerance, so
+        // cuts that bring nothing (the forecast sun alone fills the battery over the level whatever is imported) are not kept: the plan
+        // is then the one with the fewest cuts that got as low.
+        AutoPlan best = plan;
+        double bestExcess = AimExcessKwh(prepared, plan, battery, zone);
+        for (int pass = 0; pass < MaxAimPasses; pass++)
+        {
+            IReadOnlyList<AutoSlot>? capped = WithAimNoHigherCaps(prepared, plan, battery, zone, pass > 0);
+            if (capped == null)
+            {
+                break;
+            }
+
+            prepared = capped;
+            plan = PlanPrepared(prepared, battery, socKwh, currentAction, displayZone);
+            double excess = AimExcessKwh(prepared, plan, battery, zone);
+            if (excess < bestExcess - AimToleranceKwh)
+            {
+                best = plan;
+                bestExcess = excess;
+            }
+        }
+
+        return best;
+    }
+
+    /// <summary>How far the plan's highest charge of each local day is over the level, summed over the days.</summary>
+    private static double AimExcessKwh(IReadOnlyList<AutoSlot> slots, AutoPlan plan, AutoBattery battery, TimeZoneInfo zone)
+    {
+        Dictionary<int, double> peaks = [];
+        for (int i = 0; i < slots.Count && i < plan.Slots.Count; i++)
+        {
+            int day = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(slots[i].Start, zone).DateTime).DayNumber;
+            peaks[day] = Math.Max(peaks.GetValueOrDefault(day, double.MinValue), plan.Slots[i].SocEndKwh);
+        }
+
+        return peaks.Values.Sum(peak => Math.Max(0, peak - battery.MaxKwh));
+    }
 
     /// <summary>How long before a VPP export event a joined Power Down can be asked to give way to the charge for it.</summary>
     private static readonly TimeSpan VppPreparationHorizon = TimeSpan.FromHours(24);
@@ -302,11 +360,18 @@ public static class AutoPlanner
     }
 
     private static AutoPlan PlanSlots(IReadOnlyList<AutoSlot> slots, AutoBattery battery, double socKwh, AutoAction? currentAction,
+        TimeZoneInfo? displayZone) =>
+        PlanPrepared(Prepare(slots, battery), battery, socKwh, currentAction, displayZone);
+
+    /// <summary>The slots as the planner reads them: the VPP margin laid over each event, and any thin top-ups capped.</summary>
+    private static IReadOnlyList<AutoSlot> Prepare(IReadOnlyList<AutoSlot> slots, AutoBattery battery) =>
+        WithTopUpCaps(WithVppMargin(slots, battery), battery);
+
+    private static AutoPlan PlanPrepared(IReadOnlyList<AutoSlot> slots, AutoBattery battery, double socKwh, AutoAction? currentAction,
         TimeZoneInfo? displayZone)
     {
         // The epsilon matters: 20.4 / 0.1 is 203.99999999999997 in doubles, so without it the top step was 20.3 kWh and a full
         // battery (20.4) was clamped to it, its last 0.1 kWh invisible to the plan (a hold looked the same as self-use there).
-        slots = WithTopUpCaps(WithVppMargin(slots, battery), battery);
         int levels = (int)Math.Floor((battery.CapacityKwh / StepKwh) + 1e-9) + 1;
         int floorLevel = (int)Math.Ceiling(battery.FloorKwh / StepKwh - 1e-9);
         int n = slots.Count;
@@ -415,6 +480,20 @@ public static class AutoPlanner
             int level = Math.Clamp((int)Math.Round(socNow / StepKwh), 0, levels - 1);
             AutoAction action = Actions[choice[t, level, previous]];
             Outcome o = Simulate(slots[t], battery, socNow, action, rebuyPence, arbitrageOk[t], eveningPence[t], belowTargetPence: belowTargetPence);
+
+            // A "charge" under an "Aim no higher than" cap that buys nothing (the sun alone takes the battery to the cap) is self-use. The
+            // DP picks it only to avoid the cost of changing action, but a controller that followed it would force-charge from the grid to
+            // the cap whenever the sun came in under the forecast.
+            if (action == AutoAction.Charge && slots[t].AimCapped)
+            {
+                double net = (slots[t].SolarKwh * battery.SolarMargin) - ((slots[t].LoadKwh * battery.LoadMargin) + slots[t].ReserveKwh);
+                double fromGrid = Math.Max(0, (o.SocEnd - o.SocStart) / battery.ChargeEfficiency - Math.Max(0, net));
+                if (fromGrid <= AimToleranceKwh)
+                {
+                    action = AutoAction.SelfUse;
+                }
+            }
+
             outcomes.Add(o);
             chosen.Add(action);
             total += o.CostPence;
@@ -427,7 +506,8 @@ public static class AutoPlanner
             Outcome o = outcomes[t];
             AutoSlot slot = slots[t];
             planned.Add(new PlannedSlot(slot.Start, slot.Hours, chosen[t], o.SocStart, o.SocEnd, slot.SolarKwh * battery.SolarMargin,
-                slot.LoadKwh * battery.LoadMargin, o.Import, o.Export, o.Clipped, o.CostPence, Explain(slots, outcomes, chosen, t, battery, displayZone ?? TimeZoneInfo.Utc, arbitrageOk, evening)));
+                slot.LoadKwh * battery.LoadMargin, o.Import, o.Export, o.Clipped, o.CostPence, Explain(slots, outcomes, chosen, t, battery, displayZone ?? TimeZoneInfo.Utc, arbitrageOk, evening),
+                slot.AimCapped ? slot.ChargeCapKwh : null));
         }
 
         return new AutoPlan(planned, total);
@@ -544,6 +624,194 @@ public static class AutoPlanner
         }
 
         return result;
+    }
+
+    /// <summary>Whether "Aim no higher than" applies: a level under the capacity and over the floor and the target (otherwise it is no limit).</summary>
+    public static bool AimNoHigherActive(AutoBattery battery) =>
+        battery.MaxKwh > 0 && battery.MaxKwh < battery.CapacityKwh - 1e-6 && battery.MaxKwh > Math.Max(battery.FloorKwh, battery.TargetKwh) + 1e-6;
+
+    /// <summary>How many times the plan is capped and made again at most: the first caps come from the forecast, the rest correct what it got wrong.</summary>
+    private const int MaxAimPasses = 6;
+
+    /// <summary>Peaks within this of the level count as at it.</summary>
+    private const double AimToleranceKwh = 0.05;
+
+    /// <summary>
+    /// "Aim no higher than" (owner, 2026-12-14: what the plan "targets as what it would reach at a max during the day, so import plus solar
+    /// etc.", "only advisory"; Kevin on Flux would use 95% for headroom for more sun than forecast, since on 2026-12-10/11 his plan charged
+    /// to 100% overnight and the sun then had to be sold at about 10.6p). For each local day whose highest planned charge (<paramref name="plan"/>,
+    /// the plan made with the caps so far) is over <see cref="AutoBattery.MaxKwh"/>, it limits the grid charging in the run-up to that peak
+    /// so the peak lands at the level, and returns the slots with those caps, or null if nothing changes. The plan is then made again.
+    /// <list type="bullet">
+    /// <item>The run-up is the day from its start to its peak (its last slot within 0.05 kWh of the highest). Every free slot in it is
+    /// capped, charging or not, or the plan would simply buy the same energy at a dearer rate (Flux's 25.6p instead of the 15.5p night).</item>
+    /// <item>A slot's cap is the level minus the sun still to come: the surplus the forecast puts in the battery from the end of that slot to the
+    /// end of the day, counted as if the battery had room (the plan's own peak cannot be used: a full battery hides how much sun it
+    /// turned away, so "peak less level" under-cuts). Grid charging fills to there and the sun's own excess is never held back
+    /// (<see cref="AutoSlot.ChargeCapKwh"/> already works so), so solar is never exported or wasted to stay under the level. Later passes,
+    /// made from the capped plan, cut further by whatever excess is left (more use than the path assumed, say).</item>
+    /// <item>It cannot cut what is not imported: with the forecast sun alone over the level the caps leave nothing to charge and the day
+    /// keeps its peak.</item>
+    /// <item>Imports that clearly pay are left alone: a VPP export event's preparation (the day's level is raised to what the battery must
+    /// still hold for an event or a good export after the peak, see below), a booked Happy Hour, a joined Power Up, the owner's charge
+    /// boosts and any battery rule (not free slots), and a day whose run-up holds one is not touched. A good export is one in a half hour
+    /// where the 8p rule allows it <b>and</b> importing costs less than exporting pays (the same words the reasons use); Flux's evening
+    /// peak, where import costs more than export pays, is not one.</item>
+    /// <item>A cap never goes under the floor or the target (the plan may charge up to them, as before).</item>
+    /// </list>
+    /// </summary>
+    internal static IReadOnlyList<AutoSlot>? WithAimNoHigherCaps(IReadOnlyList<AutoSlot> slots, AutoPlan plan, AutoBattery battery, TimeZoneInfo zone,
+        bool correcting)
+    {
+        int n = slots.Count;
+        if (!AimNoHigherActive(battery) || n == 0 || plan.Slots.Count != n)
+        {
+            return null;
+        }
+
+        IReadOnlyList<PlannedSlot> planned = plan.Slots;
+        bool[] arbitrageOk = ArbitrageAllowed(slots, battery);
+        double level = battery.MaxKwh;
+        double keep = Math.Max(battery.FloorKwh, battery.TargetKwh);
+        List<AutoSlot>? result = null;
+
+        // Local days, in order.
+        int[] dayOf = new int[n];
+        for (int i = 0; i < n; i++)
+        {
+            dayOf[i] = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(slots[i].Start, zone).DateTime).DayNumber;
+        }
+
+        int first = 0;
+        while (first < n)
+        {
+            int last = first;
+            while (last + 1 < n && dayOf[last + 1] == dayOf[first])
+            {
+                last++;
+            }
+
+            int dayStart = first;
+            int dayEnd = last;
+            first = last + 1;
+
+            double peak = double.MinValue;
+            for (int i = dayStart; i <= dayEnd; i++)
+            {
+                peak = Math.Max(peak, planned[i].SocEndKwh);
+            }
+
+            if (peak <= level + AimToleranceKwh)
+            {
+                continue;
+            }
+
+            int p = dayEnd;
+            while (planned[p].SocEndKwh < peak - AimToleranceKwh)
+            {
+                p--;
+            }
+
+            // The run-up: every slot of the day up to the peak. It is not only the climb straight to the peak: a night's charge may be
+            // followed by a dip (the battery covering the house at dawn) and refilled by the sun to the same height, and it is the night's
+            // charge that is imported. Each slot's own cap (below) says how high it may go, so a slot that was never going to matter is
+            // not cut.
+            int r = dayStart;
+
+            // A day whose run-up has a charge that clearly pays is left as it is.
+            bool exemptCharge = false;
+            for (int k = r; k <= p && !exemptCharge; k++)
+            {
+                exemptCharge = planned[k].Action == AutoAction.Charge
+                    && (!IsFreeSlot(slots[k]) || slots[k].IsVppExport || slots[k].FreeImportKwh > 0 || slots[k].PowerUp != null);
+            }
+
+            if (exemptCharge)
+            {
+                continue;
+            }
+
+            // What the battery must still hold at the peak for an export that clearly pays after it (a VPP event, or a good export), until
+            // the next time it is topped up from the grid: the day's level is no lower than that.
+            int refill = n;
+            for (int k = p + 1; k < n; k++)
+            {
+                if (planned[k].Action == AutoAction.Charge && GridStoredKwh(slots[k], planned[k], battery) > AimToleranceKwh)
+                {
+                    refill = k;
+                    break;
+                }
+            }
+
+            int lastGoodExport = -1;
+            for (int k = p + 1; k < refill; k++)
+            {
+                if (planned[k].Action == AutoAction.Export && (slots[k].IsVppExport || (arbitrageOk[k] && slots[k].ImportPence < slots[k].ExportPence)))
+                {
+                    lastGoodExport = k;
+                }
+            }
+
+            double owed = lastGoodExport < 0
+                ? 0
+                : battery.FloorKwh + Math.Max(0, planned[p].SocEndKwh - Math.Max(battery.FloorKwh, planned[lastGoodExport].SocEndKwh));
+            double dayLevel = Math.Max(level, owed);
+            if (peak <= dayLevel + AimToleranceKwh)
+            {
+                continue;
+            }
+
+            double excess = peak - dayLevel;
+            bool IsGridCharge(int k) => planned[k].Action == AutoAction.Charge && GridStoredKwh(slots[k], planned[k], battery) > AimToleranceKwh;
+
+            for (int k = r; k <= p; k++)
+            {
+                AutoSlot slot = slots[k];
+                if (!IsFreeSlot(slot) || slot.IsVppExport || slot.FreeImportKwh > 0 || slot.PowerUp != null)
+                {
+                    continue;
+                }
+
+                // The sun still to come after this slot, to the end of the day: the most the forecast adds to the charge from here, with the
+                // house taking what it uses on the way (as if the battery had room).
+                double path = 0;
+                double sun = 0;
+                for (int j = k + 1; j <= dayEnd; j++)
+                {
+                    double net = (slots[j].SolarKwh * battery.SolarMargin) - ((slots[j].LoadKwh * battery.LoadMargin) + slots[j].ReserveKwh);
+                    path += net > 0 ? net * battery.ChargeEfficiency : net / battery.DischargeEfficiency;
+                    sun = Math.Max(sun, path);
+                }
+
+                double cap = dayLevel - sun;
+                // Made again from a capped plan, every grid charge is cut by what is left over (the whole run, or the slots left uncut
+                // would charge what the cut ones gave up). The first caps count the house as drawing on the battery all night, which a
+                // plan that holds and imports instead does not, so they can leave too much, and a held battery is not brought down by a
+                // lower cap, so the cut has to be where it was charged.
+                if (correcting)
+                {
+                    cap = Math.Min(cap, planned[k].SocEndKwh - excess);
+                }
+
+                cap = Math.Min(battery.CapacityKwh, Math.Max(keep, cap));
+                double current = (result ?? slots)[k].ChargeCapKwh ?? double.MaxValue;
+                if (cap < current - 1e-6)
+                {
+                    result ??= [.. slots];
+                    result[k] = slot with { ChargeCapKwh = cap, AimCapped = true };
+                }
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>The charge a grid charge in a slot put into the battery (what the plan stored beyond the sun's own surplus).</summary>
+    private static double GridStoredKwh(AutoSlot slot, PlannedSlot planned, AutoBattery battery)
+    {
+        double toBattery = Math.Max(0, planned.SocEndKwh - planned.SocStartKwh) / battery.ChargeEfficiency;
+        double net = (slot.SolarKwh * battery.SolarMargin) - ((slot.LoadKwh * battery.LoadMargin) + slot.ReserveKwh);
+        return Math.Max(0, toBattery - Math.Max(0, net)) * battery.ChargeEfficiency;
     }
 
     /// <summary>
@@ -1073,6 +1341,23 @@ public static class AutoPlanner
             return actions[t] == AutoAction.Charge
                 ? "Happy Hour: charging while grid power is free"
                 : "Happy Hour: grid power is free, so the battery waits";
+        }
+
+        // "Aim no higher than" is why a grid charge here stops, or does not start (2026-12-14).
+        if (slot.AimCapped && slot.ChargeCapKwh is { } aimCap && IsFreeSlot(slot) && !slot.IsVppExport && !slot.CarCharging && b.CapacityKwh > 0)
+        {
+            string aim = $"leaving room for more sun than forecast (aim no higher than {b.MaxKwh / b.CapacityKwh * 100:0.#}%)";
+            if (actions[t] == AutoAction.Charge && outcomes[t].SocEnd >= aimCap - AimToleranceKwh)
+            {
+                return $"Charging only to {aimCap / b.CapacityKwh * 100:0.#}%: {aim}";
+            }
+
+            // A hold at the floor or the target is for the evening, not for the level.
+            if (actions[t] == AutoAction.Hold && outcomes[t].SocStart >= aimCap - AimToleranceKwh
+                && aimCap > Math.Max(b.FloorKwh, b.TargetKwh) + AimToleranceKwh)
+            {
+                return $"Holding at {outcomes[t].SocStart / b.CapacityKwh * 100:0.#}%: {aim}";
+            }
         }
 
         string reason = ExplainAction(slots, outcomes, actions, t, b, zone, arbitrageOk, evening);

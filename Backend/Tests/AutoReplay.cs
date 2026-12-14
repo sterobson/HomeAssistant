@@ -268,7 +268,8 @@ public sealed class AutoReplay
 
     /// <param name="HoldTakesSun">Not something the app can do: in a half hour it would hold, a real surplus is let into the battery
     /// (as if a controller watched the live readings and used self-use then), to see what such a controller would be worth.</param>
-    private sealed record Variant(string Name, bool LimitTopUps, bool MorningSelfUse, bool HoldTakesSun = false);
+    /// <param name="MaxPercent">"Aim no higher than" (2026-12-14), as a percentage of the capacity; 100 is no limit.</param>
+    private sealed record Variant(string Name, bool LimitTopUps, bool MorningSelfUse, bool HoldTakesSun = false, int MaxPercent = 100);
 
     private sealed class VariantResult
     {
@@ -305,16 +306,21 @@ public sealed class AutoReplay
         Dictionary<DateOnly, double[]> best = days.ToDictionary(d => d.Date, d => Enumerable.Range(0, 24)
             .Select(h => Enumerable.Range(1, 8).Select(k => byDate.GetValueOrDefault(d.Date.AddDays(-k))?.Solar[h] ?? 0).Max()).ToArray());
 
-        Variant[] variants =
-        [
-            new("off", false, false), new("no thin top-ups", true, false), new("morning self-use", false, true), new("both", true, true),
-            new("hold takes sun (not buildable as is)", false, false, true), new("both + hold takes sun", true, true, true),
-        ];
+        // AUTO_REPLAY_AIM=1 compares "Aim no higher than" instead (both rules above stay off): AUTO_REPLAY_AIM_LEVELS is a comma list of
+        // percentages, default 100,95; the first is the one the others are compared with.
+        Variant[] variants = Environment.GetEnvironmentVariable("AUTO_REPLAY_AIM") == "1"
+            ? [.. (Environment.GetEnvironmentVariable("AUTO_REPLAY_AIM_LEVELS") ?? "100,95").Split(',')
+                .Select(level => new Variant($"aim no higher than {level.Trim()}%", false, false, false, int.Parse(level.Trim())))]
+            :
+            [
+                new("off", false, false), new("no thin top-ups", true, false), new("morning self-use", false, true), new("both", true, true),
+                new("hold takes sun (not buildable as is)", false, false, true), new("both + hold takes sun", true, true, true),
+            ];
         VariantResult[] results = new VariantResult[variants.Length];
         System.Threading.Tasks.Parallel.For(0, variants.Length, v =>
         {
             Variant variant = variants[v];
-            AutoBattery b = battery with { LimitThinTopUps = variant.LimitTopUps };
+            AutoBattery b = battery with { LimitThinTopUps = variant.LimitTopUps, MaxKwh = variant.MaxPercent < 100 ? battery.CapacityKwh * variant.MaxPercent / 100 : 0 };
             VariantResult total = new();
             double soc = b.CapacityKwh * 0.3;
             AutoAction last = AutoAction.SelfUse;
@@ -334,11 +340,16 @@ public sealed class AutoReplay
                     IReadOnlyList<AutoSlot> planned = variant.MorningSelfUse
                         ? AutoPlanner.WithMorningSelfUse(slots, h => best[day.Date][h], TimeZoneInfo.Utc)
                         : slots;
-                    last = AutoPlanner.Plan(planned, b, soc, last).First?.Action ?? AutoAction.SelfUse;
+                    PlannedSlot? firstPlanned = AutoPlanner.Plan(planned, b, soc, last).First;
+                    last = firstPlanned?.Action ?? AutoAction.SelfUse;
 
                     AutoSlot first = AutoPlanner.WithTopUpCaps(planned, b)[0];
+
+                    // The controller stops a charge at the level the plan gave its slot ("Aim no higher than").
+                    double? aimCap = firstPlanned?.AimCapKwh;
+                    double? chargeCap = aimCap == null ? first.ChargeCapKwh : Math.Min(aimCap.Value, first.ChargeCapKwh ?? double.MaxValue);
                     AutoSlot actual = Priced(SlotAt(byDate, at, Knowledge.Actual, at, new SlotRule.Free()), flux)
-                        with { ChargeCapKwh = first.ChargeCapKwh, RunFromBattery = first.RunFromBattery };
+                        with { ChargeCapKwh = chargeCap, RunFromBattery = first.RunFromBattery };
                     AutoAction carriedOut = variant.HoldTakesSun && last == AutoAction.Hold && actual.SolarKwh > actual.LoadKwh ? AutoAction.SelfUse : last;
                     (AutoAction action, double socEnd, double import, double export, double clipped, double pence) =
                         AutoPlanner.Execute(actual, b, soc, carriedOut);

@@ -157,6 +157,10 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
 
     /// <summary>The "Never below" charge is under way (<see cref="NeverBelowGuard"/>): it carries on until the charge is back up to the zone's target.</summary>
     private bool _neverBelowCharging;
+
+    /// <summary>A planned Auto charge is being held at "Aim no higher than" (<see cref="AimNoHigherGuard"/>).</summary>
+    private bool _aimHolding;
+
     private IDisposable? _feedInWake;
 
     /// <summary>Feed-in priority is not entered again before this: the house outgrew the sun while it was on (<see cref="FeedInGate"/>).</summary>
@@ -679,6 +683,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                 Action = BatteryZoneAction.Auto,
                 TargetPercent = rules.DefaultAutoMinPercent,
                 NeverBelowPercent = rules.DefaultAutoNeverBelowPercent,
+                MaxPercent = rules.DefaultAutoMaxPercent,
                 IsDefault = true
             }
             : null;
@@ -948,6 +953,30 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                     desiredHomeBatteryState = ToBatteryState(autoSlot.Action, isCarCharging);
                     desiredHomeBatteryState = ApplyFeedInGate(desiredHomeBatteryState, currentHomeBatteryState, homeBatteryChargePct,
                         isCarCharging, out feedInGateReason);
+                }
+
+                // "Aim no higher than" (2026-12-14): the plan a charge follows may be a minute old, and the inverter keeps charging until it
+                // is told otherwise, so a charge stops at the level the plan gave this slot as soon as the battery is there. The plan made from
+                // the real charge would not charge past it either; this is for the minute between. Before Never below, the VPP plan and the
+                // owner's boosts, which are not held to it.
+                if (autoSlot is { Action: AutoAction.Charge, AimCapKwh: { } aimCapKwh } && _homeBattery.BatteryCapacitykWh > 0)
+                {
+                    double capPercent = aimCapKwh / _homeBattery.BatteryCapacitykWh * 100;
+                    bool holdAtCap = AimNoHigherGuard.ShouldHold(homeBatteryChargePct.Value, capPercent, _aimHolding);
+                    _aimHolding = holdAtCap;
+                    if (holdAtCap)
+                    {
+                        autoSlot = autoSlot with
+                        {
+                            Action = AutoAction.Hold,
+                            Reason = AimNoHigherGuard.Reason(capPercent, activeZone!.MaxPercent),
+                        };
+                        desiredHomeBatteryState = ToBatteryState(AutoAction.Hold, isCarCharging);
+                    }
+                }
+                else
+                {
+                    _aimHolding = false;
                 }
             }
 
@@ -2299,7 +2328,8 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
         (IReadOnlyList<PricePoint> Prices, IReadOnlyList<PricePoint>? Published) planningPrices = BuildPlanningPrices();
         AutoPlanRequest request = new(nowUtc, soc, current, floor, planningPrices.Prices, _vppEvents.EventsBetween(nowUtc, nowUtc.AddDays(2)),
             local => RuleAt(zones, capacity, localMidnight, local, defaultZone), isCarCharging, capacity, exportLimitW, VppMaxChargeKw, AutoDischargeKw, planningPrices.Published,
-            PauseCarForVpp: _carPause != null && await _carPause.IsActiveAsync(), CarAbsorbsExport: carAbsorbsExport, TargetPercent: softTarget);
+            PauseCarForVpp: _carPause != null && await _carPause.IsActiveAsync(), CarAbsorbsExport: carAbsorbsExport, TargetPercent: softTarget,
+            MaxPercent: NeverBelowGuard.PlanMaxPercent(autoZone.MaxPercent, floor, softTarget));
         AutoPlan? plan = await _autoPlans.GetPlanAsync(request, force);
         PublishPlanIfDue(_lastPlanEvent, _lastPlanFacts, _lastPlanPrices);
         return plan?.First;
@@ -2378,6 +2408,26 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     }
 
     /// <summary>
+    /// The "Aim no higher than" of the Auto zone <see cref="ProjectionLevels"/> takes its levels from (the active one, else the highest
+    /// target's, the default for the gaps counting where it applies), so one zone serves the whole plan. 100 (no limit) with no Auto zone.
+    /// </summary>
+    internal static int ProjectionMaxPercent(List<ResolvedZone> zones, ResolvedZone? activeZone, ResolvedZone? defaultZone = null)
+    {
+        if (activeZone?.Action == BatteryZoneAction.Auto && activeZone.TargetPercent > 0)
+        {
+            return activeZone.MaxPercent;
+        }
+
+        List<ResolvedZone> autoZones = [.. zones.Where(z => z.Action == BatteryZoneAction.Auto)];
+        if (defaultZone != null && HasUncoveredTime(zones))
+        {
+            autoZones.Add(defaultZone);
+        }
+
+        return autoZones.Count > 0 ? autoZones.OrderByDescending(z => z.TargetPercent).First().MaxPercent : BatteryZoneRules.DefaultAutoMaxPercentFallback;
+    }
+
+    /// <summary>
     /// Makes the 7-day projection (owner, 2026-12-02), whether or not there is an Auto zone: the planner run from the
     /// real charge over the forecast solar and use, the prices, Octopus's planned dispatches, VPP export events, and the
     /// zone rules as they would apply, so it shows Auto's behaviour where there is an Auto zone and what the manual rules
@@ -2406,7 +2456,8 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                 _vppEvents.EventsBetween(nowUtc, nowUtc.AddDays(AutoPlanService.ProjectionDays + 1)),
                 local => RuleAt(zones, capacity, localMidnight, local, defaultZone), isCarCharging, capacity, exportLimitW, VppMaxChargeKw, AutoDischargeKw, planningPrices.Published,
             PauseCarForVpp: _carPause != null && await _carPause.IsActiveAsync(), CarAbsorbsExport: carAbsorbsExport,
-            TargetPercent: targetPercent > floorPercent ? targetPercent : null);
+            TargetPercent: targetPercent > floorPercent ? targetPercent : null,
+            MaxPercent: NeverBelowGuard.PlanMaxPercent(ProjectionMaxPercent(zones, activeZone, defaultZone), floorPercent, targetPercent > floorPercent ? targetPercent : null));
             AutoProjection? projection = await _autoPlans.GetProjectionAsync(request, force);
             if (projection != null)
             {

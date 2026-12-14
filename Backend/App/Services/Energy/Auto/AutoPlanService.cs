@@ -25,7 +25,7 @@ public record AutoPlanRequest(DateTimeOffset Now, double SocPercent, AutoAction?
     IReadOnlyList<PricePoint> Prices, IReadOnlyList<VppEvent> Events, Func<DateTime, SlotRule> RuleAt, bool CarChargingNow,
     double CapacityKwh, double ExportLimitW, double ChargeKw, double DischargeKw,
     IReadOnlyList<PricePoint>? PublishedPrices = null, bool PauseCarForVpp = false, bool CarAbsorbsExport = false,
-    double? TargetPercent = null);
+    double? TargetPercent = null, double? MaxPercent = null);
 
 /// <summary>
 /// The 7-day projection (owner, 2026-12-02): the planner run over every half hour from now to the end of the seventh day
@@ -329,7 +329,8 @@ internal class AutoPlanService : IAutoPlanService
         new(request.CapacityKwh, request.CapacityKwh * request.FloorPercent / 100, request.ChargeKw, request.DischargeKw, request.ExportLimitW / 1000,
             SolarMargin: 1, LoadMargin: factors.Use,
             TargetKwh: request.TargetPercent is { } target && target > request.FloorPercent ? request.CapacityKwh * target / 100 : 0,
-            LimitThinTopUps: AutoPlanner.LimitThinTopUps);
+            LimitThinTopUps: AutoPlanner.LimitThinTopUps,
+            MaxKwh: request.MaxPercent is { } max ? request.CapacityKwh * max / 100 : 0);
 
     /// <summary>
     /// The factors to plan with now: the tuned ones, or the constants when tuning is off, unreadable or has too little to go

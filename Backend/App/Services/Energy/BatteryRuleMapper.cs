@@ -65,7 +65,8 @@ public static class BatteryRuleMapper
         {
             DefaultBehaviour = MapDefaultBehaviourFromDto(dto.DefaultBehaviour),
             DefaultAutoMinPercent = Math.Clamp(dto.DefaultAutoMinPercent ?? BatteryZoneRules.DefaultAutoMinPercentFallback, 0, 100),
-            DefaultAutoNeverBelowPercent = Math.Clamp(dto.DefaultAutoNeverBelowPercent ?? BatteryZoneRules.DefaultAutoNeverBelowPercentFallback, 0, 100)
+            DefaultAutoNeverBelowPercent = Math.Clamp(dto.DefaultAutoNeverBelowPercent ?? BatteryZoneRules.DefaultAutoNeverBelowPercentFallback, 0, 100),
+            DefaultAutoMaxPercent = Math.Clamp(dto.DefaultAutoMaxPercent ?? BatteryZoneRules.DefaultAutoMaxPercentFallback, 0, 100)
         };
 
         foreach (BatteryZoneRuleDto ruleDto in dto.Rules)
@@ -78,6 +79,7 @@ public static class BatteryRuleMapper
                 Action = _actionMap.GetValueOrDefault(ruleDto.Action, BatteryZoneAction.Import),
                 TargetPercent = ruleDto.TargetPercent,
                 NeverBelowPercent = Math.Clamp(ruleDto.NeverBelowPercent ?? BatteryZoneRules.DefaultAutoNeverBelowPercentFallback, 0, 100),
+                MaxPercent = Math.Clamp(ruleDto.MaxPercent ?? BatteryZoneRules.DefaultAutoMaxPercentFallback, 0, 100),
                 GraduatedTarget = !string.Equals(ruleDto.RateMode, "fixed", StringComparison.OrdinalIgnoreCase)
             };
 
@@ -95,7 +97,8 @@ public static class BatteryRuleMapper
         {
             DefaultBehaviour = rules.DefaultBehaviour == BatteryDefaultBehaviour.SelfUse ? SelfUseName : AutoName,
             DefaultAutoMinPercent = rules.DefaultAutoMinPercent,
-            DefaultAutoNeverBelowPercent = rules.DefaultAutoNeverBelowPercent
+            DefaultAutoNeverBelowPercent = rules.DefaultAutoNeverBelowPercent,
+            DefaultAutoMaxPercent = rules.DefaultAutoMaxPercent
         };
 
         foreach (BatteryZoneRule rule in rules.Rules)
@@ -108,6 +111,7 @@ public static class BatteryRuleMapper
                 Action = _reverseActionMap.GetValueOrDefault(rule.Action, "import"),
                 TargetPercent = rule.TargetPercent,
                 NeverBelowPercent = rule.NeverBelowPercent,
+                MaxPercent = rule.MaxPercent,
                 RateMode = rule.GraduatedTarget ? "by-end" : "fixed"
             };
 

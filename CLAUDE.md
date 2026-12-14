@@ -881,6 +881,68 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   - **A drawn Auto zone whose target is under 15 now plans with a floor of 15** (the default Never below, applied by the mapper when none is saved; the page caps a saved Never below at the target, so only a
     zone saved before 2026-12-04 or by an older page is affected). The guard already charged under 15 whatever the plan said, so this only makes the plan agree with it; check Kevin's zones before deploying.
   - **Deploy order:** the NetDaemon app, then the website. No DTO changed, so Functions is untouched.
+- **An Auto zone has an "Aim no higher than %" (owner, 2026-12-14; built and tested with fakes, replayed, **not deployed**, never run on a real
+  inverter).** A third level beside Target and Never below, default 100 (no limit): the plan aims to keep each local day's highest planned charge
+  (grid charging and forecast sun together) at or under it by importing less beforehand. Kevin (Flux) would use 95 for headroom: on 2026-12-10/11 his
+  plan charged to 100% overnight and the sun then had to be sold at about 10.6p. **Advisory:** more sun than forecast may fill the rest, and the plan
+  never exports or wastes solar to stay under it.
+  - **Settings.** `BatteryZoneRule.MaxPercent` and `BatteryZoneRules.DefaultAutoMaxPercent` (the gaps), both DTO copies as `maxPercent` /
+    `defaultAutoMaxPercent` (int 0-100, **missing = 100**, applied in `BatteryRuleMapper`; the Functions app validates 0-100 and keeps a stored
+    `defaultAutoMaxPercent` when a save omits it). `NeverBelowGuard.PlanMaxPercent` gives the plan's value: null (no limit) at 100 or at or under the
+    floor and the target. `AutoPlanRequest.MaxPercent` carries it for the live plan and the projection (the same zone choice as the target:
+    `ProjectionMaxPercent`), `AutoBattery.MaxKwh` is the planner's copy (0 = off).
+  - **Planner** (`AutoPlanner.WithAimNoHigherCaps`, in `Plan`, same shape as `WithTopUpCaps`): plan, then for each local day whose highest planned
+    charge is over the level, cap the grid charging in the day up to that peak with `AutoSlot.ChargeCapKwh` (`AimCapped` marks them), and plan again,
+    up to 6 passes. Caps, not a changed price, so the DP cannot just buy the same energy at a dearer rate (Flux's 25.6p instead of the 15.5p night). A
+    slot's cap is the level less the surplus the forecast sun puts in the battery from the end of that slot to the end of the day, counted as if the
+    battery had room (the plan's own peak is no use: a full battery hides the sun it turned away). The first caps assume the house draws on the battery
+    overnight, which a plan that holds and imports instead does not, so the later passes cut every free slot of the day by the excess left; the plan kept is
+    the one with the least excess over the level (a pass that brings nothing, because the forecast sun alone fills the battery over the level, is not
+    kept). The sun's own excess is never held back (`ChargeCapKwh` only limits the grid fill), the 98.5% "full for charging" rule still applies, and
+    caps never go under the floor or the target. **At 100, or a level at or under the floor or target, the plan is identical slot for slot** (pinned).
+  - **Left alone** (a day whose slots up to its peak hold one is not touched): a VPP export event's preparation (the day's level is raised to what must
+    still be held for exports after the peak that clearly pay), a booked Happy Hour (`FreeImportKwh`), a joined Power Up, a battery rule's slots and the
+    owner's charge boosts (not free slots), the Never below guard. **How "a good export" was read** (the task said "a good export under the 8p profit
+    rule"): a VPP export, or a slot where `ArbitrageAllowed` **and** import costs less than export pays, with the plan's action Export. Flux's evening
+    peak (import 35.8p, export 29p) is therefore not one, so a day's level is not raised for it.
+  - **Reasons.** Plan: "Charging only to 54.1%: leaving room for more sun than forecast (aim no higher than 95%)" and, for a hold above the floor or
+    target, "Holding at ...". `PlannedSlot.AimCapKwh` is the cap the controller follows.
+  - **Controller** (`SetBatteryState`, Auto path, after the plan's action and before Never below): an Auto Charge with an `AimCapKwh` is held (state
+    Stopped, as a hold) once the charge reaches the cap, and held until it falls 2% (`HysteresisPercent`) below, `AimNoHigherGuard`. The plan is re-made
+    from the real charge every minute so this is only the net under a plan up to a minute old. Decision reason: "Holding at 95%: leaving room for
+    more sun than forecast (aim no higher than 95%)". Never below, VPP and the owner's boosts still come after or over it.
+  - **Replay** (`AutoReplay.CompareRules` with `AUTO_REPLAY_AIM=1`, optional `AUTO_REPLAY_AIM_LEVELS`, Release, run 2026-12-14; the replay plans in UTC
+    days and carries out each plan's first slot with its cap against what really happened; both 100% rows match the earlier baselines to the penny;
+    income = exports less imports):
+
+    | Data and tariff | Level | Income | Change | Solar lost | Cycles | Imported kWh | Charged above the cheapest rate |
+    |---|---|---|---|---|---|---|---|
+    | Owner, Intelligent Go (274 days) | 100 | £646.56 | | 277.6 kWh | 260 | 5378 | 0.0 kWh |
+    | | 95 | £591.30 | -£55.27 | 264.0 kWh | 194 | 3847 | 0.0 kWh |
+    | Second house, Flux (272 days) | 100 | £708.41 | | 0.0 kWh | 235 | 1966 | 245.3 kWh |
+    | | 95 | £690.83 | -£17.58 | 0.0 kWh | 222 | 1761 | 309.9 kWh |
+
+    **Reading it:** 95 costs income in the replay on both houses, so it is a price for headroom, not a saving; whether it is worth it is the owner's call.
+    - *Owner (-£55.27):* imports fall by 1,531 kWh and cycles by 66 (about 1,350 kWh less discharged; at the 3.5-9p wear estimate, which the planner
+      does not count, roughly £47 to £121), and 13.6 kWh less solar is lost. On sunny days the cap removes most of the night charge, so the sun is stored
+      instead of exported at 12p, which is a loss: -£21.79 on the sunniest third. The -£19.89 on the dullest third was **not traced** (a plan trimmed
+      against a forecast that overshoots, then buying the shortfall at 35.6p, is the likely reading, not a finding).
+    - *Second house (-£17.58):* its replay loses no solar even at 100, so it cannot show the benefit Kevin wants (more sun than forecast fitting in), only
+      the cost, mostly on dull days (-£12.35). Kevin's Flux plan **charges 65 kWh more above the cheapest rate** (310 against 245 kWh): the level trades
+      15.5p night energy for dearer day energy on days when the forecast sun is not enough, a design cost of the level, not a fault.
+    - *A fault the first replay found and this fixed:* the DP picked "charge" in aim-capped midday slots that bought nothing (the cap equalled the sun's
+      own path; it avoided the cost of changing action), which the controller would have turned into a grid fill at 25.6p whenever the sun came in under
+      forecast. Such a slot is now labelled self-use (`PlanPrepared`'s walk forward); the Flux test asserts no charge outside 02:00-05:00. The Kevin figure
+      above is after that (first run: £689.63, 399 kWh).
+    - **Not replayed:** January and February, the car, VPP events, and days where the sun beats its forecast by more than the replay's own errors (the
+      thing the level is for). **Run time:** a plan with a level makes up to 7 DP runs (one, then up to 6 capped passes) against one; not measured on the
+      7-day projection (360 slots took about 1 s in a Debug test before, so a few seconds every 15 minutes, off the control path, is the expectation).
+  - **Tests:** `AimNoHigherTests` (18: a sunny day's overnight charge cut so the peak is at the level and no solar wasted, the reasons, a dull day not
+    cut, forecast sun alone over the level leaves the plan unchanged, 100 identical, a VPP event day still charging for it, a rule and a Happy Hour left
+    alone, Flux's night charge cut with nothing bought at the dearer rates, two days each on their own, the settings and mapper, the projection's zone,
+    the controller stopping at the level, continuing under it and latching). **Unproven:** the controller guard against a real inverter, the first-pass cap
+    on days whose house use is not what the forecast says, and the effect on a day with a VPP event and a dip in the same day. **Deploy order:** Functions
+    first (both DTO copies must know the fields or a save drops them), then the NetDaemon app, then the website (which shows the control).
 - **The battery page no longer re-saves the zone rules every time it loads them (fixed 2026-12-04, built, not deployed).** `useBatteryRules.js` cleared its
   `loading` flag in `finally`, synchronously, but its deep watcher flushes after that, so each load looked like an edit and was `POST`ed straight back: about
   150 "Battery zone rules updated via SignalR" lines an hour in the add-on log, each forcing a re-plan (and the 13:31:09 pass on 2026-12-04). A failed load
