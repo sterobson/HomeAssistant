@@ -10,6 +10,7 @@ public class BatteryZoneRulesDto
     public string? DefaultBehaviour { get; set; }
     public int? DefaultAutoMinPercent { get; set; }
     public int? DefaultAutoNeverBelowPercent { get; set; }
+    public int? DefaultAutoMaxPercent { get; set; }
 }
 
 public class BatteryZoneRuleDto
@@ -20,6 +21,7 @@ public class BatteryZoneRuleDto
     public string Action { get; set; } = string.Empty;
     public int TargetPercent { get; set; }
     public int? NeverBelowPercent { get; set; }
+    public int? MaxPercent { get; set; }
     public string? RateMode { get; set; }
 }
 

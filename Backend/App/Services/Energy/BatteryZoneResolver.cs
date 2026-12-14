@@ -13,6 +13,9 @@ public class ResolvedZone
 
     /// <summary>Auto zones: the charge below which the battery is charged from the grid (0 is off).</summary>
     public int NeverBelowPercent { get; set; }
+
+    /// <summary>Auto zones: "Aim no higher than" (100 is no limit).</summary>
+    public int MaxPercent { get; set; } = BatteryZoneRules.DefaultAutoMaxPercentFallback;
     public bool IsSmart { get; set; }
     public bool GraduatedTarget { get; set; }
 
@@ -184,6 +187,7 @@ public static class BatteryZoneResolver
                     Action = rule.Action,
                     TargetPercent = rule.TargetPercent,
                     NeverBelowPercent = rule.NeverBelowPercent,
+                    MaxPercent = rule.MaxPercent,
                     IsSmart = isSmart,
                     GraduatedTarget = rule.GraduatedTarget
                 });
@@ -223,6 +227,7 @@ public static class BatteryZoneResolver
                     Action = rule.Action,
                     TargetPercent = rule.TargetPercent,
                     NeverBelowPercent = rule.NeverBelowPercent,
+                    MaxPercent = rule.MaxPercent,
                     IsSmart = isSmart,
                     GraduatedTarget = rule.GraduatedTarget
                 });
@@ -248,6 +253,7 @@ public static class BatteryZoneResolver
                 Action = zone.Action,
                 TargetPercent = zone.TargetPercent,
                 NeverBelowPercent = zone.NeverBelowPercent,
+                MaxPercent = zone.MaxPercent,
                 IsSmart = zone.IsSmart,
                 GraduatedTarget = zone.GraduatedTarget
             });

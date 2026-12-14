@@ -17,6 +17,9 @@ public class BatteryZoneRulesDto
 
     /// <summary>The charge below which Auto imports to charge the battery in the gaps, 0 to 100 (0 is off). Null means 15.</summary>
     public int? DefaultAutoNeverBelowPercent { get; set; }
+
+    /// <summary>"Aim no higher than" for Auto in the gaps, 0 to 100. Null means 100 (no limit).</summary>
+    public int? DefaultAutoMaxPercent { get; set; }
 }
 
 public class BatteryZoneRuleDto
@@ -29,6 +32,9 @@ public class BatteryZoneRuleDto
 
     /// <summary>Auto zones only: the charge below which the battery is charged from the grid, 0 to 100 (0 is off). Null means 15.</summary>
     public int? NeverBelowPercent { get; set; }
+
+    /// <summary>Auto zones only: "Aim no higher than", 0 to 100. Null means 100 (no limit); at or under the target it is no limit either.</summary>
+    public int? MaxPercent { get; set; }
     public string? RateMode { get; set; }
 }
 

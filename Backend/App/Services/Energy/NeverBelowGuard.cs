@@ -1,6 +1,22 @@
 namespace HomeAssistant.Services.Energy;
 
 /// <summary>
+/// Stops a planned Auto grid charge at the level the plan gave its slot because of "Aim no higher than" (owner, 2026-12-14). Pure.
+/// </summary>
+internal static class AimNoHigherGuard
+{
+    /// <summary>
+    /// Whether the charge should be held at <paramref name="capPercent"/>: from the moment the battery is there, and, once held, until it has
+    /// fallen <see cref="BatteryControlService.HysteresisPercent"/> below it, so the command does not flap around the level.
+    /// </summary>
+    internal static bool ShouldHold(double chargePercent, double capPercent, bool alreadyHolding) =>
+        alreadyHolding ? chargePercent > capPercent - BatteryControlService.HysteresisPercent : chargePercent >= capPercent - 1e-6;
+
+    internal static string Reason(double capPercent, int maxPercent) =>
+        $"Holding at {capPercent:0.#}%: leaving room for more sun than forecast (aim no higher than {maxPercent}%)";
+}
+
+/// <summary>
 /// The "Never below" level of an Auto zone (owner, 2026-12-04): if the battery's charge falls under it, the battery is charged from the
 /// grid, at any price, back up to the zone's target, whatever the plan says. A safety net under the plan, not part of it. Pure.
 /// </summary>
@@ -29,6 +45,14 @@ internal static class NeverBelowGuard
 
         return (neverBelowPercent, targetPercent);
     }
+
+    /// <summary>
+    /// The "Aim no higher than" level the plan works with (owner, 2026-12-14), as a percentage, or null for no limit: 100 or more is no
+    /// limit, and so is a level at or under the plan's target (or its floor, where there is no band), since the plan could not aim lower
+    /// than what it keeps. <paramref name="floorPercent"/> and <paramref name="softTargetPercent"/> are <see cref="PlanLevels"/>'s.
+    /// </summary>
+    internal static double? PlanMaxPercent(int maxPercent, double floorPercent, double? softTargetPercent) =>
+        maxPercent >= 100 || maxPercent <= Math.Max(floorPercent, softTargetPercent ?? floorPercent) ? null : maxPercent;
 
     /// <summary>
     /// Whether the guard wants the battery charged now. It starts when the charge is below <paramref name="neverBelowPercent"/> and, once
