@@ -45,6 +45,9 @@ public class CarChargerSettingsDto
     /// <summary>Whether the app pauses the car's charging during a VPP export event; null means yes. A field missing here is dropped on save.</summary>
     public bool? PauseForVpp { get; set; }
 
+    /// <summary>Whether the app switches the car charger on (in Eco or Super Eco only) to take solar the Auto plan predicts would be wasted; null means yes. A field missing here is dropped on save. Mirrors Backend/App/Shared/DeviceSettingsDto.cs.</summary>
+    public bool? ChargeFromWastedSolar { get; set; }
+
     /// <summary>The car-plugged-in sensor and charge-mode select the NetDaemon app reads to know a surplus-following charger would take a forced export. Stored and served as-is. Mirrors Backend/App/Shared/DeviceSettingsDto.cs; a field missing here is dropped on save.</summary>
     public string? ChargerPluggedSensorId { get; set; }
 

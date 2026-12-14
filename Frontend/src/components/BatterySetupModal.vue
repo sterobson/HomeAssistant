@@ -220,6 +220,13 @@
               />
               <small class="hint">The app turns this off during a VPP export event and back on after. Left empty it uses switch.hypervolt_charging if Home Assistant has it, and otherwise does nothing.</small>
             </div>
+            <div class="form-group">
+              <label class="check-row">
+                <input type="checkbox" v-model="form.chargeFromWastedSolar" />
+                Charge the car from solar that would be wasted
+              </label>
+              <small class="hint">When the plan expects solar to be lost, or sold for less than charging the car later would cost, and the charger is plugged in and already in Eco or Super Eco, the app switches the charger on so the car takes only that surplus. It never changes the charge mode, does nothing in Boost, and switches the charger off again afterwards (never during an Octopus dispatch).</small>
+            </div>
           </template>
 
           <!-- Realtime power tab -->
@@ -503,6 +510,7 @@ const form = reactive({
   exportRateSensorId: '',
   chargerCurrentSensorId: '',
   chargerSwitchId: '',
+  chargeFromWastedSolar: true,
   batteryCapacityKwh: null,
   batteryUsableCapacityKwh: null,
   batteryWarrantyThroughputKwh: null,
@@ -588,6 +596,7 @@ onMounted(async () => {
       const c = settings.value.carCharger
       form.chargerCurrentSensorId = c.chargerCurrentSensorId || ''
       form.chargerSwitchId = c.chargerSwitchId || ''
+      form.chargeFromWastedSolar = c.chargeFromWastedSolar !== false
     }
 
     if (settings.value?.realtimePower) {
@@ -648,7 +657,8 @@ async function handleSave() {
       carCharger: {
         ...(settings.value?.carCharger || {}),
         chargerCurrentSensorId: form.chargerCurrentSensorId || null,
-        chargerSwitchId: form.chargerSwitchId || null
+        chargerSwitchId: form.chargerSwitchId || null,
+        chargeFromWastedSolar: form.chargeFromWastedSolar
       },
       realtimePower: {
         ...(settings.value?.realtimePower || {}),

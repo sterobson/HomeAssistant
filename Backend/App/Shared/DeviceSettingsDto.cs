@@ -69,6 +69,14 @@ public class CarChargerSettingsDto
     public bool? PauseForVpp { get; set; }
 
     /// <summary>
+    /// Whether the app switches the car charger on to take solar the Auto plan predicts would be wasted (clipped, or sold for less than
+    /// charging the car later would cost), while the charger's mode is Eco or Super Eco so it takes only surplus (owner, 2026-12-14).
+    /// <c>null</c> means yes. A house without the charger's switch, plugged-in sensor and mode select does nothing. Keep in step with the
+    /// copy in the Functions project, or a save drops it.
+    /// </summary>
+    public bool? ChargeFromWastedSolar { get; set; }
+
+    /// <summary>
     /// The sensor that says the car is plugged in (<c>binary_sensor.hypervolt_car_plugged</c> on the owner's Hypervolt), and the select that
     /// holds the charger's charge mode (<c>select.hypervolt_charge_mode</c>). While the car is plugged in and the mode follows surplus (Eco,
     /// Super Eco) the battery's forced export would go into the car, so the Auto plan and the controller do not force one (2026-12-04).

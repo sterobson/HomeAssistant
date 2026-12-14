@@ -72,7 +72,7 @@ public sealed class CarLoopControlTests
 
         /// <param name="realPlans">The real <see cref="AutoPlanService"/> (the planner as it runs), otherwise a fake whose plan the test sets.</param>
         public Rig(DateTimeOffset now, bool realPlans, IPowerDownExport? powerDown = null, IHappyHours? happyHours = null,
-            Func<TimeProvider, IRemoteExport>? remoteExport = null)
+            Func<TimeProvider, IRemoteExport>? remoteExport = null, Func<ICarCharger, TimeProvider, ICarSolarSoak>? carSoak = null)
         {
             if (remoteExport != null)
             {
@@ -122,6 +122,11 @@ public sealed class CarLoopControlTests
             if (Remote != null)
             {
                 services.AddSingleton(Remote);
+            }
+
+            if (carSoak != null)
+            {
+                services.AddSingleton(carSoak(Car, Time));
             }
 
             services.AddSingleton(new WebSynchronisationConfiguration { HouseId = "TEST" });

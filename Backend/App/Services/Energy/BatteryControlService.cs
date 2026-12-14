@@ -127,6 +127,10 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     private IDisposable? _carPauseWake;
     private readonly ICarChargerVppPause? _carPause;
 
+    /// <summary>Switches the car charger on to take solar that would be wasted, and says when the car need not hold the battery (<see cref="CarChargerSolarSoak"/>, 2026-12-14).</summary>
+    private readonly ICarSolarSoak? _carSoak;
+    private IDisposable? _carSoakWake;
+
     // Octopus Power Downs (2026-12-08): the key of the joined session a decision was last recorded under (null: none), because a
     // decision is recorded when a session starts or ends even if the commanded state does not change; and the wake-up at the next.
     private readonly IPowerDownExport? _powerDown;
@@ -215,8 +219,10 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                                  ICarChargerVppPause? carPause = null,
                                  IPowerDownExport? powerDown = null,
                                  IHappyHours? happyHours = null,
-                                 IRemoteExport? remoteExport = null)
+                                 IRemoteExport? remoteExport = null,
+                                 ICarSolarSoak? carSoak = null)
     {
+        _carSoak = carSoak;
         _remoteExport = remoteExport;
         _powerDown = powerDown;
         _happyHours = happyHours;
@@ -760,6 +766,18 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             bool isCarCharging = carReading.Believed ? _carDamper.Observe(carReading.Amps) : _carDamper.Distrust();
             ScheduleCarDamperWake(Soonest(_carDamper.ChangesIn, carReading.CheckAgainIn));
 
+            // A car the app itself switched on to soak wasted solar (2026-12-14) is in Eco or Super Eco, so it takes only what would be exported:
+            // never the battery's energy, so the battery is not held for it and keeps its plan. Without this the car's current would stop the
+            // battery, mark the plan's first slot as a car slot and re-plan, which changes the waste the soak was switched on for. The charge
+            // mode is read live: if it is no longer a surplus mode (Octopus's Boost for a dispatch, or a person) the car is held for as ever.
+            bool carChargingRaw = isCarCharging;
+            bool carSoaking = isCarCharging && _carSoak != null && _carSoak.SuppressesCarHold(_carCharger.ChargeMode);
+            if (carSoaking)
+            {
+                _logger.LogDebug("The car is soaking wasted solar in {Mode}: the battery is not held for it", _carCharger.ChargeMode);
+                isCarCharging = false;
+            }
+
             // Whether a forced export would go into the car (plugged in, charger following surplus), read live on every pass, never kept.
             // With the charger quiet this is what Home Assistant still holds, not "no car" (2026-12-14).
             bool carAbsorbsExport = ReadCarAbsorbsExport(out bool carFromQuietCharger);
@@ -1046,7 +1064,13 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
 
             // The car's charging is paused for an export event, and put back after it (owner, 2026-12-03). On every pass, whatever else this
             // pass does, so a pause is always lifted; it awaits only the decision, never the switch command.
-            string? carPauseNote = await UpdateCarPauseAsync(vppPlan, homeBatteryChargePct, isCarCharging, overrideEffect);
+            // The car charger switched on for wasted solar (2026-12-14) is decided first, so the VPP pause is never handed a charger the soak owns:
+            // it would pause it and later put it back on with nobody to switch it off. The soak itself stops ahead of an event.
+            SolarSoakOutcome soak = await UpdateCarSoakAsync(desiredHomeBatteryState);
+            string? carPauseNote = soak.HoldsCharger
+                ? null
+                : await UpdateCarPauseAsync(vppPlan, homeBatteryChargePct, carChargingRaw, overrideEffect);
+            string? carReadingNote = soak.Note == null ? carReading.Note : carReading.Note == null ? soak.Note : $"{carReading.Note}; {soak.Note}";
 
             // Did the inverter keep the last command? Asked on every pass, even when nothing needs sending: a command is
             // judged only 30 s after it was sent, and nothing is sent again for the same state before then.
@@ -1084,7 +1108,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                 _writeGuard.NoteSent(command, passAt);
                 ScheduleWriteGuardWake(passAt + BatteryWriteGuard.ReadBackAfter, passAt);
                 RecordDecision(desiredHomeBatteryState, zoneDesiredState, vppPlan, activeZone, zoneOwnTargetPercent,
-                    effectiveTargetPercent, homeBatteryChargePct, isCarCharging, autoSlot, overrideReason, feedInGateReason, carPauseNote, neverBelowReason, carReading.Note,
+                    effectiveTargetPercent, homeBatteryChargePct, isCarCharging, autoSlot, overrideReason, feedInGateReason, carPauseNote, neverBelowReason, carReadingNote,
                     powerDownNote, _trimmedExportW, exportDiversionNote);
                 _overrideDecisionKey = overrideKey;
                 _powerDownDecisionKey = powerDownKey;
@@ -1125,7 +1149,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                 // export started or ended over self-use, or an export that goes into the house carries on: the strip still needs
                 // its row, so record it. No mode is sent.
                 RecordDecision(desiredHomeBatteryState, zoneDesiredState, vppPlan, activeZone, zoneOwnTargetPercent,
-                    effectiveTargetPercent, homeBatteryChargePct, isCarCharging, autoSlot, overrideReason, feedInGateReason, carPauseNote, neverBelowReason, carReading.Note,
+                    effectiveTargetPercent, homeBatteryChargePct, isCarCharging, autoSlot, overrideReason, feedInGateReason, carPauseNote, neverBelowReason, carReadingNote,
                     powerDownNote, _trimmedExportW, exportDiversionNote);
                 _overrideDecisionKey = overrideKey;
                 _powerDownDecisionKey = powerDownKey;
@@ -1349,6 +1373,62 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             _logger.LogError(ex, "Error pausing or resuming the car charger for a VPP export event");
             return null;
         }
+    }
+
+    /// <summary>
+    /// Switches the car charger on to take wasted solar, or off again (<see cref="ICarSolarSoak"/>, owner, 2026-12-14). Never throws and never waits
+    /// for the switch, for the same reasons as <see cref="UpdateCarPauseAsync"/>: a failure here leaves the charger as it is.
+    /// </summary>
+    private async Task<SolarSoakOutcome> UpdateCarSoakAsync(BatteryState desired)
+    {
+        if (_carSoak == null)
+        {
+            return SolarSoakOutcome.Idle;
+        }
+
+        try
+        {
+            DateTimeOffset now = _timeProvider.GetUtcNow();
+
+            // A forced export (a zone's or boost's, or a trimmed one) would be taken by a car in a surplus mode, which is what the export guard
+            // exists to stop (gotcha 68); the soak never starts under one and ends if one begins.
+            bool batteryExporting = desired == BatteryState.ForceDischarging || _trimmedExportW != null;
+
+            // An export event running, about to start, or just ended: the VPP pause owns the charger around it.
+            IReadOnlyList<VppEvent> near = _vppEvents.EventsBetween(now - CarSolarSoak.VppLead, now + CarSolarSoak.VppLead) ?? [];
+            bool vppNear = PowerDownRules.VppExportBetween(near, now - CarSolarSoak.VppLead, now + CarSolarSoak.VppLead);
+
+            SolarSoakOutcome outcome = await _carSoak.EvaluateAsync(_autoPlans.LatestProjection, batteryExporting, vppNear);
+            if (outcome.CheckAgainIn is { } again)
+            {
+                ScheduleCarSoakCheck(again);
+            }
+
+            return outcome;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error switching the car charger for wasted solar");
+            return SolarSoakOutcome.Idle;
+        }
+    }
+
+    /// <summary>Another pass once a soak command has had time to land, or when its hold or window ends, so the charger is judged from what it reads.</summary>
+    private void ScheduleCarSoakCheck(TimeSpan after)
+    {
+        _carSoakWake?.Dispose();
+        _carSoakWake = _scheduler.Schedule(after + TimeSpan.FromSeconds(1), async () =>
+        {
+            if (_shutdownService.ShutdownToken.IsCancellationRequested) return;
+            try
+            {
+                await SetBatteryState("checking the car charger for wasted solar");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error checking the car charger for wasted solar");
+            }
+        });
     }
 
     /// <summary>
