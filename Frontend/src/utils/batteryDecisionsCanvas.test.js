@@ -214,7 +214,7 @@ describe('drawDecisionStrip with an action boost', () => {
       { startMinutes: 600, endMinutes: 900, state: 'NormalTOU', cause: 'boost' }
     ], { ...colours, boost: 'teal' })
 
-    expect(calls).toContainEqual(['fillText', 'Boost', 790, expect.any(Number)])
+    expect(calls).toContainEqual(['fillText', 'Action', 790, expect.any(Number)])
     expect(calls.filter(c => c[0] === 'set' && c[1] === 'strokeStyle').map(c => c[2])).toContain('teal')
     // a narrow one is outlined but not labelled
     const narrow = stubContext()

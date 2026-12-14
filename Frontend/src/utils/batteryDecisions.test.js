@@ -342,7 +342,7 @@ describe('battery boost decisions', () => {
     expect(isBoostDecision(segments[0])).toBe(true)
     expect(isBoostDecision({ cause: 'zone' })).toBe(false)
     expect(decisionTooltipLines(segments[0], '2026-12-02')).toEqual([
-      'Holding (battery stopped) (your battery boost)',
+      'Holding (battery stopped) (your battery action)',
       'Since 12:00',
       'Holding now: your battery boost until 16:00'
     ])

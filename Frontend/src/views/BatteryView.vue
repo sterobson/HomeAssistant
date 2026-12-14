@@ -17,8 +17,7 @@
           <path d="M12.5 5.5A5 5 0 003.2 6.5M3.5 10.5A5 5 0 0012.8 9.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
       </button>
-      <BatteryBoostButton v-if="!isYearlyMode && !isMonthlyMode" class="boost-slot" :vpp-events="vppEvents" @open="showBoostModal = true" />
-      <PlannedUsageButton v-if="!isYearlyMode && !isMonthlyMode" class="boost-slot planned-slot" @open="showPlannedModal = true" />
+      <BatteryPlanButton v-if="!isYearlyMode && !isMonthlyMode" class="plan-slot" :vpp-events="vppEvents" @open="showPlanModal = true" />
     </div>
 
     <Toast
@@ -179,8 +178,7 @@
 
     <ExpectedCarChargingModal v-if="showCarModal" @save="showCarModal = false" @cancel="showCarModal = false" />
 
-    <BatteryBoostModal v-if="showBoostModal" :vpp-events="vppEvents" @close="showBoostModal = false" />
-    <PlannedUsageModal v-if="showPlannedModal" :has-auto-zone="hasAutoZone" @close="showPlannedModal = false" />
+    <BatteryPlanModal v-if="showPlanModal" :vpp-events="vppEvents" :has-auto-zone="hasAutoZone" @close="showPlanModal = false" />
 
     <BatterySetupModal
       v-if="showSetupModal"
@@ -211,10 +209,8 @@ import { normaliseTuning } from '../utils/forecastTuning.js'
 import BatteryHealth from '../components/BatteryHealth.vue'
 import { useForecastRecap } from '../composables/useForecastRecap.js'
 import ExpectedCarChargingModal from '../components/ExpectedCarChargingModal.vue'
-import BatteryBoostButton from '../components/BatteryBoostButton.vue'
-import BatteryBoostModal from '../components/BatteryBoostModal.vue'
-import PlannedUsageButton from '../components/PlannedUsageButton.vue'
-import PlannedUsageModal from '../components/PlannedUsageModal.vue'
+import BatteryPlanButton from '../components/BatteryPlanButton.vue'
+import BatteryPlanModal from '../components/BatteryPlanModal.vue'
 import { useDeviceSettings } from '../composables/useDeviceSettings.js'
 import { boostBandsForDay, currentBoosts } from '../utils/usageBoosts.js'
 import { currentOverrides, overrideBandsForDay } from '../utils/batteryOverrides.js'
@@ -1330,10 +1326,8 @@ function handleEditZoneFromList(ruleId) {
 // Setup modal state
 const showSetupModal = ref(false)
 const showCarModal = ref(false)
-// The battery boost modal (the four kinds of boost, the quick actions, one list), opened by the Boost button in the date row
-const showBoostModal = ref(false)
-// The planned usage modal, opened by the Planned usage button beside it
-const showPlannedModal = ref(false)
+// The planned usage and battery actions dialog (planned usage, the quick actions, the action form, one list), opened by the button in the date row
+const showPlanModal = ref(false)
 // Only Auto plans around planned usage (a drawn Auto zone, or the gaps being Auto), so the dialog says so when there is none
 const hasAutoZone = computed(() => hasAutoAnywhere(rules.value, outsideZones.value))
 
@@ -1526,8 +1520,8 @@ function handleDelete(ruleId) {
   letter-spacing: 0.01em;
 }
 
-/* The Boost and Planned usage buttons share the date row (no row of their own). They give way first: an active one's text is cut short with an ellipsis. */
-.boost-slot {
+/* The planned usage and battery actions button shares the date row (no row of its own). It gives way first: its text is cut short with an ellipsis. */
+.plan-slot {
   flex: 0 1 auto;
   min-width: 0;
   max-width: 22rem;
@@ -1558,12 +1552,12 @@ function handleDelete(ruleId) {
     padding-right: 0.45rem;
   }
 
-  .boost-slot {
+  .plan-slot {
     margin-left: 0;
   }
 }
 
-/* The narrowest phones (320px): everything in the row tightens a little so all six controls fit on the one line, whole, with the counts showing */
+/* The narrowest phones (320px): everything in the row tightens a little so all five controls fit on the one line, whole, with the count showing */
 @media (max-width: 360px) {
   .date-nav {
     padding-left: 0.25rem;

@@ -232,7 +232,7 @@ export function timeOnDay(instant, dateKey, formatTime = t => t, timeZone = HOUS
  */
 export function decisionTooltipLines(segment, dateKey, formatTime = t => t, timeZone = HOUSE_TIME_ZONE) {
   if (!segment) return []
-  const lines = [decisionStateLabel(segment.state) + (isVppDecision(segment) ? ' (VPP)' : isBoostDecision(segment) ? ' (your battery boost)' : '')]
+  const lines = [decisionStateLabel(segment.state) + (isVppDecision(segment) ? ' (VPP)' : isBoostDecision(segment) ? ' (your battery action)' : '')]
 
   const start = timeOnDay(segment.start, dateKey, formatTime, timeZone)
   if (segment.running) {

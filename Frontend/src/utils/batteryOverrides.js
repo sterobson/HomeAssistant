@@ -1,19 +1,17 @@
-// Battery boosts (owner, 2026-12-02: "these should be merged with the boosts"): one list, saved in the device settings as
-// `battery.usageBoosts`, which holds the battery boosts and, since the owner called them something else on 2026-12-14, the planned
-// usage too:
+// Battery actions (called "boosts" until 2026-12-14; the stored key and the code's names keep the old word): one list, saved in the
+// device settings as `battery.usageBoosts`, which holds the battery actions and the planned usage too:
 //
 //   { id, kind?: 'usage' | 'charge' | 'hold' | 'discharge' | 'noExport', start: ISO instant, end: ISO instant,
 //     kwh + name? (usage only), targetPercent? (charge, discharge), created?: ISO instant }
 //
 // A missing kind is planned usage (utils/usageBoosts.js, utils/plannedUsage.js), so entries saved before there were kinds keep
-// working: extra use the planner allows for, edited through the Planned usage button and dialog, not the Boost ones. The battery
-// boosts proper, which this file calls *action boosts* (the code's first name for them was "overrides"), take over the battery
-// between the two times. The NetDaemon app follows an action boost over the zones, the Auto plan and a VPP export event, and
-// re-plans at once. Planned usage may overlap anything and adds up. Of the action boosts, charge,
-// hold and discharge are alternatives (only one can be in force at a time); "don't export" goes with charge and hold but not
-// with discharge. Where two action boosts conflict the newer one wins: the app picks by `created`, and the page, when you add one,
-// trims or replaces the older one and says so (addOverride), so the list never holds two that disagree. The Boost dialog is
-// handed the whole list to save and hands it all back, so planned usage (and its names) passes through it untouched.
+// working: extra use the planner allows for. The battery actions (the code's first name for them was "overrides") take over the
+// battery between the two times. The NetDaemon app follows an action over the zones, the Auto plan and a VPP export event, and
+// re-plans at once. Planned usage may overlap anything and adds up. Of the actions, charge, hold and discharge are alternatives
+// (only one can be in force at a time); "don't export" goes with charge and hold but not with discharge. Where two actions
+// conflict the newer one wins: the app picks by `created`, and the page, when you add one, trims or replaces the older one and
+// says so (addOverride), so the list never holds two that disagree. The one dialog (BatteryPlanModal.vue) is handed the whole list
+// to save and hands it all back, so what it did not touch (and the planned usage's names) passes through unchanged.
 //
 // Everything on the page is on the house's wall clock in Europe/London, never the browser's own zone.
 
@@ -27,15 +25,12 @@ import {
   wallTimeToInstant
 } from './usageBoosts.js'
 
-/** What the page calls these, apart from the heating page's boosts: "battery boost". */
-export const BATTERY_BOOST_WORD = 'battery boost'
-export const BATTERY_BOOST_WORD_PLURAL = 'battery boosts'
+/** What the page calls these: "battery action". */
+export const BATTERY_ACTION_WORD = 'battery action'
 
-/** The action kinds: the ones that take over the battery. */
+/** The action kinds: the ones that take over the battery. The action form offers these; planned usage has its own form. */
 export const OVERRIDE_KINDS = ['charge', 'hold', 'discharge', 'noExport']
-
-/** The kinds the Boost dialog offers: the action kinds. Planned usage has its own dialog. */
-export const BOOST_KINDS = OVERRIDE_KINDS
+export const ACTION_KINDS = OVERRIDE_KINDS
 
 export const isActionKind = (kind) => OVERRIDE_KINDS.includes(kind)
 
@@ -242,7 +237,7 @@ export const overrideDateRange = (now = new Date(), timeZone = HOUSE_TIME_ZONE) 
  * @param {{ kind: string, start: Date|null, end: Date|null, targetPercent: number|null }} o
  */
 export function validateOverride(o, now = new Date(), timeZone = HOUSE_TIME_ZONE) {
-  if (!o || !BOOST_KINDS.includes(o.kind)) return 'Choose what the boost should do.'
+  if (!o || !ACTION_KINDS.includes(o.kind)) return 'Choose what the battery should do.'
   const { start, end } = o
   if (!(start instanceof Date) || isNaN(start) || !(end instanceof Date) || isNaN(end)) return 'Choose a start and an end.'
   if (end <= start) return 'The end must be after the start.'
@@ -380,57 +375,12 @@ export function bannerText(o, formatTime = t => t, now = new Date(), timeZone = 
     noExport: 'No battery export'
   }[o.kind]
   const level = o.targetPercent == null ? '' : o.kind === 'charge' ? `, to ${trimNumber(o.targetPercent)}%` : `, down to ${trimNumber(o.targetPercent)}%`
-  return `${what}: your ${BATTERY_BOOST_WORD} until ${until}${level}`
+  return `${what}: your ${BATTERY_ACTION_WORD} until ${until}${level}`
 }
 
 /** What is waiting to start, for a quieter line under the banner. */
 export function upcomingText(o, formatTime = t => t, now = new Date(), timeZone = HOUSE_TIME_ZONE) {
   return `Later: ${describeOverride(o, formatTime, now, timeZone)}`
-}
-
-// ----- The one Boost button on the battery page -----
-
-const lowerFirst = (text) => text.charAt(0).toLowerCase() + text.slice(1)
-
-/**
- * What the page's single "Boost" button shows (owner, 2026-12-02: "a single boost button that doesn't cause any more vertical space"),
- * so a boost is noticeable without a row of its own:
- *   detail   the short text after "Boost": "" when none is set or coming, else the first in force ("hold until 16:00"), or, with
- *            nothing in force yet, the first to come ("from 16:00"), with `others` counting the rest ("+N" on the button)
- *   shortDetail  the same without "until" ("hold 16:00"), for a phone
- *   count    how many battery boosts are in force or still to come
- *   active   whether one is in force now (the button is filled), as against only waiting
- *   warning  the VPP-event warning of the first boost that would replace an export event, '' if none does
- *   title    the full detail for a tooltip and a screen reader: every boost, one per line, then the warning
- * In-force boosts are listed as the old banner did: the action boosts in force (the app's own rule for which), then what is still to
- * come, soonest first. Planned usage is not one of them: it has its own button (utils/plannedUsage.js).
- */
-export function boostButtonSummary(boosts, vppEvents = [], now = new Date(), formatTime = t => t, timeZone = HOUSE_TIME_ZONE) {
-  const live = currentOverrides(boosts, now).filter(o => isActionKind(o.kind))
-  const effect = effectAt(live, now)
-  const inForce = [effect.mode, effect.noExport].filter(Boolean)
-  const ids = new Set(inForce.map(o => o.id))
-  const later = live.filter(o => o.start > now && !ids.has(o.id)).sort((a, b) => a.start - b.start)
-  const all = [...inForce, ...later]
-  if (all.length === 0) return { detail: '', shortDetail: '', others: 0, count: 0, active: false, warning: '', title: 'Battery boost: charge, hold, discharge or stop exporting' }
-
-  const first = all[0]
-  const text = (o) => describeOverride(o, formatTime, now, timeZone)
-  const others = all.length - 1
-  const waiting = inForce.length === 0
-  const detail = waiting ? `from ${describeInstant(first.start, formatTime, now, timeZone)}` : lowerFirst(text(first))
-  // The same without "until", for a phone: "hold 16:00" for "hold until 16:00" (the whole of it is in the tooltip and the modal)
-  const shortDetail = waiting ? detail : detail.replace(' until ', ' ').replace(' now ', ' ')
-
-  const warned = all
-    .map(o => ({ o, text: vppWarningText(vppEventsInTheWay(o, vppEvents, now), formatTime, now, timeZone) }))
-    .filter(w => w.text)
-  const warning = warned.length > 0 ? `${text(warned[0].o)}: ${warned[0].text}` : ''
-  const lines = [
-    ...inForce.map(o => bannerText(o, formatTime, now, timeZone)),
-    ...later.map(o => upcomingText(o, formatTime, now, timeZone))
-  ]
-  return { detail, shortDetail, others, count: all.length, active: inForce.length > 0, warning, title: [...lines, warning].filter(Boolean).join('\n') }
 }
 
 // ----- A VPP event in the way -----

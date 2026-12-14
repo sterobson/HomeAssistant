@@ -11,7 +11,6 @@ import {
   plannedSummaryText,
   plannedToForm,
   plannedUsageBandLabel,
-  plannedUsageButtonSummary,
   plannedUsageHeadline,
   plannedUsageLabel,
   plannedWindowText,
@@ -250,39 +249,6 @@ describe('the summary line', () => {
 
   it('writes a window on its own', () => {
     expect(plannedWindowText(entry(), t => t, NOW)).toBe('today 18:00 to 19:00')
-  })
-})
-
-describe('the Planned usage button', () => {
-  const summary = (entries, now = NOW) => plannedUsageButtonSummary(entries, now, t => t)
-
-  it('says nothing is planned when there is nothing, or only what has ended', () => {
-    expect(summary([])).toMatchObject({ detail: '', shortDetail: '', others: 0, count: 0, active: false })
-    expect(summary([entry({ start: at(8), end: at(9) })])).toMatchObject({ detail: '', count: 0 })
-    expect(summary(undefined).count).toBe(0)
-  })
-
-  it('names the first to come with its start, and counts the rest', () => {
-    expect(summary([entry({ name: 'Oven' })])).toMatchObject({ detail: 'Oven 18:00', shortDetail: 'Oven 18:00', others: 0, count: 1, active: false })
-    const two = summary([entry({ id: 'b', name: 'Washing', start: at(20), end: at(21) }), entry({ name: 'Oven' })])
-    expect(two).toMatchObject({ detail: 'Oven 18:00', others: 1, count: 2 })
-    expect(two.title).toBe('Oven: 2 kWh, today 18:00 to 19:00\nWashing: 2 kWh, today 20:00 to 21:00')
-  })
-
-  it('calls an unnamed one by its energy, since the button already says "Planned usage"', () => {
-    expect(summary([entry()]).detail).toBe('2 kWh 18:00')
-    expect(summary([entry({ start: at(0, 30, 3), end: at(1, 0, 3), kwh: 0.5 })]).detail).toBe('0.5 kWh tomorrow 00:30')
-    expect(summary([entry({ start: at(0, 0, 3), end: at(1, 0, 3) })]).detail).toBe('2 kWh midnight')
-  })
-
-  it('puts one under way first, outlined solid, and says until when (and "now" on a phone)', () => {
-    const s = summary([entry({ name: 'Oven' }), entry({ id: 'u', name: 'Dryer', start: at(11), end: at(13) })])
-    expect(s).toMatchObject({ detail: 'Dryer until 13:00', shortDetail: 'Dryer now', active: true, others: 1 })
-    expect(s.title.split('\n')[0]).toBe('Dryer: 2 kWh, today 11:00 to 13:00 (under way)')
-  })
-
-  it('explains itself when idle', () => {
-    expect(summary([]).title).toMatch(/^Planned usage: /)
   })
 })
 

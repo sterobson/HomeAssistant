@@ -1,0 +1,196 @@
+/* The look the two forms of the "Planned usage and battery actions" dialog share (PlannedUsageForm.vue and BatteryActionForm.vue).
+   Each form sets --accent on its own root: pink for planned usage, teal for a battery action, as on the charts. */
+.plan-form {
+  padding: 0.75rem;
+  margin-bottom: 0.5rem;
+  background: var(--bg-primary);
+  border: 1px solid var(--color-primary);
+  border-radius: 8px;
+}
+
+.form-title {
+  margin: 0 0 0.6rem;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.field,
+.field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin: 0.75rem 0 0;
+  padding: 0;
+  border: none;
+  min-width: 0;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.field-label {
+  padding: 0;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.4rem 0.5rem;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.choice:has(input:checked) {
+  border-color: var(--accent);
+}
+
+.choice input {
+  margin-top: 0.2rem;
+}
+
+.choice-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+}
+
+.choice-title {
+  font-size: 0.9rem;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.choice-help {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.segmented {
+  display: flex;
+  gap: 0.4rem;
+  margin-top: 0.75rem;
+}
+
+.field-group .segmented {
+  margin-top: 0;
+}
+
+.segmented label {
+  flex: 1 1 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  padding: 0.45rem 0.5rem;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: 0.85rem;
+  text-align: center;
+  cursor: pointer;
+}
+
+.segmented label.on {
+  border-color: var(--accent);
+}
+
+.segmented input {
+  margin: 0;
+}
+
+.field-row {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.field-row input {
+  flex: 1 1 0;
+}
+
+.field-row.when .field {
+  flex: 1 1 0;
+  margin-top: 0.75rem;
+}
+
+.inline-field {
+  flex: 1 1 0;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--text-primary);
+  font-size: 0.9rem;
+}
+
+.field input,
+.field-row input[type='date'],
+.field-row input[type='time'],
+.inline-field input {
+  padding: 0.5rem;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: 1rem;
+  min-width: 0;
+}
+
+.inline-field input {
+  width: 100%;
+}
+
+.field-note {
+  margin: 0.5rem 0 0;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.field-note.preview {
+  color: var(--text-primary);
+}
+
+.field-note.warning {
+  color: var(--color-warning, #b9770e);
+}
+
+.error-text {
+  margin: 0.5rem 0 0;
+  font-size: 0.85rem;
+  color: var(--color-danger, #e74c3c);
+}
+
+.form-actions {
+  display: flex;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+}
+
+.btn {
+  flex: 1;
+  padding: 0.75rem;
+  border: none;
+  border-radius: 8px;
+  font-size: 0.95rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.btn-secondary {
+  background-color: var(--btn-secondary-bg);
+  color: var(--text-primary);
+}
+
+.btn-primary {
+  background-color: var(--color-primary);
+  color: white;
+}

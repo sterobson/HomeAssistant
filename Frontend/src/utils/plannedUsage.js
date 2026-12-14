@@ -216,37 +216,3 @@ export function withPlannedUsage(list, entry, now = new Date()) {
   const added = { id: entry.id, kind: 'usage', kwh: entry.kwh, start: entry.start, end: entry.end, name: cleanName(entry.name), targetPercent: null, created: now }
   return { list: [...kept, added].sort((a, b) => a.start - b.start || a.end - b.end), notes: [] }
 }
-
-// ----- The Planned usage button -----
-
-/**
- * What the page's "Planned usage" button shows, as the Boost button does for the battery boosts, so it takes no row of its own:
- *   detail       the short text after the words: "" when nothing is planned, else the first, "Oven 18:00" (or "Oven until 19:00" once under
- *                way); an unnamed one is called by its energy, "2 kWh 18:00", since the word "Planned usage" is already on the button
- *   shortDetail  the same for a phone, where there is little room: "Oven 18:00", "Oven now"
- *   others       how many more there are ("+N" on the button)
- *   count        how many are under way or still to come
- *   active       whether one is under way (the button's outline is solid), as against only waiting (dashed)
- *   title        every one, a line each, for the tooltip and a screen reader
- * Entries under way come first, then those to come, soonest first; one that has ended is not counted.
- * @param {Array} entries planned usage as normaliseUsageBoosts reads it
- */
-export function plannedUsageButtonSummary(entries, now = new Date(), formatTime = t => t, timeZone = HOUSE_TIME_ZONE) {
-  const live = (Array.isArray(entries) ? entries : []).filter(e => e && e.end > now)
-  const underway = live.filter(e => e.start <= now).sort((a, b) => a.start - b.start)
-  const later = live.filter(e => e.start > now).sort((a, b) => a.start - b.start)
-  const all = [...underway, ...later]
-  if (all.length === 0) {
-    return { detail: '', shortDetail: '', others: 0, count: 0, active: false, title: `${PLANNED_USAGE_LABEL}: tell the battery plan about extra electricity you will use` }
-  }
-  const first = all[0]
-  const short = plannedUsageName(first) || `${formatKwh(first.kwh)} kWh`
-  const running = first.start <= now
-  const detail = running ? `${short} until ${describeInstant(first.end, formatTime, now, timeZone)}` : `${short} ${describeInstant(first.start, formatTime, now, timeZone)}`
-  const shortDetail = running ? `${short} now` : detail
-  const lines = all.map(e => {
-    const line = `${plannedUsageHeadline(e)}, ${plannedWindowText(e, formatTime, now, timeZone)}`
-    return e.start <= now ? `${line} (under way)` : line
-  })
-  return { detail, shortDetail, others: all.length - 1, count: all.length, active: underway.length > 0, title: lines.join('\n') }
-}

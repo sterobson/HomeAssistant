@@ -285,7 +285,7 @@ const batteryOverrides = computed(() => batteryBoosts.value.filter(b => b.kind !
 async function changeBoosts(change) {
   await reloadSettings()
 
-  requireServerSettings('battery boost')
+  requireServerSettings('planned usage or battery action')
 
   const result = change(normaliseBoosts(settings.value?.battery?.usageBoosts))
   await saveSettings({

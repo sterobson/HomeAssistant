@@ -1217,19 +1217,17 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   - **Re-planning at once.** The `SettingsUpdated` handler compares the usage-boost key *and* the action-boost key (`BatteryOverrides.Key`), forces the Auto plan and the
     projection, and runs a pass; a wake-up is scheduled at the next start or end of any action boost (`ScheduleOverrideWake`, 1 s after) and forces both plans too.
     Unreadable settings mean no boosts, never an exception out of the pass. Pinned through the real `AutoPlanService` for the live plan, the projection and the what-if.
-  - **Page: two buttons, not one (owner, 2026-12-14: usage entries are not boosts but *planned usage*; built on branch `claude/planned-usage-frontend-2f9660`, not deployed, seen only against a stub API).**
-    The "Boost" button, [BatteryBoostButton.vue](Frontend/src/components/BatteryBoostButton.vue), sits in the battery page's existing date row (owner, 2026-12-02: "too many options on the
-    screen ... a single boost button that doesn't cause any more vertical space"), so the page is no taller than with no boost UI. It shows what is in force on itself (the first boost's text,
-    "+N" for the rest, dashed when only waiting, an orange "!" when a boost would replace an export event; on a phone just the bolt and a count, with the tooltip holding all of it) and opens
-    [BatteryBoostModal.vue](Frontend/src/components/BatteryBoostModal.vue): the quick actions (charge for an hour, hold until, no export today, which ask before replacing an export event), a
-    list of **the four action kinds only**, with edit and cancel and the per-boost VPP warning, and a form where you choose the kind. **Beside it is a "Planned usage" button**
-    ([PlannedUsageButton.vue](Frontend/src/components/PlannedUsageButton.vue), same row, same height: 46.78px measured with and without it at 375px and 1280px) that opens
-    [PlannedUsageModal.vue](Frontend/src/components/PlannedUsageModal.vue): an optional name (up to 20 characters), "Power for a time" (kW and a duration) or "Energy over a time" (kWh and a duration),
-    a day and a start, a live summary and the list of what is planned with edit and cancel. Both choices are stored as the same `kwh`, `start`, `end` and a new optional **`name`**
-    (trimmed, at most 20, empty means none; `usage` entries with no name keep working, and an old one opens as "Energy over a time"). **Both dialogs save the whole list through `changeBoosts`**,
-    and the save helpers keep `name`, or a Boost-dialog save would wipe the names. **Deploy Functions first:** its `UsageBoostDto` copy must know `name`. The chart labels each planned usage
-    ("Oven 2 kWh") above its band and the 7-day outlook's hour tooltip names them. The code and the planner's reasons still say "boost" for the kind; only the page's words changed.
-    See [Frontend/README.md](Frontend/README.md) ("Battery boosts and planned usage").
+  - **Page: one button and one dialog (owner, 2026-12-14: usage entries are not boosts but *planned usage*, and "these belong in one button and one dialog"; built on branch `claude/planned-usage-frontend-2f9660`, not deployed, seen only against a stub API).**
+    The page's one control, [BatteryPlanButton.vue](Frontend/src/components/BatteryPlanButton.vue), sits in the battery page's existing date row (owner, 2026-12-02: "too many options on the screen ... a single boost button
+    that doesn't cause any more vertical space"), so the page is no taller than with no such UI (46.78px at 320, 375 and 1280). It shows the first thing in force or waiting, of either kind ("Oven 18:00", "Hold until 16:00"), "+N" for the rest, "Plan" when nothing is set,
+    dashed when only waiting, an orange "!" when a battery action would replace an export event; on a phone just the icon and a count, with the tooltip holding all of it. It opens
+    [BatteryPlanModal.vue](Frontend/src/components/BatteryPlanModal.vue), titled "Planned usage and battery actions": planned usage first (an optional name of up to 20 characters, "Power for a time" (kW and a duration) or "Energy over a time" (kWh and a duration),
+    a day and a start), then the battery actions (the quick ones: charge for an hour, hold until, no export today, which ask before replacing an export event; and a form for any of the four kinds including discharge), then **one list** of everything set, each row marked
+    with its kind, with edit (in place) and cancel and the per-entry export-event warning. Planned usage is stored as `kwh`, `start`, `end` and a new optional **`name`** (trimmed, at most 20, empty means none; `usage` entries with no name keep working, and an old one
+    opens as "Energy over a time"). **The dialog saves the whole list through `changeBoosts`**, so a battery action's save keeps every planned usage's `name`. **Deploy Functions first:** its `UsageBoostDto` copy must know `name`. The chart labels each planned usage
+    ("Oven 2 kWh") above its band and the 7-day outlook's hour tooltip names them. **No user-facing string on the page says "boost" any more** (the decision strip says "Action", its tooltip "(your battery action)"); the stored key `usageBoosts`, every `kind` value, the decision
+    cause `boost` and the code's names are unchanged. **Not changed, and not the page's to change:** the app's own decision reasons ("Holding now: your battery boost until 16:00"), shown in the decision tooltip, still say "boost" until the NetDaemon side is reworded.
+    See [Frontend/README.md](Frontend/README.md) ("Planned usage and battery actions").
   - **Known limit: a stale tab can undo a boost.** `changeBoosts` fetches the settings afresh before it merges, so adding, editing or cancelling a boost is safe; but every
     *other* save in `useDeviceSettings` (boiler path, car windows, device rules...) merges into the copy that tab holds and does not refetch, so a tab left open since
     before a boost was set or cancelled can bring a cancelled one back, or drop a new one, the next time it saves something else. Action boosts move the inverter,

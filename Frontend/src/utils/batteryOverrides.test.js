@@ -2,9 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { normaliseUsageBoosts } from './usageBoosts.js'
 import {
   addOverride,
-  BOOST_KINDS,
+  ACTION_KINDS,
   bannerText,
-  boostButtonSummary,
   chargeFor,
   conflictingOverrides,
   currentOverrides,
@@ -192,7 +191,7 @@ describe('validateOverride', () => {
   })
 
   it('refuses what cannot work, in sentence case', () => {
-    expect(validateOverride({ ...good, kind: '' }, NOON)).toBe('Choose what the boost should do.')
+    expect(validateOverride({ ...good, kind: '' }, NOON)).toBe('Choose what the battery should do.')
     expect(validateOverride({ ...good, end: null }, NOON)).toBe('Choose a start and an end.')
     expect(validateOverride({ ...good, end: NOON }, NOON)).toBe('The end must be after the start.')
     expect(validateOverride({ ...good, start: at(9), end: at(10) }, NOON)).toBe('The end must be in the future.')
@@ -292,10 +291,10 @@ describe('the words', () => {
   })
 
   it("says what the battery is doing as the app's reason does", () => {
-    expect(bannerText(make('a', 'charge', at(12), at(13)), t => t, NOON)).toBe('Charging now: your battery boost until 13:00')
-    expect(bannerText(make('a', 'hold', at(12), at(16)), t => t, NOON)).toBe('Holding now: your battery boost until 16:00')
-    expect(bannerText(make('a', 'discharge', at(12), at(16), { targetPercent: 30 }), t => t, NOON)).toBe('Discharging now: your battery boost until 16:00, down to 30%')
-    expect(bannerText(make('a', 'noExport', at(12), new Date('2026-12-03T00:00:00Z')), t => t, NOON)).toBe('No battery export: your battery boost until midnight')
+    expect(bannerText(make('a', 'charge', at(12), at(13)), t => t, NOON)).toBe('Charging now: your battery action until 13:00')
+    expect(bannerText(make('a', 'hold', at(12), at(16)), t => t, NOON)).toBe('Holding now: your battery action until 16:00')
+    expect(bannerText(make('a', 'discharge', at(12), at(16), { targetPercent: 30 }), t => t, NOON)).toBe('Discharging now: your battery action until 16:00, down to 30%')
+    expect(bannerText(make('a', 'noExport', at(12), new Date('2026-12-03T00:00:00Z')), t => t, NOON)).toBe('No battery export: your battery action until midnight')
   })
 })
 
@@ -316,48 +315,6 @@ describe('a VPP event in the way', () => {
     expect(vppWarningText([event], t => t, NOON)).toBe('This replaces the VPP export event at 15:00–16:00, which would earn nothing while it lasts.')
     expect(vppWarningText([event, event], t => t, NOON)).toContain('and 1 more')
     expect(vppWarningText([], t => t, NOON)).toBe('')
-  })
-})
-
-describe('the one Boost button', () => {
-  const event = { start: at(15), end: at(16), direction: 'export', optedOut: false }
-  const summary = (boosts, events = []) => boostButtonSummary(boosts, events, NOON, t => t)
-
-  it('is plain when nothing is set, and ignores a finished boost', () => {
-    expect(summary([])).toMatchObject({ detail: '', count: 0, active: false, warning: '' })
-    expect(summary([make('a', 'hold', at(8), at(10))])).toMatchObject({ detail: '', count: 0, active: false })
-  })
-
-  it('shows the boost in force, in lower case, and how many more there are', () => {
-    expect(summary([make('a', 'hold', at(11), at(16))])).toMatchObject({ detail: 'hold until 16:00', shortDetail: 'hold 16:00', others: 0, count: 1, active: true })
-    const two = summary([make('a', 'hold', at(11), at(16)), make('b', 'noExport', at(11, 30), new Date('2026-12-03T00:00:00Z'))])
-    expect(two).toMatchObject({ detail: 'hold until 16:00', others: 1, count: 2, active: true })
-    expect(two.title).toBe('Holding now: your battery boost until 16:00\nNo battery export: your battery boost until midnight')
-  })
-
-  it('shows a boost still to come as waiting, not active', () => {
-    expect(summary([make('a', 'charge', at(14), at(16))])).toMatchObject({ detail: 'from 14:00', count: 1, active: false })
-    // One in force wins the label over one that is later
-    expect(summary([make('a', 'charge', at(14), at(16)), make('b', 'hold', at(11), at(13))]).detail).toBe('hold until 13:00')
-  })
-
-  it('leaves planned usage to its own button: it is not a boost, not counted, not named', () => {
-    const usage = { id: 'u', kind: 'usage', kwh: 4, start: at(11), end: at(17), targetPercent: null, created: at(11), name: 'Oven' }
-    expect(summary([usage])).toMatchObject({ detail: '', count: 0, active: false })
-    const withHold = summary([usage, make('a', 'hold', at(11), at(16))])
-    expect(withHold).toMatchObject({ detail: 'hold until 16:00', others: 0, count: 1 })
-    expect(withHold.title).not.toMatch(/usage|oven/i)
-    expect(summary([]).title).toBe('Battery boost: charge, hold, discharge or stop exporting')
-  })
-
-  it('carries the VPP warning in the summary and the tooltip', () => {
-    const warned = summary([make('a', 'hold', at(11), at(18))], [event])
-    expect(warned.warning).toBe('Hold until 18:00: This replaces the VPP export event at 15:00–16:00, which would earn nothing while it lasts.')
-    expect(warned.title).toContain(warned.warning)
-    // A discharge still exports into the event, so it is no warning
-    expect(summary([make('a', 'discharge', at(11), at(18))], [event]).warning).toBe('')
-    // One still to come warns too
-    expect(summary([make('a', 'hold', at(14), at(18))], [event]).warning).toContain('VPP export event')
   })
 })
 
@@ -421,9 +378,9 @@ describe('one list for every kind of boost', () => {
     expect(overrideBandsForDay([usage], '2026-12-02')).toEqual([])
   })
 
-  it('does not offer planned usage as a kind of boost: the Boost dialog refuses it', () => {
-    expect(BOOST_KINDS).toEqual(['charge', 'hold', 'discharge', 'noExport'])
-    expect(validateOverride({ kind: 'usage', kwh: 4, start: at(16), end: at(18) }, NOON)).toBe('Choose what the boost should do.')
+  it('does not offer planned usage as a kind of battery action: the action form refuses it', () => {
+    expect(ACTION_KINDS).toEqual(['charge', 'hold', 'discharge', 'noExport'])
+    expect(validateOverride({ kind: 'usage', kwh: 4, start: at(16), end: at(18) }, NOON)).toBe('Choose what the battery should do.')
   })
 
   it('carries planned usage, with its name, through a save made from the Boost dialog untouched', () => {
