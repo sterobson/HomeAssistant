@@ -228,8 +228,101 @@ public sealed class UsageBoostTests
         (_, _, AutoPlan plan) = PlanOvernight([boost]);
 
         PlannedSlot charging = plan.Slots.First(s => s.Action == AutoAction.Charge);
-        charging.Reason.ShouldBe("Charging at 7.6p for your 6 kWh boost at 16:00, when power costs 35.6p");
-        PlanOvernight(null).Plan.Slots.Where(s => s.Action == AutoAction.Charge).ShouldAllBe(s => !s.Reason.Contains("boost"));
+        charging.Reason.ShouldBe("Charging at 7.6p for your 6 kWh of planned usage at 16:00, when power costs 35.6p");
+        PlanOvernight(null).Plan.Slots.Where(s => s.Action == AutoAction.Charge).ShouldAllBe(s => !s.Reason.Contains("planned usage"));
+    }
+
+    private static readonly DateTimeOffset FourPmOnThe3rd = new(2026, 12, 3, 16, 0, 0, TimeSpan.Zero);
+
+    private static string ChargeReason(params UsageBoost[] boosts) =>
+        PlanOvernight(boosts).Plan.Slots.First(s => s.Action == AutoAction.Charge).Reason;
+
+    [TestMethod]
+    public void ANamedPlannedUsage_IsNamedInTheReason_WithItsSizeAfterTheTime()
+    {
+        ChargeReason(new UsageBoost(FourPmOnThe3rd, FourPmOnThe3rd.AddHours(2), 6, "Oven"))
+            .ShouldBe("Charging at 7.6p for Oven at 16:00 (6 kWh), when power costs 35.6p");
+        ChargeReason(new UsageBoost(FourPmOnThe3rd, FourPmOnThe3rd.AddHours(2), 2.5, "Oven"))
+            .ShouldBe("Charging at 7.6p for Oven at 16:00 (2.5 kWh), when power costs 35.6p");
+    }
+
+    [TestMethod]
+    public void AnUnnamedPlannedUsage_IsCalledPlannedUsage_AndANameOfSpacesIsNone()
+    {
+        ChargeReason(new UsageBoost(FourPmOnThe3rd, FourPmOnThe3rd.AddHours(2), 2.5))
+            .ShouldBe("Charging at 7.6p for your 2.5 kWh of planned usage at 16:00, when power costs 35.6p");
+        // Through the settings reader, a name of white space is none, so the same words.
+        UsageBoostDto blank = Dto("2026-12-03T16:00:00Z", "2026-12-03T18:00:00Z", 6);
+        blank.Name = "   ";
+        ChargeReason(UsageBoosts.Current([blank], Noon).ToArray())
+            .ShouldBe("Charging at 7.6p for your 6 kWh of planned usage at 16:00, when power costs 35.6p");
+    }
+
+    [TestMethod]
+    public void SeveralPlannedUsagesAtOnce_AreNamedTogether_AndStayReadable()
+    {
+        DateTimeOffset end = FourPmOnThe3rd.AddHours(2);
+
+        // Two named: both names, the sum.
+        ChargeReason(new UsageBoost(FourPmOnThe3rd, end, 6, "Oven"), new UsageBoost(FourPmOnThe3rd, end, 2, "Kettle"))
+            .ShouldBe("Charging at 7.6p for Kettle and Oven at 16:00 (8 kWh), when power costs 35.6p");
+        // Three named.
+        ChargeReason(new UsageBoost(FourPmOnThe3rd, end, 3, "Oven"), new UsageBoost(FourPmOnThe3rd, end, 2, "Kettle"), new UsageBoost(FourPmOnThe3rd, end, 1, "Iron"))
+            .ShouldBe("Charging at 7.6p for Iron, Kettle and Oven at 16:00 (6 kWh), when power costs 35.6p");
+        // Five named: the first two and a count.
+        ChargeReason(Enumerable.Range(1, 5).Select(i => new UsageBoost(FourPmOnThe3rd, end, 1, $"Item {i}")).ToArray())
+            .ShouldBe("Charging at 7.6p for Item 1, Item 2 and 3 more at 16:00 (5 kWh), when power costs 35.6p");
+        // One named, one not.
+        ChargeReason(new UsageBoost(FourPmOnThe3rd, end, 4, "Oven"), new UsageBoost(FourPmOnThe3rd, end, 2))
+            .ShouldBe("Charging at 7.6p for Oven and 1 other planned usage at 16:00 (6 kWh), when power costs 35.6p");
+        // Neither named: one total, in the owner's words.
+        ChargeReason(new UsageBoost(FourPmOnThe3rd, end, 4), new UsageBoost(FourPmOnThe3rd, end, 2))
+            .ShouldBe("Charging at 7.6p for your 6 kWh of planned usage at 16:00, when power costs 35.6p");
+    }
+
+    [TestMethod]
+    public void TheSelfUseReason_NamesThePlannedUsage_OrSaysPlannedUsage()
+    {
+        string Reason(params UsageBoost[] boosts)
+        {
+            List<AutoSlot> slots = Build(Noon, boosts, soc: 90, pastUse: QuietWeek);
+            AutoPlan plan = AutoPlanner.Plan(slots, new AutoBattery(20.4, 4.08, 5, 8, 3.68), 20.4 * 0.9, AutoAction.SelfUse, TimeZoneInfo.Utc);
+            return plan.Slots.First(s => s.Start == FourPm).Reason;
+        }
+
+        Reason(new UsageBoost(FourPm, SixPm, 4, "Oven")).ShouldBe("Self-use: the battery covers the house and Oven (4 kWh)");
+        Reason(new UsageBoost(FourPm, SixPm, 4)).ShouldBe("Self-use: the battery covers the house and your 4 kWh of planned usage");
+    }
+
+    [TestMethod]
+    public void TheNameIsReadFromTheSettings_Trimmed_AndCutAtTwentyCharacters()
+    {
+        UsageBoostDto named = Dto("2026-12-02T16:00:00Z", "2026-12-02T18:00:00Z", 4);
+        named.Name = "  Oven  ";
+        UsageBoostDto tooLong = Dto("2026-12-02T17:00:00Z", "2026-12-02T18:00:00Z", 1);
+        tooLong.Name = "Washing machine and tumble dryer";
+        UsageBoostDto none = Dto("2026-12-02T18:00:00Z", "2026-12-02T19:00:00Z", 1);
+
+        List<UsageBoost> current = UsageBoosts.Current([named, tooLong, none], Noon);
+
+        current.Select(b => b.Name).ShouldBe(["Oven", "Washing machine and", null]);
+        UsageBoostName.Normalize("12345678901234567890").ShouldBe("12345678901234567890");
+        UsageBoostName.Normalize("123456789012345678901").ShouldBe("12345678901234567890");
+        UsageBoostName.Normalize("").ShouldBeNull();
+        UsageBoostName.Normalize(null).ShouldBeNull();
+        // Twenty characters as a person counts them, with an emoji that is two UTF-16 units: kept whole, never split.
+        UsageBoostName.Normalize("Oven \U0001F525 for tea abcd").ShouldBe("Oven \U0001F525 for tea abcd");
+        UsageBoostName.Normalize(new string('a', 19) + "\U0001F525\U0001F525").ShouldBe(new string('a', 19) + "\U0001F525");
+    }
+
+    [TestMethod]
+    public void ARename_ChangesTheBoostsKey_SoThePlanIsMadeAgain()
+    {
+        UsageBoost oven = new(FourPm, SixPm, 4, "Oven");
+
+        UsageBoosts.Key([oven]).ShouldNotBe(UsageBoosts.Key([oven with { Name = "Grill" }]));
+        UsageBoosts.Key([oven]).ShouldNotBe(UsageBoosts.Key([oven with { Name = null }]));
+        UsageBoosts.Key([oven]).ShouldBe(UsageBoosts.Key([new UsageBoost(FourPm, SixPm, 4, "Oven")]));
     }
 
     [TestMethod]
@@ -308,8 +401,8 @@ public sealed class UsageBoostTests
         PlannedSlot[] holds = [.. boosted.Slots.Where(s => s.Start < boost.Start && s.Action == AutoAction.Hold)];
         holds.ShouldNotBeEmpty();
         // And it says why where it did it
-        holds.ShouldAllBe(s => s.Reason == "Keeping charge for your 6 kWh boost at 16:00, when power costs 35.6p");
-        plain.Slots.ShouldAllBe(s => !s.Reason.Contains("boost"));
+        holds.ShouldAllBe(s => s.Reason == "Keeping charge for your 6 kWh of planned usage at 16:00, when power costs 35.6p");
+        plain.Slots.ShouldAllBe(s => !s.Reason.Contains("planned usage"));
     }
 
     [TestMethod]
@@ -336,7 +429,7 @@ public sealed class UsageBoostTests
 
         AutoPlan plan = AutoPlanner.Plan(slots, new AutoBattery(20.4, 4.08, 5, 8, 3.68), 20.4 * 0.30, AutoAction.SelfUse, TimeZoneInfo.Utc);
 
-        plan.Slots.Where(s => s.Start < far.Start.AddHours(-24)).ShouldAllBe(s => !s.Reason.Contains("boost"));
+        plan.Slots.Where(s => s.Start < far.Start.AddHours(-24)).ShouldAllBe(s => !s.Reason.Contains("planned usage"));
         // But within the day before it, a charge or hold that is for it may say so.
         slots.Count(s => s.BoostKwh > 0).ShouldBe(4);
     }

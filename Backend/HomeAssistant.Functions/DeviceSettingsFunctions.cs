@@ -99,6 +99,9 @@ public class DeviceSettingsFunctions
 
             // A save never stores a boost that has already ended (the page leaves them out too, this covers any other client).
             UsageBoostRetention.DropEnded(dto, DateTimeOffset.UtcNow);
+
+            // A planned usage's name is trimmed, and cut to 20 characters if longer (owner, 2026-12-14): shortened, not refused.
+            UsageBoostRetention.NormalizeNames(dto);
             await _storageService.SaveSettingsAsync(houseId, dto);
             _logger.LogInformation("Successfully saved device settings for house {HouseId}", houseId);
 

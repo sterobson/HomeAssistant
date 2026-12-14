@@ -28,6 +28,33 @@ public static class UsageBoostRetention
         return settings.Battery.UsageBoosts.Count != before;
     }
 
+    /// <summary>
+    /// Tidies each entry's <c>Name</c> in place (owner, 2026-12-14, planned usage): trimmed, empty becomes none, and one over
+    /// <see cref="HomeAssistant.Shared.UsageBoostName.MaxLength"/> characters is cut to that length, never refused, so a save cannot fail over a name.
+    /// Entries are otherwise untouched (the name rides through <see cref="DropEnded"/> on the entries it keeps). Returns true when a
+    /// name changed.
+    /// </summary>
+    public static bool NormalizeNames(DeviceSettingsDto settings)
+    {
+        bool changed = false;
+        foreach (UsageBoostDto boost in settings.Battery?.UsageBoosts ?? [])
+        {
+            if (boost == null)
+            {
+                continue;
+            }
+
+            string? tidy = HomeAssistant.Shared.UsageBoostName.Normalize(boost.Name);
+            if (tidy != boost.Name)
+            {
+                boost.Name = tidy;
+                changed = true;
+            }
+        }
+
+        return changed;
+    }
+
     private static bool IsStillToCome(UsageBoostDto boost, DateTimeOffset now) =>
         DateTimeOffset.TryParse(boost.End, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTimeOffset end)
         && end > now;
