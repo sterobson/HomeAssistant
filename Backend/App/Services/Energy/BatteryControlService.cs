@@ -148,8 +148,12 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     /// <summary>Decides whether the charger's current can be believed at all: not when it has gone quiet, nor when the meter does not show it (<see cref="CarReadingGuard"/>, 2026-12-06).</summary>
     private readonly CarReadingGuard _carGuard = new();
 
-    /// <summary>Whether, on the last pass, a plugged-in car's charger followed surplus (so the plans were told a forced export would go into the car).</summary>
+    /// <summary>Whether, on the last pass, a plugged-in car's charger followed surplus, or Auto exports were held off for one that did not reach the grid (so the plans were told an export would not count).</summary>
     private bool _previousCarAbsorbsExport;
+
+    /// <summary>Notices a forced export that goes into the house and not the grid, and holds Auto exports off (<see cref="ExportDiversionGuard"/>, 2026-12-14).</summary>
+    private readonly ExportDiversionGuard _exportGuard = new();
+    private IDisposable? _exportGuardWake;
 
     /// <summary>The "Never below" charge is under way (<see cref="NeverBelowGuard"/>): it carries on until the charge is back up to the zone's target.</summary>
     private bool _neverBelowCharging;
@@ -757,7 +761,8 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             ScheduleCarDamperWake(Soonest(_carDamper.ChangesIn, carReading.CheckAgainIn));
 
             // Whether a forced export would go into the car (plugged in, charger following surplus), read live on every pass, never kept.
-            bool carAbsorbsExport = ReadCarAbsorbsExport();
+            // With the charger quiet this is what Home Assistant still holds, not "no car" (2026-12-14).
+            bool carAbsorbsExport = ReadCarAbsorbsExport(out bool carFromQuietCharger);
 
             DateTime now = _timeProvider.GetLocalNow().DateTime;
             int currentMinutes = now.Hour * 60 + now.Minute;
@@ -768,6 +773,26 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                 ? BatteryState.ForceDischarging
                 : inverterMode;
             ReportInverterLock();
+
+            // An export that does not reach the grid (2026-12-14): whatever is taking it (a charger following surplus that the guard above
+            // did not see, a load that started, ...), Auto exports are held off for a while. Only Auto's are stopped, below; the others are
+            // logged and recorded. What was being sent is the trimmed power, else the inverter's export limit; nothing unknown is judged.
+            DateTimeOffset exportGuardAt = _timeProvider.GetUtcNow();
+            ExportDiversionVerdict diversion = _exportGuard.Observe(exportGuardAt, currentHomeBatteryState == BatteryState.ForceDischarging,
+                _trimmedExportW is { } trimmedW ? trimmedW : _homeBattery.MaximumExportRateW > 0 ? _homeBattery.MaximumExportRateW : null, _homeBattery.LivePower);
+            if (diversion.Tripped)
+            {
+                _logger.LogWarning(
+                    "The battery's export is not reaching the grid: {Export} W reached it of the {Sent} W sent, while the house load rose from {Baseline} W to {Load} W. Something is taking it (a car charger following surplus?). Auto exports are held off until {Until:HH:mm}",
+                    diversion.ExportW?.ToString("F0"), diversion.SentW?.ToString("F0"), diversion.BaselineW?.ToString("F0"), diversion.LoadW?.ToString("F0"),
+                    TimeZoneInfo.ConvertTime(diversion.BlockedUntil ?? exportGuardAt, _timeProvider.LocalTimeZone));
+            }
+
+            bool exportPaused = diversion.Blocked;
+            ScheduleExportGuardWake(diversion.CheckAgainIn);
+
+            // What the plans are told: no forced export while the car would take it, nor while an export is being held off after one that did not reach the grid.
+            bool exportsBlocked = carAbsorbsExport || exportPaused;
 
             // Set the battery's max charging current, which is 50A minus whatever the car is drawing
             double hypervoltCurrent = carReading.Amps ?? 0;
@@ -903,18 +928,18 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             if (isAuto && homeBatteryChargePct.HasValue)
             {
                 autoSlot = await GetAutoSlotAsync(activeZone!, resolvedZones, defaultZone, homeBatteryChargePct.Value, currentHomeBatteryState,
-                    isCarCharging, carAbsorbsExport,
-                    force: _forceRePlan || _forceAutoPlan || isCarCharging != _previousIsCarCharging || carAbsorbsExport != _previousCarAbsorbsExport);
-                if (autoSlot != null && carAbsorbsExport && autoSlot.Action is AutoAction.Export or AutoAction.FeedIn)
+                    isCarCharging, exportsBlocked,
+                    force: _forceRePlan || _forceAutoPlan || isCarCharging != _previousIsCarCharging || exportsBlocked != _previousCarAbsorbsExport);
+                if (autoSlot != null && exportsBlocked && autoSlot.Action is AutoAction.Export or AutoAction.FeedIn)
                 {
                     // The same rule the plan follows, as a guard for a plan made before the car was plugged in or put in Super Eco (it may be a
                     // minute old): a forced export would be read as surplus by the charger and go into the car, which starts it, which stops
                     // the export, round and round (2026-12-04). A VPP export event is laid over this below and stands: the car is paused instead.
-                    _logger.LogDebug("Not exporting: the car is plugged in and its charger follows surplus ({Reason})", autoSlot.Reason);
+                    _logger.LogDebug("Not exporting: {Why} ({Reason})", exportPaused ? "the last export did not reach the grid" : "the car is plugged in and its charger follows surplus", autoSlot.Reason);
                     autoSlot = autoSlot with
                     {
                         Action = AutoAction.SelfUse,
-                        Reason = "Self-use: the car is plugged in and its charger follows surplus, so an export would go into the car, not the grid",
+                        Reason = exportPaused ? DescribeExportPaused(diversion) : DescribeCarAbsorbs(carFromQuietCharger),
                     };
                 }
 
@@ -1007,6 +1032,18 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             desiredHomeBatteryState = applied.State;
             ScheduleOverrideWake(overrides, overrideNow);
 
+            // An export that went into the house but is not Auto's to stop (a VPP export event, the owner's discharge boost, a manual export
+            // zone): it carries on, and the record and the log say what was seen. Auto exports are held off either way.
+            string? exportDiversionNote = null;
+            if (diversion.Tripped && desiredHomeBatteryState == BatteryState.ForceDischarging)
+            {
+                string keptBy = vppPlan.Action == VppPlanAction.Discharge ? "a VPP export event"
+                    : overrideEffect.Mode is { Kind: BatteryOverrideKind.Discharge } ? "a battery boost to discharge"
+                    : "a battery rule to export";
+                exportDiversionNote = $"only {diversion.ExportW / 1000.0:0.##} kW of the {diversion.SentW / 1000.0:0.##} kW export reached the grid and the house load is {diversion.LoadW / 1000.0:0.##} kW, so something follows surplus; the export carries on because of {keptBy}";
+                _logger.LogWarning("The export carries on although it is not reaching the grid, because of {KeptBy}; Auto exports are held off", keptBy);
+            }
+
             // The car's charging is paused for an export event, and put back after it (owner, 2026-12-03). On every pass, whatever else this
             // pass does, so a pause is always lifted; it awaits only the decision, never the switch command.
             string? carPauseNote = await UpdateCarPauseAsync(vppPlan, homeBatteryChargePct, isCarCharging, overrideEffect);
@@ -1048,7 +1085,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                 ScheduleWriteGuardWake(passAt + BatteryWriteGuard.ReadBackAfter, passAt);
                 RecordDecision(desiredHomeBatteryState, zoneDesiredState, vppPlan, activeZone, zoneOwnTargetPercent,
                     effectiveTargetPercent, homeBatteryChargePct, isCarCharging, autoSlot, overrideReason, feedInGateReason, carPauseNote, neverBelowReason, carReading.Note,
-                    powerDownNote, _trimmedExportW);
+                    powerDownNote, _trimmedExportW, exportDiversionNote);
                 _overrideDecisionKey = overrideKey;
                 _powerDownDecisionKey = powerDownKey;
 
@@ -1081,21 +1118,22 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                 );
             }
 
-            else if (overrideChanged || powerDownChanged || trimChanged)
+            else if (overrideChanged || powerDownChanged || trimChanged || exportDiversionNote != null)
             {
                 // An override started, changed or ended without the commanded state changing (a "don't export" over self-use,
                 // a hold while the car had already stopped the battery, a cancel that leaves things as they were), or a trimmed
-                // export started or ended over self-use: the strip still needs its row, so record it. No mode is sent.
+                // export started or ended over self-use, or an export that goes into the house carries on: the strip still needs
+                // its row, so record it. No mode is sent.
                 RecordDecision(desiredHomeBatteryState, zoneDesiredState, vppPlan, activeZone, zoneOwnTargetPercent,
                     effectiveTargetPercent, homeBatteryChargePct, isCarCharging, autoSlot, overrideReason, feedInGateReason, carPauseNote, neverBelowReason, carReading.Note,
-                    powerDownNote, _trimmedExportW);
+                    powerDownNote, _trimmedExportW, exportDiversionNote);
                 _overrideDecisionKey = overrideKey;
                 _powerDownDecisionKey = powerDownKey;
             }
 
             // The 7-day projection goes last, once the battery has been told what to do: it must never delay that.
-            await UpdateProjectionAsync(resolvedZones, defaultZone, activeZone, homeBatteryChargePct, desiredHomeBatteryState, isCarCharging, carAbsorbsExport,
-                force: _forceProjection || isCarCharging != _previousIsCarCharging || carAbsorbsExport != _previousCarAbsorbsExport);
+            await UpdateProjectionAsync(resolvedZones, defaultZone, activeZone, homeBatteryChargePct, desiredHomeBatteryState, isCarCharging, exportsBlocked,
+                force: _forceProjection || isCarCharging != _previousIsCarCharging || exportsBlocked != _previousCarAbsorbsExport);
             _forceProjection = false;
             _forceRePlan = false;
             _forceAutoPlan = false;
@@ -1108,7 +1146,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
 
             _previousHomeBatteryChargePct = homeBatteryChargePct;
             _previousIsCarCharging = isCarCharging;
-            _previousCarAbsorbsExport = carAbsorbsExport;
+            _previousCarAbsorbsExport = exportsBlocked;
             _previousUnitPriceRate = currentUnitPriceRate;
             _previousBatteryState = desiredHomeBatteryState;
             _previousActiveZoneRuleId = activeZoneRuleId;
@@ -1317,17 +1355,79 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     /// True when the car is plugged in and its charger follows surplus (Hypervolt Eco or Super Eco), so a forced export would go into the
     /// car. Read live from the charger on every call; unreadable or absent means false, and the battery then behaves as it always did.
     /// </summary>
-    private bool ReadCarAbsorbsExport()
+    private bool ReadCarAbsorbsExport() => ReadCarAbsorbsExport(out _);
+
+    /// <summary>
+    /// <b>While the charger has gone quiet this uses what Home Assistant still holds</b> (<see cref="ICarCharger.LastKnownIsPluggedIn"/> and
+    /// <see cref="ICarCharger.LastKnownChargeMode"/>), not null: on 2026-12-14 "stale = unknown = no car" let the plan force-export into a
+    /// plugged-in Super Eco car whose charger had stopped reporting 30 minutes earlier, and 7 kWh went into the car. A plug state and a mode
+    /// change rarely, so the last ones are the best answer; the cost of being wrong (the car was unplugged since) is the exports of a day
+    /// held back as self-use, which the log and the decision record say. The charging current's claim is handled apart, by <see cref="CarReadingGuard"/>.
+    /// </summary>
+    /// <param name="fromQuietCharger">True when the answer depends on a value the charger has not confirmed lately (it reads null live).</param>
+    private bool ReadCarAbsorbsExport(out bool fromQuietCharger)
     {
+        fromQuietCharger = false;
         try
         {
-            return CarSurplusMode.AbsorbsExport(_carCharger.IsPluggedIn, _carCharger.ChargeMode);
+            bool? livePlugged = _carCharger.IsPluggedIn;
+            string? liveMode = _carCharger.ChargeMode;
+            bool? plugged = livePlugged ?? _carCharger.LastKnownIsPluggedIn;
+            string? mode = string.IsNullOrWhiteSpace(liveMode) ? _carCharger.LastKnownChargeMode : liveMode;
+            bool absorbs = CarSurplusMode.AbsorbsExport(plugged, mode);
+            fromQuietCharger = absorbs && (livePlugged == null || string.IsNullOrWhiteSpace(liveMode));
+            return absorbs;
         }
         catch (Exception ex)
         {
             _logger.LogDebug(ex, "Could not read whether the car is plugged in and in a surplus mode");
             return false;
         }
+    }
+
+    /// <summary>The plan's reason while Auto exports are held off after one that went into the house, with what was read and when the hold-off ends.</summary>
+    private string DescribeExportPaused(ExportDiversionVerdict verdict)
+    {
+        string until = verdict.BlockedUntil is { } end ? FormatLocalTime(end) : "later";
+        string at = verdict.TrippedAt is { } when ? FormatLocalTime(when) : "earlier";
+        return $"Self-use: the export went into the house ({verdict.LoadW / 1000.0:0.##} kW load), not the grid ({verdict.ExportW / 1000.0:0.##} kW of the {verdict.SentW / 1000.0:0.##} kW sent reached it at {at}); something follows surplus. Exports are held off until {until}";
+    }
+
+    /// <summary>The plan's reason when the car would take an export; with a quiet charger it says whose word that is.</summary>
+    private string DescribeCarAbsorbs(bool fromQuietCharger)
+    {
+        string reason = "Self-use: the car is plugged in and its charger follows surplus, so an export would go into the car, not the grid";
+        if (!fromQuietCharger)
+        {
+            return reason;
+        }
+
+        DateTimeOffset? since = _carCharger.LastReportedAt;
+        return $"{reason} (the car charger has not reported{(since.HasValue ? $" since {FormatLocalTime(since.Value)}" : string.Empty)}, so its last known plug state and mode are used)";
+    }
+
+    /// <summary>Another pass while a forced export is in force (a car that starts charging from it sends nothing to wake the controller), and when a hold-off ends.</summary>
+    private void ScheduleExportGuardWake(TimeSpan? after)
+    {
+        _exportGuardWake?.Dispose();
+        _exportGuardWake = null;
+        if (after == null)
+        {
+            return;
+        }
+
+        _exportGuardWake = _scheduler.Schedule(after.Value, async () =>
+        {
+            if (_shutdownService.ShutdownToken.IsCancellationRequested) return;
+            try
+            {
+                await SetBatteryState("checking the export reaches the grid");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error checking that the export reaches the grid");
+            }
+        });
     }
 
     private string FormatLocalTime(DateTimeOffset at) => TimeZoneInfo.ConvertTime(at, _timeProvider.LocalTimeZone).ToString("HH:mm", CultureInfo.InvariantCulture);
@@ -1895,7 +1995,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     private void RecordDecision(BatteryState state, BatteryState zoneState, VppPlan plan, ResolvedZone? activeZone,
         double zoneOwnTargetPercent, double effectiveTargetPercent, double? soc, bool isCarCharging, PlannedSlot? autoSlot,
         string? overrideReason = null, string? feedInGateReason = null, string? carPauseNote = null, string? neverBelowReason = null,
-        string? carReadingNote = null, PowerDownNote? powerDownNote = null, int? trimmedExportW = null)
+        string? carReadingNote = null, PowerDownNote? powerDownNote = null, int? trimmedExportW = null, string? exportDiversionNote = null)
     {
         bool vppHeldAnExportZone = activeZone?.Action == BatteryZoneAction.Export && effectiveTargetPercent > zoneOwnTargetPercent
             && soc > zoneOwnTargetPercent && state != BatteryState.ForceDischarging;
@@ -1961,6 +2061,11 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
         {
             // A reading that is old or that the meter contradicts is being ignored: the record says so, whatever else decided.
             reason = $"{reason} ({carReadingNote})";
+        }
+
+        if (exportDiversionNote != null)
+        {
+            reason = $"{reason} ({exportDiversionNote})";
         }
 
         BatteryDecisionDto decision = new()

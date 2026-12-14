@@ -209,15 +209,24 @@ internal class HypervoltPro3 : ICarCharger, ICarChargerControl, IDisposable
     internal string? ModeEntityId =>
         _configuredModeId ?? (_ha.GetState(FallbackModeEntityId) != null ? FallbackModeEntityId : null);
 
-    // The three below read null while the charger has gone quiet: an offline Hypervolt keeps every entity at its last value (2026-12-06), and
-    // their own timestamps prove nothing (a plug and a mode may not change for days). Null is what CarSurplusMode and VppCarPause already
-    // take as unknown: no export held back for a car that may be unplugged, and no "off" sent to a charger that cannot hear it.
-    public bool? IsPluggedIn
+    // IsPluggedIn, ChargeMode and IsSwitchOn read null while the charger has gone quiet: an offline Hypervolt keeps every entity at its last
+    // value (2026-12-06), and their own timestamps prove nothing (a plug and a mode may not change for days). Null is "unknown" to
+    // HappyHourService (no car energy counted in a forecast) and VppCarPause (no "off" sent to a charger that cannot hear it, and no pause
+    // claimed on a switch that cannot be read back). CarSurplusMode's caller does NOT use these two while stale: it reads LastKnown* below,
+    // since for it "unknown" meant "no car" and let a diverted export through on 2026-12-14.
+    public bool? IsPluggedIn => IsStale ? null : LastKnownIsPluggedIn;
+
+    public string? ChargeMode => IsStale ? null : LastKnownChargeMode;
+
+    // These two ignore staleness on purpose: they are what Home Assistant still holds, which for a plug state and a mode (they may not change
+    // for days) is the best answer there is. The export guard uses them, because "stale = unknown = no car" let a forced export drain 7 kWh
+    // into a car on 2026-12-14 (gotcha 68). Anything else that acts on the charger itself (the VPP pause) keeps the stale-is-null reading above.
+    public bool? LastKnownIsPluggedIn
     {
         get
         {
             string? id = PluggedEntityId;
-            return id == null || IsStale ? null : _ha.GetState(id)?.State switch
+            return id == null ? null : _ha.GetState(id)?.State switch
             {
                 "on" => true,
                 "off" => false,
@@ -226,12 +235,12 @@ internal class HypervoltPro3 : ICarCharger, ICarChargerControl, IDisposable
         }
     }
 
-    public string? ChargeMode
+    public string? LastKnownChargeMode
     {
         get
         {
             string? id = ModeEntityId;
-            string? state = id == null || IsStale ? null : _ha.GetState(id)?.State;
+            string? state = id == null ? null : _ha.GetState(id)?.State;
             return state is null or "unavailable" or "unknown" ? null : state;
         }
     }
