@@ -799,15 +799,17 @@ within 10 s of the plug being switched on (changed 2026-11-06; the condition was
 not yet seen on the real plug). Whether that 5 W was a start-up spike or a stale value is not known. The same
 class of click on the C# side is `SonoffMultiButton` (double, triple, hold; one instance per button), not yet used.
 **Button 3** (`automation.den_multibutton_christmas_tree`, owner, 2026-11-28): single click toggles `switch.christmas_tree`.
-The NetDaemon app (`DiningRoomLight.cs`) keeps the dining bookshelf plug and the Lego village in step with the tree, so
-they follow it, as with the two SNZB-01P Christmas buttons. Button 4 is unused.
+**The Christmas tree is independent of the dining bookshelf and the Lego village since 2026-12-14** (owner): the NetDaemon
+app no longer keeps them in step with it, and its late-night check never switches the tree. The app switches the tree only
+from its own SNZB-01P Christmas button (single press toggles the plug; double and long presses do nothing, `DiningRoomLight.cs`).
+Button 4 is unused.
 **The Christmas tree is in the den for Christmas 2026** (owner, 2026-11-28), next to the tall lamp. Its plug (TP-Link HS100)
 was moved to HA's Games Room area (the den) that day, and the 3D view's `DEVICE_SPOTS` puts it in the den too (the old
 living room spot is in a comment there). Move both back if it returns to the living room. The SNZB-01P button is still
 named "Living Room - Christmas Tree - Button".
 **It goes off with the tall lamp** (`automation.christmas_tree_off_with_den_tall_lamp`, owner, 2026-11-28): when
-`light.den_tall_lamp` goes from on to off, `switch.christmas_tree` is switched off, and the app takes the bookshelf and
-Lego village off with it. Only on to off counts, not the lamp going unavailable. The tall lamp also goes off with the
+`light.den_tall_lamp` goes from on to off, `switch.christmas_tree` is switched off. (Until 2026-12-14 the app also took the
+bookshelf and Lego village off with it; it no longer does.) Only on to off counts, not the lamp going unavailable. The tall lamp also goes off with the
 sideboard lamp and on a button 2 restart, so those switch the tree off too. Nothing turns the tree on with the lamp.
 **The tall lamp comes on white whatever its last colour** (owner, 2026-11-06,
 `automation.den_tall_lamp_default_white_on_power_on`): whenever `light.den_tall_lamp` goes from off or unavailable to on,
