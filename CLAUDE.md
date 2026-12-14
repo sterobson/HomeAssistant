@@ -787,6 +787,38 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   `IsSwitchOn` read null while the charger is quiet, which `CarSurplusMode` and `VppCarPause` already take as unknown. A planned-dispatch car slot does not depend on the charger and still holds.
   **Limits:** a stale hold lasts through any sustained load over about 2.1 kW from the moment the car stops; an app restart (a deploy) during a stale but charging spell loses the meter latch and releases the battery into the car; a coincidental 30 s of matching load would latch the meter on a house whose car is not behind it. **Unproven:** whether Octopus billed 13:30-16:00 on 6 Dec at 7.6p; the thresholds are from one charger and ten days; what `LastUpdated` shows after a HA restart with the charger offline; `ReadCarKwhAsync` still integrates the frozen current (about 6 kWh of phantom car on 6 Dec).
   **Deploy order:** the NetDaemon app only (no DTO changed).
+- **A quiet car charger no longer means "no car", and an export that never reaches the grid is stopped** (owner approved both, 2026-12-14; built, tested with
+  fakes, committed on `claude/export-into-car-fix-0fe963`, **not deployed**, never tried on the real charger or inverter; HOME-ASSISTANT.md gotcha 68).
+  On 2026-12-14 the plan force-exported 85% into a plugged-in Super Eco car: the charger had been silent since 13:47, `IsPluggedIn` and `ChargeMode` read null,
+  `CarSurplusMode` took null for "no car", and about 7 kWh (85% to 39%) went into the car for a planned 2.4 kWh export. Two fixes:
+  1. **The export guard reads what Home Assistant still holds.** `ICarCharger.LastKnownIsPluggedIn` / `LastKnownChargeMode` are the entities' states whether or not the
+     charger is reporting (null only when missing, unknown or unavailable); `BatteryControlService.ReadCarAbsorbsExport` uses the live reads and falls back to these, so
+     `carAbsorbsExport` (the plan's `AutoPlanRequest.CarAbsorbsExport` and the controller's swap to self-use) is true for a quiet charger whose last state is plugged in
+     in Eco or Super Eco. The swap's reason then says "the car charger has not reported since 13:47, so its last known plug state and mode are used". A house with neither
+     entity reads null from both and behaves exactly as before. **The charging-current claim is untouched** (`CarReadingGuard` still decides whether the current is believed).
+     **What else reads these, and what was chosen:** `CarSurplusMode` is pure and unchanged (its callers choose the inputs). `HappyHourService` (`IsPluggedIn == true`, a forecast of
+     how much free import a booked hour is worth) keeps the stale-null: a car it cannot confirm is plugged in is not counted, so a free hour is not booked for energy that may not
+     be wanted. `CarChargerVppPause` (`IsSwitchOn`) keeps the stale-null: a "turn off" to an offline charger cannot be heard and its read-back cannot be trusted, so it would neither
+     have paused the car on 2026-12-14 nor should it claim to; the VPP export event is therefore the one case where a quiet charger can still take an export (fix 2 records it).
+     **Limit:** a charger whose entities read `unavailable` (an integration reloaded while the charger is offline) is still null, so unknown still means no car there; and a car
+     unplugged while the charger is quiet is still taken as plugged until the charger reports, which costs only exports held back as self-use.
+  2. **An export that does not reach the grid is stopped** ([ExportDiversionGuard](Backend/App/Services/Energy/ExportDiversionGuard.cs), pure; `ExportDiversionTests`). Each pass
+     `BatteryControlService` gives it whether the battery is force-discharging (the inverter's mode, or a trimmed remote-control export), what was being sent (the trimmed power, else the live
+     export limit) and `IHomeBattery.LivePower`. The house load comes from `FeedInGate.HouseLoadW` and the baseline is the load of the last pass before the export began (not older than
+     15 minutes). It trips when the export has been in force **60 s** (the Hypervolt took 8-43 s to start, gotcha 59), the grid export is **under half** of what was sent, and the load is
+     **2 kW or more above the baseline**, with both holding for **15 s**: one reading is not a diversion. Then, for an **Auto** export only (including the Power Down's full-limit one and
+     a trimmed one, whose remote control is stopped by the same pass): self-use, Auto exports held off **60 minutes** (doubling to a cap of 4 hours for a trip within 12 hours of the
+     last), a warning once, the plans told no export counts (`CarAbsorbsExport` is set while held, so the plan does not count on one and re-plans when the hold ends), and the decision
+     reason "Self-use: the export went into the house (7.46 kW load), not the grid (0.55 kW of the 3.68 kW sent reached it at 16:18); something follows surplus. Exports are held off
+     until 17:18". **A manual export zone, an owner's discharge boost and a VPP export event keep exporting**; the trip is still logged (warning) and recorded in the decision
+     ("...carries on because of a VPP export event"). **Unknown never judges:** no live reading, no export limit, no baseline, or a limit under 1 kW means no trip. Checked against the
+     incident's numbers in `TheIncident_TheExportIsStoppedMinutesIn_...` (it stops about 80 s after the export begins; the real one ran for an hour), and a trimmed Power Down export in `ATrimmedPowerDownExport_...` (stopped, remote control disabled, no Force Discharge sent). **Limits:** the baseline is the last
+     pass before the export, so a car already drawing then (or still drawing after a trip) hides a second diversion; a real household load over about 5.5 kW with the export limit
+     3.68 kW and the inverter's 8 kW also trips it (the export it stops would have mostly displaced import, so little is lost); the 60 s, half and 2 kW are chosen, not fitted to more than
+     this one incident. **`SolaxRemoteExport`'s own 45 s check does not cover this:** it reads "grid under half the trimmed power on two looks" as "the inverter did not take the
+     remote control" and falls back to the ordinary full-limit Force Discharge for 30 minutes, which a car following surplus diverts just the same; with this guard the diverted trimmed
+     export is stopped to self-use at the pass that trips.
+  **Deploy order:** the NetDaemon app only (`ICarCharger` gains two members; no DTO changed).
 - **An Auto zone has a "Target %" and a "Never below %"** (owner, 2026-12-04: "Target % will default to 20%, Never below % will default to 15%. If the battery
   gets below that then it will import to charge it"; built, tested with fakes, **not deployed**, never run on a real inverter). *Target* is the existing
   `targetPercent` (its label changed from "Keep at least"; **since later that day it is the plan's soft aim, not its floor: see "The target is soft" below**). *Never below* is new: `BatteryZoneRule.NeverBelowPercent` on each Auto zone

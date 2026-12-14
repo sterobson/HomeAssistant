@@ -359,6 +359,37 @@ public sealed class ExportDiversionTests
         (await WaitFor(() => PostedReason(zoned, r => r.Contains("carries on because of a battery rule to export")) != null)).ShouldBeTrue();
     }
 
+    [TestMethod]
+    public async Task ATrimmedPowerDownExport_ThatGoesIntoTheHouse_IsStopped_AndTheRemoteControlWithIt()
+    {
+        // 17:00 on 8 December has had a Power Down the day before, so the export is held at the limit less 250 W (3430 W) by remote control.
+        DateTimeOffset five = TrimmedExportControlTests.Five;
+        (CarLoopControlTests.Rig rig, FakeRemoteControl fake) = TrimmedExportControlTests.Make(five);
+        rig.PlanSays(AutoAction.SelfUse);
+        rig.Live = Quiet;
+        await rig.PassAtAsync(five.AddMinutes(-1));
+
+        rig.PlanSays(AutoAction.Export);
+        await rig.PassAtAsync(five);
+        fake.State(FakeRemoteControl.Mode).ShouldBe(FakeRemoteControl.GridControl);
+        rig.Sent.ShouldBeEmpty("the inverter stays in self-use underneath");
+
+        LivePowerReading trimmed = new(0, -(450 + 3430), 0, 3430);
+        rig.Live = trimmed;
+        await rig.PassAtAsync(five.AddSeconds(10));
+        rig.Live = new LivePowerReading(0, -(7460 + 545), 0, 545);
+        await rig.PassAtAsync(five.AddSeconds(40));
+        await rig.PassAtAsync(five.AddSeconds(75));
+        await rig.PassAtAsync(five.AddSeconds(85));
+        fake.State(FakeRemoteControl.Mode).ShouldBe(FakeRemoteControl.GridControl, "not yet 15 s over the line");
+
+        await rig.PassAtAsync(five.AddSeconds(95));
+        await rig.PassAtAsync(five.AddSeconds(130));
+        fake.State(FakeRemoteControl.Mode).ShouldBe("Disabled");
+        rig.Sent.ShouldBeEmpty("self-use all along: nothing was ever force-discharging, and the stop must not start one");
+        (await WaitFor(() => PostedReason(rig, r => r.Contains("the export went into the house")) != null)).ShouldBeTrue();
+    }
+
     // ===================================================================================================================
     // Fix 1: a quiet charger's last known plug state and mode
     // ===================================================================================================================
