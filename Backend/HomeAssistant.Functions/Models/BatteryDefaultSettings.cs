@@ -44,9 +44,12 @@ public static class BatteryDefaultSettings
         return null;
     }
 
-    /// <summary>True when a save carries neither field, as one from an older page does.</summary>
-    public static bool IsOmitted(BatteryZoneRulesDto dto) => dto.DefaultBehaviour == null && dto.DefaultAutoMinPercent == null && dto.DefaultAutoNeverBelowPercent == null
-        && dto.DefaultAutoMaxPercent == null;
+    /// <summary>
+    /// True when a save leaves any of the fields out, as one from an older page does (a page from before "Aim no higher than" sends the
+    /// others but not that one, so each field is kept from what is stored on its own: <see cref="CopyStored"/> fills only the missing ones).
+    /// </summary>
+    public static bool IsOmitted(BatteryZoneRulesDto dto) => dto.DefaultBehaviour == null || dto.DefaultAutoMinPercent == null || dto.DefaultAutoNeverBelowPercent == null
+        || dto.DefaultAutoMaxPercent == null;
 
     /// <summary>Fills the omitted fields of <paramref name="incoming"/> from what is stored (nothing stored: leaves them unset).</summary>
     public static void CopyStored(BatteryZoneRulesDto? stored, BatteryZoneRulesDto incoming)

@@ -480,6 +480,20 @@ public static class AutoPlanner
             int level = Math.Clamp((int)Math.Round(socNow / StepKwh), 0, levels - 1);
             AutoAction action = Actions[choice[t, level, previous]];
             Outcome o = Simulate(slots[t], battery, socNow, action, rebuyPence, arbitrageOk[t], eveningPence[t], belowTargetPence: belowTargetPence);
+
+            // A "charge" under an "Aim no higher than" cap that buys nothing (the sun alone takes the battery to the cap) is self-use. The
+            // DP picks it only to avoid the cost of changing action, but a controller that followed it would force-charge from the grid to
+            // the cap whenever the sun came in under the forecast.
+            if (action == AutoAction.Charge && slots[t].AimCapped)
+            {
+                double net = (slots[t].SolarKwh * battery.SolarMargin) - ((slots[t].LoadKwh * battery.LoadMargin) + slots[t].ReserveKwh);
+                double fromGrid = Math.Max(0, (o.SocEnd - o.SocStart) / battery.ChargeEfficiency - Math.Max(0, net));
+                if (fromGrid <= AimToleranceKwh)
+                {
+                    action = AutoAction.SelfUse;
+                }
+            }
+
             outcomes.Add(o);
             chosen.Add(action);
             total += o.CostPence;

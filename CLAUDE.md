@@ -888,14 +888,23 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
     | Owner, Intelligent Go (274 days) | 100 | £646.56 | | 277.6 kWh | 260 | 5378 | 0.0 kWh |
     | | 95 | £591.30 | -£55.27 | 264.0 kWh | 194 | 3847 | 0.0 kWh |
     | Second house, Flux (272 days) | 100 | £708.41 | | 0.0 kWh | 235 | 1966 | 245.3 kWh |
-    | | 95 | £689.63 | -£18.79 | 0.0 kWh | 223 | 1772 | 399.0 kWh |
+    | | 95 | £690.83 | -£17.58 | 0.0 kWh | 222 | 1761 | 309.9 kWh |
 
-    **Reading it:** 95 costs income in the replay on both houses, so it is a price for headroom, not a saving. The owner's -£55.27 comes with 66 fewer
-    battery cycles (about 1,350 kWh less discharged; at the 3.5-9p wear estimate, which the planner does not count, that is roughly £47 to £121) and 13.6 kWh
-    less solar lost. Kevin's replay loses no solar even at 100, so it cannot show the benefit he wants (more sun than forecast fitting in): it only shows
-    the cost, -£18.79, of which -£13.42 on dull days, and 154 kWh more charged above the cheapest rate (more of his charging moves to the dearer rates; the
-    cause was not traced, so this is a reading of the figure, not a finding). **Not replayed:** January and February, the car, VPP events, and any day where the sun beats
-    its forecast by more than the replay's own errors (the thing the level is for). The owner's call whether 95 is worth it.
+    **Reading it:** 95 costs income in the replay on both houses, so it is a price for headroom, not a saving; whether it is worth it is the owner's call.
+    - *Owner (-£55.27):* imports fall by 1,531 kWh and cycles by 66 (about 1,350 kWh less discharged; at the 3.5-9p wear estimate, which the planner
+      does not count, roughly £47 to £121), and 13.6 kWh less solar is lost. On sunny days the cap removes most of the night charge, so the sun is stored
+      instead of exported at 12p, which is a loss: -£21.79 on the sunniest third. The -£19.89 on the dullest third was **not traced** (a plan trimmed
+      against a forecast that overshoots, then buying the shortfall at 35.6p, is the likely reading, not a finding).
+    - *Second house (-£17.58):* its replay loses no solar even at 100, so it cannot show the benefit Kevin wants (more sun than forecast fitting in), only
+      the cost, mostly on dull days (-£12.35). Kevin's Flux plan **charges 65 kWh more above the cheapest rate** (310 against 245 kWh): the level trades
+      15.5p night energy for dearer day energy on days when the forecast sun is not enough, a design cost of the level, not a fault.
+    - *A fault the first replay found and this fixed:* the DP picked "charge" in aim-capped midday slots that bought nothing (the cap equalled the sun's
+      own path; it avoided the cost of changing action), which the controller would have turned into a grid fill at 25.6p whenever the sun came in under
+      forecast. Such a slot is now labelled self-use (`PlanPrepared`'s walk forward); the Flux test asserts no charge outside 02:00-05:00. The Kevin figure
+      above is after that (first run: £689.63, 399 kWh).
+    - **Not replayed:** January and February, the car, VPP events, and days where the sun beats its forecast by more than the replay's own errors (the
+      thing the level is for). **Run time:** a plan with a level makes up to 7 DP runs (one, then up to 6 capped passes) against one; not measured on the
+      7-day projection (360 slots took about 1 s in a Debug test before, so a few seconds every 15 minutes, off the control path, is the expectation).
   - **Tests:** `AimNoHigherTests` (18: a sunny day's overnight charge cut so the peak is at the level and no solar wasted, the reasons, a dull day not
     cut, forecast sun alone over the level leaves the plan unchanged, 100 identical, a VPP event day still charging for it, a rule and a Happy Hour left
     alone, Flux's night charge cut with nothing bought at the dearer rates, two days each on their own, the settings and mapper, the projection's zone,

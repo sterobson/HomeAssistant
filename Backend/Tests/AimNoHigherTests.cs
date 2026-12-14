@@ -163,7 +163,7 @@ public sealed class AimNoHigherTests
 
         Peak(without).ShouldBeGreaterThan(12.2, "the premise");
         Peak(with).ShouldBeLessThanOrEqualTo(12.2);
-        with.Slots.Where(s => s.Action == AutoAction.Charge && s.ImportKwh > 1.0).ShouldAllBe(s => s.Start.Hour >= 2 && s.Start.Hour < 5, "it does not buy at 25.6p to make up for the 15.5p it gave up");
+        with.Slots.Where(s => s.Action == AutoAction.Charge).ShouldAllBe(s => s.Start.Hour >= 2 && s.Start.Hour < 5, "it does not buy at 25.6p to make up for the 15.5p it gave up");
     }
 
     [TestMethod]
