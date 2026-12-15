@@ -592,11 +592,33 @@ is added from the zones list (**Add auto zone**: 00:00 to 00:00, which resolves 
 indigo in `index.html`, never red or green), as a wash that is stronger below its target line (the soft target: the plan may
 dip below it, down to Never below, which the chart does not draw). **The target line is drawn like the "aim no higher than" one (owner, 2026-12-15: much preferred to
 what it replaced, a solid line with a bordered pill):** the same faint dashed line, colour, alpha and 10px caption, "target ≥ 20%" (a promise it is not: it is the aim), on the zone's widest
-segment when it fits, **above** its line (below it when the line is too near the top) so it never meets the aim caption, which sits under its own line. The default's gaps read
+segment when it fits, **above** its line (the first place tried; see "Chart captions never overlap" below for where it goes when that is taken). The default's gaps read
 "Auto (default) target ≥ 20%", falling back to "target ≥ 20%" as the stretch narrows (`autoTargetCaptions` in [utils/batteryZones.js](src/utils/batteryZones.js), tested; `drawAutoZoneFloor` in
-[utils/batteryZonesCanvas.js](src/utils/batteryZonesCanvas.js), smoke-tested). No arrow. A target within about 12px of the aim line, and so a caption above the target
-landing on the aim caption under its line, is not handled. Manual zones keep their solid line, arrow and pill, and click, hover and drag are untouched; the Auto zone
-it never starts a manual zone's trajectory. The zones list labels and colours it the same way. `GET battery-plan` also
+[utils/batteryZonesCanvas.js](src/utils/batteryZonesCanvas.js), smoke-tested). No arrow. Manual zones keep their solid line, arrow and pill, and click, hover and drag are untouched; the Auto zone
+it never starts a manual zone's trajectory. The zones list labels and colours it the same way.
+
+**Chart captions never overlap (owner, 2026-12-15: "Captions should never overlap"; built, not deployed, seen against a stub API at 375x812 and 1280x800).** Every text the
+Battery % chart writes inside its plot is laid out together, once per draw, by [utils/chartCaptionLayout.js](src/utils/chartCaptionLayout.js) (pure, `chartCaptionLayout.test.js`), in the first
+hook of the first chart plugin (`captionLayoutPlugin`); each plugin then draws only what was placed for it, where it always drew it, so styles and paint order are unchanged and click, hover and
+drag never see any of this (hit tests use the arrows and zone edges, not captions). The texts are: the manual zones' label pills (also: they keep their arrows), the battery action pills ("Hold"), the planned usage
+pills ("Oven 2 kWh"), and the Auto zones' target ("target ≥ 20%") and aim ("aim ≤ 97%") captions. What is not in it, because it is outside the plot or not a caption: the VPP and Octoplus pills above
+the plot (two VPP pills over the same hours can still meet, as before), the decision strip under it, the clock icons and arrows (a caption may still sit on one), and the percentage and time
+labels shown while a zone is dragged. The planned event's label box ("Planned for the event: 62%") is a fixed obstacle that the others keep off.
+- **A caption is a list of candidate boxes in order of preference.** An Auto caption tries, for each text widest first ("Auto (default) target ≥ 20%", then "target ≥ 20%"): above its line at the zone's left end, below it, above at the zone's right
+  end, below at the right end. A pill tries its rows in turn (battery actions from 26px below the top of the plot, planned usage from 44px, 18px apart, as far down as the plot goes). A manual zone's pill has one place (past its arrow,
+  as it always had) with the full or the short label, and may rise above the plot as it always could; it is bounded by the canvas, not the plot.
+- **Placing.** Candidates that leave their area or touch a fixed obstacle are discarded (a 1px gap counts as touching). An Auto caption also keeps off every Auto zone's dashed target and aim line, so one is never struck through by the other's
+  line. Requests are in priority order: manual zone pills, battery action pills, planned usage pills, then the target captions, then the aim captions; **an earlier one is never given up for a later one**. Requests that could touch are searched
+  together (a small depth-first search, capped, falling back to the greedy answer), so that with the lines 5px apart the target takes the place under its line and the aim the place above its own instead of the aim being lost.
+  If nothing fits, that caption is **dropped; its line or band always stays** (for example the aim caption of lines 10px apart at the very top of the plot, where it has no room above and the target line is under it).
+- **Seen** (stub API, target 95 and aim 97 with three planned usage bands, a battery action and a manual export zone): at 375x812 and 1280x800 both captions showed, the aim under its line and the target at the zone's right end under its own, because
+  the pills held the left end; the first version, with only left-hand places, lost the target caption there (the pills took the place under its line), which is why the right-hand places were added.
+  With the lines 10px apart at the very top of the plot the aim caption has no free place (under its line is the target line, above is outside the plot), so it is left out and the line stays (seen at 800x600 before the right-hand places were added, and pinned by a test).
+- **Stable:** the layout is a pure function of the boxes, so the zone-pending animation redrawing every frame does not make captions jump.
+- **Tests:** `chartCaptionLayout.test.js` (lines 0, 5, 12 and 20px apart in both orders; a line at the very top and bottom and outside the plot; two adjacent zones; a stand-in default under a drawn zone; a narrow segment; short text fallback; pills in rows; pill
+  and event marker obstacles; manual pills; 300 seeded random charts where no pair of output boxes ever touches and all lie in their area); the exact caption positions in `batteryZonesCanvas.test.js` are unchanged from before.
+
+`GET battery-plan` also
 carries the plan's `slots` (every half hour from now to the end of tomorrow), read by `normaliseAutoPlan` in
 [utils/autoPlan.js](src/utils/autoPlan.js) (tested, GMT and BST days and midnight), separately from the VPP lines.
 Only what is still to come is drawn: on the Battery % chart a dashed "Predicted battery %" line from the battery's
@@ -805,7 +827,7 @@ anything; battery actions replace each other, the newest winning, and the page s
   Each add, edit or cancel is **saved at once** through `changeBoosts`, which refetches and hands the change the *whole* list, so each change touches only its own entry and a name is never wiped by an action's save. The shared look of the two forms is [planForm.css](src/components/planForm.css).
   Same rules as ever: cancel any time, finished ones are never listed or saved, today to today + 7. The old Boost and Planned usage buttons and dialogs, and before them the BatteryBoostBar, are gone.
 - **On the chart** ([BatteryChart.vue](src/components/BatteryChart.vue)): planned usage is a faint pink band with dotted edges over its hours, with a label above it, "Oven 2 kWh" or "Planned usage 2 kWh" (`boostBands`, which carry the
-  name; the `usageBoosts` plugin; draw-only, on the Battery %, Energy and hourly Cost charts). **The labels sit 44px or more below the top of the plot**, in rows (44, 62, 80px) so that ones that would overlap take the next row:
+  name; the `usageBoosts` plugin; draw-only, on the Battery %, Energy and hourly Cost charts). **The labels sit 44px or more below the top of the plot**, in rows (44, 62, 80, 98... px: as many as the plot has room for, chosen by the caption layout below) so that ones that would overlap take the next row:
   the first row was 4px down at first and was hidden behind the zones' clock icons (the top 20px) and sat under the VPP pill, which showed up in the stub screenshots; the battery actions' pills are at 26px.
   Battery actions get a teal band with solid edges and a pill naming them ("Hold", "Charge to 80%", "Don't export") (`overrideBands`, `batteryOverrides` plugin). **On the
   decision strip** ([utils/batteryDecisionsCanvas.js](src/utils/batteryDecisionsCanvas.js)): a decision with `cause: 'boost'` is outlined in teal with a heavy top edge and "Action" on it
@@ -831,7 +853,7 @@ clickable notices above the chart, and draws them on the 7-day overview (`outloo
 on the overview names them** where it shows the energy: "Planned usage: Oven 2 kWh, Dryer 4 kWh" (`outlookTooltipLines`, unit-tested in `projectionBoosts.test.js`; not hovered in the browser). Each projection point carries `boostKwh` (inside `loadKwh`);
 `dailyProjectionTotals` splits it out of the house (car first, then planned usage, never more than the use) as its own pink **Planned usage** bar next to House, and the tooltips say "Planned usage … kWh" and "Includes your planned usage: … kWh".
 `BatterySetupModal` used to replace the whole `battery` object on save and would have wiped the entries (and `minDischargePercent`); it now spreads the existing one first.
-**Not seen:** a real house; the labels with several overlapping entries beyond the three rows (a fourth reuses the last row and may overlap); the outlook tooltip in a browser.
+**Not seen:** a real house; the labels with many overlapping entries (a fourth now takes a fourth row, or is left out if the plot has no room); the outlook tooltip in a browser.
 
 **Pause car charging during VPP events** (owner, 2026-12-03; built, seen in the browser at 375x812 and desktop size against a stub API, which showed the saves below; not deployed): a checkbox
 beside "Expected car charging" (`pauseCarForVppEnabled` / `savePauseCarForVpp` in `useDeviceSettings`, device setting `carCharger.pauseForVpp`, on unless

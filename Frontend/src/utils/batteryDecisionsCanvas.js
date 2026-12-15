@@ -235,10 +235,8 @@ export function drawPlanLines(ctx, chartArea, xScale, yScale, plan, colour) {
  * @param {{ colour, labelBackground, labelText }} colours
  */
 export function drawEventMarker(ctx, chartArea, xScale, yScale, marker, colours) {
-  if (!marker || !Number.isFinite(marker.minutes) || !Number.isFinite(marker.percent)) return
-  const x = xScale.getPixelForValue(marker.minutes)
-  const y = yScale.getPixelForValue(marker.percent)
-  if (!(x >= chartArea.left - 1 && x <= chartArea.right + 1)) return
+  const box = eventMarkerBox(ctx, chartArea, xScale, yScale, marker)
+  if (!box) return
 
   ctx.save()
   ctx.beginPath()
@@ -249,14 +247,45 @@ export function drawEventMarker(ctx, chartArea, xScale, yScale, marker, colours)
   ctx.strokeStyle = colours.colour
   ctx.lineWidth = 2
   ctx.beginPath()
-  ctx.arc(x, y, 5, 0, Math.PI * 2)
+  ctx.arc(box.x, box.y, 5, 0, Math.PI * 2)
   ctx.fill()
   ctx.stroke()
 
   ctx.font = 'bold 11px sans-serif'
+  ctx.fillStyle = colours.labelBackground
+  ctx.strokeStyle = colours.colour
+  ctx.lineWidth = 1
+  ctx.beginPath()
+  if (ctx.roundRect) ctx.roundRect(box.left, box.top, box.right - box.left, box.bottom - box.top, 4)
+  else ctx.rect(box.left, box.top, box.right - box.left, box.bottom - box.top)
+  ctx.fill()
+  ctx.stroke()
+  ctx.fillStyle = colours.labelText
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'middle'
+  ctx.fillText(marker.label, box.left + EVENT_LABEL_PAD_X, box.top + (box.bottom - box.top) / 2 + 0.5)
+  ctx.restore()
+}
+
+const EVENT_LABEL_PAD_X = 5
+
+/**
+ * Where the planned-event marker's ring and label box go: the ring at (x, y) and the box, so that the chart's other captions can keep
+ * clear of it. Null when the marker is missing or its time is off the plot. The same numbers `drawEventMarker` draws with.
+ *
+ * @returns {{ x: number, y: number, left: number, top: number, right: number, bottom: number }|null}
+ */
+export function eventMarkerBox(ctx, chartArea, xScale, yScale, marker) {
+  if (!marker || !Number.isFinite(marker.minutes) || !Number.isFinite(marker.percent)) return null
+  const x = xScale.getPixelForValue(marker.minutes)
+  const y = yScale.getPixelForValue(marker.percent)
+  if (!(x >= chartArea.left - 1 && x <= chartArea.right + 1)) return null
+
+  ctx.save()
+  ctx.font = 'bold 11px sans-serif'
   const textWidth = ctx.measureText(marker.label).width
-  const padX = 5
-  const boxWidth = textWidth + padX * 2
+  ctx.restore()
+  const boxWidth = textWidth + EVENT_LABEL_PAD_X * 2
   const boxHeight = 18
   const roomLeft = x - 9 - boxWidth >= chartArea.left
   let left = roomLeft ? x - 9 - boxWidth : x + 9
@@ -264,20 +293,7 @@ export function drawEventMarker(ctx, chartArea, xScale, yScale, marker, colours)
   // Above the point unless that leaves the plot area
   let top = y - boxHeight - 6
   if (top < chartArea.top + 2) top = y + 8
-
-  ctx.fillStyle = colours.labelBackground
-  ctx.strokeStyle = colours.colour
-  ctx.lineWidth = 1
-  ctx.beginPath()
-  if (ctx.roundRect) ctx.roundRect(left, top, boxWidth, boxHeight, 4)
-  else ctx.rect(left, top, boxWidth, boxHeight)
-  ctx.fill()
-  ctx.stroke()
-  ctx.fillStyle = colours.labelText
-  ctx.textAlign = 'left'
-  ctx.textBaseline = 'middle'
-  ctx.fillText(marker.label, left + padX, top + boxHeight / 2 + 0.5)
-  ctx.restore()
+  return { x, y, left, top, right: left + boxWidth, bottom: top + boxHeight }
 }
 
 /**
