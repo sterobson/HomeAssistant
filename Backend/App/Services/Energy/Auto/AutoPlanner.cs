@@ -55,6 +55,15 @@ public abstract record SlotRule
     /// event: the event's forced export is ignored in such a slot.
     /// </summary>
     public sealed record OwnerOverride(SlotRule Inner, bool NoExport, string Label, bool ByMode) : SlotRule;
+
+    /// <summary>
+    /// A level battery action that moves the battery (owner, 2026-12-15), the <see cref="OwnerOverride.Inner"/> of one. What the slot
+    /// allows depends on the charge: below <paramref name="TargetKwh"/> a charge-up charges, above it a discharge-down exports (the
+    /// override's no-export turns that into self-use), and a hold stops the battery once it is at the level (both directions: from either
+    /// side; charge-up alone: at or below it, so it does not drop under; discharge-down alone: at or above it). Everywhere else
+    /// <paramref name="Underlying"/>, the rule the zones give there, stands.
+    /// </summary>
+    public sealed record Level(double TargetKwh, bool ChargeUp, bool DischargeDown, bool Hold, SlotRule Underlying) : SlotRule;
 }
 
 /// <param name="IsVppExport">Inside an Axle export event: discharge, and every net kWh exported earns the VPP rate.</param>
@@ -1096,13 +1105,45 @@ public static class AutoPlanner
     private static bool IsFullForCharging(double soc, AutoBattery battery) =>
         soc >= (battery.CapacityKwh * ChargeTaper.FullForChargingPercent / 100) - 1e-6;
 
-    /// <summary>A slot the plan chooses freely: no battery rule fixes it (an owner's override that only forbids export still leaves it free).</summary>
-    private static bool IsFreeSlot(AutoSlot slot) => slot.Rule is SlotRule.Free or SlotRule.OwnerOverride { Inner: SlotRule.Free };
+    /// <summary>
+    /// A slot the plan chooses freely: no battery rule fixes it (an owner's override that only forbids export still leaves it free). A level
+    /// that charges, discharges or holds is not free, even inside its band: the owner's action fixes the slot, so the soft-target dip, a Happy
+    /// Hour's or Power Up's filter, the aim caps and the other free-slot rules leave it alone, as they leave a charge or discharge action alone.
+    /// </summary>
+    private static bool IsFreeSlot(AutoSlot slot) =>
+        slot.Rule is SlotRule.Free or SlotRule.OwnerOverride { Inner: SlotRule.Free };
+
+    /// <summary>Half a 0.1 kWh step: a charge this close to a level is at it (the planner's charge steps are not whole percents).</summary>
+    private const double LevelToleranceKwh = 0.05;
+
+    private static AutoAction[] LevelActions(SlotRule.Level level, double soc)
+    {
+        bool below = soc < level.TargetKwh - LevelToleranceKwh;
+        bool above = soc > level.TargetKwh + LevelToleranceKwh;
+        if (level.ChargeUp && below)
+        {
+            return [AutoAction.Charge];
+        }
+
+        if (level.DischargeDown && above)
+        {
+            // With no-export on the override this is filtered to self-use: the house uses the battery down to the level.
+            return [AutoAction.Export];
+        }
+
+        if (level.Hold && ((level.ChargeUp && level.DischargeDown) || (level.ChargeUp && !above) || (level.DischargeDown && !below)))
+        {
+            return [AutoAction.Hold];
+        }
+
+        return ActionsFor(level.Underlying, soc);
+    }
 
     private static AutoAction[] ActionsFor(SlotRule rule, double soc) => rule switch
     {
         SlotRule.SelfUseOnly => [AutoAction.SelfUse],
         SlotRule.HoldOnly => [AutoAction.Hold],
+        SlotRule.Level level => LevelActions(level, soc),
         SlotRule.ChargeTo r => [soc < r.TargetKwh - 1e-9 ? AutoAction.Charge : AutoAction.SelfUse],
         SlotRule.ExportTo r => [soc > r.TargetKwh + 1e-9 ? AutoAction.Export : AutoAction.SelfUse],
         _ => Actions,
@@ -1393,7 +1434,27 @@ public static class AutoPlanner
 
         // The owner's override says why itself when it fixes what the battery does; one that only forbids export leaves the
         // plan free, so its reasons are the plan's own.
-        if (slot.Rule is SlotRule.OwnerOverride { ByMode: true } fixedByOwner)
+        if (slot.Rule is SlotRule.OwnerOverride { Inner: SlotRule.Level level } levelOwner)
+        {
+            // A level battery action (2026-12-15) names itself where it decides; where the underlying rule stands the plan explains as usual.
+            string target = $"{level.TargetKwh / b.CapacityKwh * 100:0.#}%";
+            bool aboveLevel = outcomes[t].SocStart > level.TargetKwh + LevelToleranceKwh;
+            switch (actions[t])
+            {
+                case AutoAction.Charge when level.ChargeUp && !slot.CarCharging && outcomes[t].SocStart < level.TargetKwh - LevelToleranceKwh:
+                    return $"Charging to {target}: {levelOwner.Label}";
+                case AutoAction.Charge when level.ChargeUp && outcomes[t].SocStart < level.TargetKwh - LevelToleranceKwh:
+                    return $"Charging to {target} while the car charges: {levelOwner.Label}";
+                case AutoAction.Export when level.DischargeDown && aboveLevel:
+                    return $"Discharging to {target}: {levelOwner.Label}";
+                case AutoAction.SelfUse when level.DischargeDown && levelOwner.NoExport && aboveLevel:
+                    return $"Using the battery down to {target} with no export: {levelOwner.Label}";
+                case AutoAction.Hold when level.Hold && !slot.CarCharging && !(level.ChargeUp && !level.DischargeDown && aboveLevel)
+                    && !(level.DischargeDown && !level.ChargeUp && outcomes[t].SocStart < level.TargetKwh - LevelToleranceKwh):
+                    return $"Holding at {target}: {levelOwner.Label}";
+            }
+        }
+        else if (slot.Rule is SlotRule.OwnerOverride { ByMode: true } fixedByOwner)
         {
             return fixedByOwner.Label;
         }
@@ -1542,7 +1603,7 @@ public static class AutoPlanner
             }
 
             default:
-                if (slot.Rule is SlotRule.Free or SlotRule.OwnerOverride { Inner: SlotRule.Free })
+                if (IsFreeSlot(slot))
                 {
                     // A dip below the soft target (2026-12-04): the battery covers the house rather than the plan buying at this price.
                     if (b.TargetKwh > b.FloorKwh + 1e-9 && outcomes[t].SocEnd < b.TargetKwh - 0.005 && outcomes[t].SocEnd < outcomes[t].SocStart - 0.005)
@@ -1568,7 +1629,7 @@ public static class AutoPlanner
                     }
 
                     return slot.Rule is SlotRule.OwnerOverride { NoExport: true } noExport
-                        ? $"Self-use with no battery export: {noExport.Label[(noExport.Label.IndexOf(':') + 2)..]}"
+                        ? $"Self-use with no battery export: {(noExport.Inner is SlotRule.Level ? noExport.Label : noExport.Label[(noExport.Label.IndexOf(':') + 2)..])}"
                         : "Self-use: the battery covers the house";
                 }
 

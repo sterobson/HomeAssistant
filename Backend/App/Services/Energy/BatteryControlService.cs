@@ -87,6 +87,8 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     private string? _overrideReachedId;
     private IDisposable? _overrideWake;
     private DateTimeOffset? _overrideWakeAt;
+    private DateTimeOffset? _overrideWakeDueAt;
+    private static readonly TimeSpan MaxOverrideWake = TimeSpan.FromHours(12);
     private string? _overrideVppWarnedKey;
 
     private VppEvent? _lastPlanEvent;
@@ -1072,7 +1074,8 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             (List<BatteryOverride> overrides, double overrideFloorPercent) = await ReadOverridesAsync(overrideNow);
             BatteryOverrideEffect overrideEffect = BatteryOverrides.At(overrides, overrideNow);
             OverrideApplication applied = BatteryOverrideRules.Apply(overrideEffect, desiredHomeBatteryState, currentHomeBatteryState,
-                homeBatteryChargePct, isCarCharging, overrideFloorPercent, ref _overrideReachedId);
+                homeBatteryChargePct, isCarCharging, overrideFloorPercent, ref _overrideReachedId,
+                vppExportEvent: vppPlan.Action == VppPlanAction.Discharge, autoPlanDecided: autoSlot != null);
             string overrideKey = overrideEffect.Key;
             bool overrideChanged = overrideKey != (_overrideDecisionKey ?? BatteryOverrideEffect.None.Key);
             string? overrideReason = DescribeOverride(overrideEffect, applied, overrideChanged, vppPlan, overrideNow);
@@ -1086,6 +1089,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             {
                 string keptBy = vppPlan.Action == VppPlanAction.Discharge ? "a VPP export event"
                     : overrideEffect.Mode is { Kind: BatteryOverrideKind.Discharge } ? "a battery boost to discharge"
+                    : overrideEffect.Level is { DischargeDown: true } ? "a battery action to discharge"
                     : "a battery rule to export";
                 exportDiversionNote = $"only {diversion.ExportW / 1000.0:0.##} kW of the {diversion.SentW / 1000.0:0.##} kW export reached the grid and the house load is {diversion.LoadW / 1000.0:0.##} kW, so something follows surplus; the export carries on because of {keptBy}";
                 _logger.LogWarning("The export carries on although it is not reaching the grid, because of {KeptBy}; Auto exports are held off", keptBy);
@@ -1243,14 +1247,19 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     /// </summary>
     private string? DescribeOverride(BatteryOverrideEffect effect, OverrideApplication applied, bool changed, VppPlan vppPlan, DateTimeOffset now)
     {
-        BatteryOverride? shown = effect.Mode ?? effect.NoExport;
+        BatteryOverride? shown = effect.Level ?? effect.Mode ?? effect.NoExport;
+
+        // A level entry says something only when it decides (it is acting, or has just started, changed or ended): where it leaves things
+        // as the zones and Auto had them, their own reason stands.
         if (shown == null || !(effect.Mode != null || applied.Changed || changed))
         {
             return null;
         }
 
         TimeZoneInfo zone = _timeProvider.LocalTimeZone;
-        string reason = BatteryOverrides.Reason(shown, zone, now, live: true);
+        string reason = shown.Kind == BatteryOverrideKind.Level && shown.Moves
+            ? BatteryOverrides.LevelReason(shown, applied.Activity, BatteryOverrides.Until(shown.End, zone, now))
+            : BatteryOverrides.Reason(shown, zone, now, live: true);
         if (vppPlan.Action == VppPlanAction.Discharge && vppPlan.Event != null && applied.State != BatteryState.ForceDischarging)
         {
             string at = TimeZoneInfo.ConvertTime(vppPlan.Event.Start, zone).ToString("HH:mm", CultureInfo.InvariantCulture);
@@ -1279,7 +1288,11 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     private void ScheduleOverrideWake(IReadOnlyList<BatteryOverride> overrides, DateTimeOffset now)
     {
         DateTimeOffset? next = BatteryOverrides.NextBoundaryAfter(overrides, now);
-        if (next == _overrideWakeAt)
+
+        // An entry may be planned up to a year ahead (2026-12-15), and a timer that long is not safe on every platform's clock, so a far boundary
+        // is waited for in stretches: the wake that falls short of it only asks for a pass, which schedules the next stretch.
+        DateTimeOffset? wakeAt = next.HasValue && next.Value - now > MaxOverrideWake ? now + MaxOverrideWake : next;
+        if (next == _overrideWakeAt && (!_overrideWakeDueAt.HasValue || _overrideWakeDueAt.Value > now))
         {
             return;
         }
@@ -1287,19 +1300,25 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
         _overrideWake?.Dispose();
         _overrideWake = null;
         _overrideWakeAt = next;
-        if (!next.HasValue)
+        _overrideWakeDueAt = wakeAt;
+        if (!wakeAt.HasValue)
         {
             return;
         }
 
-        _overrideWake = _scheduler.Schedule(next.Value - now + TimeSpan.FromSeconds(1), async () =>
+        bool reachesBoundary = wakeAt == next;
+        _overrideWake = _scheduler.Schedule(wakeAt.Value - now + TimeSpan.FromSeconds(1), async () =>
         {
             if (_shutdownService.ShutdownToken.IsCancellationRequested) return;
             try
             {
-                _forceProjection = true;
-                _forceAutoPlan = true;
-                await SetBatteryState("a battery override started or ended");
+                if (reachesBoundary)
+                {
+                    _forceProjection = true;
+                    _forceAutoPlan = true;
+                }
+
+                await SetBatteryState(reachesBoundary ? "a battery override started or ended" : "a long wait for a battery override");
             }
             catch (Exception ex)
             {
@@ -1392,7 +1411,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
         try
         {
             bool batteryHasEnergy = soc.HasValue && plan.Action == VppPlanAction.Discharge && soc.Value >= plan.TargetPercent + HysteresisPercent;
-            bool boostStopsExport = effect.Mode is { Kind: BatteryOverrideKind.Hold or BatteryOverrideKind.Charge } || effect.NoExport != null;
+            bool boostStopsExport = effect.StopsVppExport;
             CarPauseOutcome outcome = await _carPause.EvaluateAsync(plan, batteryHasEnergy, isCarCharging, boostStopsExport);
             if (outcome.CheckAgainIn is { } again)
             {
