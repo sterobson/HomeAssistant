@@ -22,11 +22,15 @@ internal class HypervoltPro3 : ICarCharger, ICarChargerControl, IDisposable
     /// <summary>The owner's charging switch, used when the settings name none and Home Assistant has it.</summary>
     internal const string FallbackSwitchEntityId = "switch.hypervolt_charging";
 
+    /// <summary>The owner's charger lock (on is locked), used when the settings name none and Home Assistant has it.</summary>
+    internal const string FallbackLockEntityId = "switch.hypervolt_lock_state";
+
     /// <summary>The owner's plugged-in sensor and charge-mode select, used when the settings name none and Home Assistant has them.</summary>
     internal const string FallbackPluggedEntityId = "binary_sensor.hypervolt_car_plugged";
     internal const string FallbackModeEntityId = "select.hypervolt_charge_mode";
 
     private string? _configuredSwitchId;
+    private string? _configuredLockId;
     private string? _configuredPluggedId;
     private string? _configuredModeId;
     private NumericSensorEntity? _chargerCurrentSensor;
@@ -187,6 +191,7 @@ internal class HypervoltPro3 : ICarCharger, ICarChargerControl, IDisposable
     {
         CarChargerSettingsDto? carCharger = settings.CarCharger;
         _configuredSwitchId = string.IsNullOrWhiteSpace(carCharger?.ChargerSwitchId) ? null : carCharger.ChargerSwitchId.Trim();
+        _configuredLockId = string.IsNullOrWhiteSpace(carCharger?.ChargerLockId) ? null : carCharger.ChargerLockId.Trim();
         _configuredPluggedId = string.IsNullOrWhiteSpace(carCharger?.ChargerPluggedSensorId) ? null : carCharger.ChargerPluggedSensorId.Trim();
         _configuredModeId = string.IsNullOrWhiteSpace(carCharger?.ChargeModeSelectId) ? null : carCharger.ChargeModeSelectId.Trim();
 
@@ -278,6 +283,46 @@ internal class HypervoltPro3 : ICarCharger, ICarChargerControl, IDisposable
 
         // Only without the retrying context (AddServiceCallRetries), where nothing can say whether it worked.
         _ha.CallService("switch", service, ServiceTarget.FromEntity(id));
+        return true;
+    }
+
+    public string? LockEntityId =>
+        _configuredLockId ?? (_ha.GetState(FallbackLockEntityId) != null ? FallbackLockEntityId : null);
+
+    // Null while the charger has gone quiet, as IsSwitchOn is: a lock that cannot be read back is not one the app can claim.
+    public bool? IsLocked
+    {
+        get
+        {
+            string? id = LockEntityId;
+            return id == null || IsStale ? null : _ha.GetState(id)?.State switch
+            {
+                "on" or "locked" => true,
+                "off" or "unlocked" => false,
+                _ => null,
+            };
+        }
+    }
+
+    public async Task<bool> SetLockAsync(bool locked)
+    {
+        string? id = LockEntityId;
+        if (id == null)
+        {
+            return false;
+        }
+
+        // The Hypervolt's lock is a switch (on is locked); a house that names a lock entity gets lock.lock / lock.unlock.
+        bool isLockDomain = id.StartsWith("lock.", StringComparison.Ordinal);
+        string domain = isLockDomain ? "lock" : "switch";
+        string service = isLockDomain ? (locked ? "lock" : "unlock") : (locked ? "turn_on" : "turn_off");
+        if (_ha is IConfirmedServiceCaller caller)
+        {
+            return await caller.CallServiceConfirmedAsync(domain, service, ServiceTarget.FromEntity(id));
+        }
+
+        // Only without the retrying context (AddServiceCallRetries), where nothing can say whether it worked.
+        _ha.CallService(domain, service, ServiceTarget.FromEntity(id));
         return true;
     }
 

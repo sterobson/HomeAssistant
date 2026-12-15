@@ -223,14 +223,23 @@
                 :options="switchEntities"
                 placeholder="Select switch (optional)..."
               />
-              <small class="hint">The app turns this off during a VPP export event or a Power Down you have joined, and back on after. Left empty it uses switch.hypervolt_charging if Home Assistant has it, and otherwise does nothing.</small>
+              <small class="hint">The app switches this on for wasted solar (below). Left empty it uses switch.hypervolt_charging if Home Assistant has it.</small>
+            </div>
+            <div class="form-group">
+              <label>Charger lock</label>
+              <SearchableSelect
+                v-model="form.chargerLockId"
+                :options="switchEntities"
+                placeholder="Select lock switch (optional)..."
+              />
+              <small class="hint">The app locks the charger during a VPP export event or a Power Down you have joined, and unlocks it after, so a charger in Super Eco cannot follow the battery's export into the car. Left empty it uses switch.hypervolt_lock_state if Home Assistant has it, and otherwise does nothing.</small>
             </div>
             <div class="form-group">
               <label class="check-row">
                 <input type="checkbox" v-model="form.pauseForPowerDown" />
                 Pause car charging during Power Down sessions
               </label>
-              <small class="hint">While a Power Down you have joined runs and the car is plugged in, the app turns the charger off, so the car's charging does not count against the session and the top-up export does not go into the car. It turns it back on afterwards, unless the charge was Octopus's and no dispatch is running.</small>
+              <small class="hint">While a Power Down you have joined runs and the car is plugged in, the app locks the charger, so the car's charging does not count against the session and the top-up export does not go into the car. It unlocks it afterwards.</small>
             </div>
             <div class="form-group">
               <label class="check-row">
@@ -523,6 +532,7 @@ const form = reactive({
   exportRateSensorId: '',
   chargerCurrentSensorId: '',
   chargerSwitchId: '',
+  chargerLockId: '',
   chargeFromWastedSolar: true,
   pauseForPowerDown: true,
   batteryCapacityKwh: null,
@@ -611,6 +621,7 @@ onMounted(async () => {
       const c = settings.value.carCharger
       form.chargerCurrentSensorId = c.chargerCurrentSensorId || ''
       form.chargerSwitchId = c.chargerSwitchId || ''
+      form.chargerLockId = c.chargerLockId || ''
       form.chargeFromWastedSolar = c.chargeFromWastedSolar !== false
       form.pauseForPowerDown = c.pauseForPowerDown !== false
     }
@@ -675,6 +686,7 @@ async function handleSave() {
         ...(settings.value?.carCharger || {}),
         chargerCurrentSensorId: form.chargerCurrentSensorId || null,
         chargerSwitchId: form.chargerSwitchId || null,
+        chargerLockId: form.chargerLockId || null,
         chargeFromWastedSolar: form.chargeFromWastedSolar,
         pauseForPowerDown: form.pauseForPowerDown
       },

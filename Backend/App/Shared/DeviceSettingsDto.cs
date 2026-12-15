@@ -63,6 +63,14 @@ public class CarChargerSettingsDto
     public string? ChargerSwitchId { get; set; }
 
     /// <summary>
+    /// The switch that locks the car charger (<c>switch.hypervolt_lock_state</c> on the owner's Hypervolt; on is locked). The app locks it
+    /// for a VPP export event or a joined Power Down, so a charger in Super Eco cannot follow the export into the car, and unlocks it after
+    /// (owner, 2026-12-15). Unset means <c>switch.hypervolt_lock_state</c> if Home Assistant has it, and otherwise the app has nothing to
+    /// pause. Keep in step with the copy in the Functions project, or a save drops it.
+    /// </summary>
+    public string? ChargerLockId { get; set; }
+
+    /// <summary>
     /// Whether the app pauses the car's charging during a VPP export event and puts it back after. <c>null</c> means yes. Keep in step
     /// with the copy in the Functions project, or a save drops it.
     /// </summary>

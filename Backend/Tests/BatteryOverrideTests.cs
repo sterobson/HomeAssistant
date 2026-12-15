@@ -1003,7 +1003,7 @@ public sealed class BatteryOverrideTests
         (await h.PassAtAsync(Noon.AddMinutes(10))).ShouldBe(BatteryState.NormalTOU);
     }
 
-    // ----- The car's charging is paused for an export event -----
+    // ----- The car charger is locked for an export event -----
 
     private static (Harness H, FakeCarCharger Charger) HarnessWithTheCarPause(bool pauseOn = true)
     {
@@ -1011,19 +1011,21 @@ public sealed class BatteryOverrideTests
         charger.Dispatches.Add((At(11, 30), At(14, 0)));
         Harness h = new(Noon, self => new CarChargerVppPause(charger, self.Settings, self.Time, Substitute.For<ILogger<CarChargerVppPause>>(), null));
         h.Held.CarCharger = new CarChargerSettingsDto { PauseForVpp = pauseOn };
-        h.Car.ChargerCurrent.Returns(_ => (double?)(charger.IsSwitchOn == true ? 27 : 0));
+        // The car draws current until the charger is locked (what the lock does to a running charge is unproven: this is the owner's intent).
+        h.Car.ChargerCurrent.Returns(_ => (double?)(charger.IsLocked == true ? 0 : 27));
         AnExportEventNow(h);
         return (h, charger);
     }
 
     [TestMethod]
-    public async Task AnExportEvent_PausesTheCar_AndTheDecisionSaysSo()
+    public async Task AnExportEvent_LocksTheCharger_AndTheDecisionSaysSo()
     {
         (Harness h, FakeCarCharger charger) = HarnessWithTheCarPause();
 
         (await h.PassAtAsync(Noon)).ShouldBe(BatteryState.ForceDischarging);
 
-        charger.Commands.ShouldBe([false]);
+        charger.LockCommands.ShouldBe([true]);
+        charger.Commands.ShouldBeEmpty();
         BatteryDecisionDto decision = (await h.WaitForDecisionsAsync(1)).Single();
         decision.Cause.ShouldBe("vpp");
         decision.Reason.ShouldEndWith("(the car's charging is paused for the event)");
@@ -1033,44 +1035,44 @@ public sealed class BatteryOverrideTests
     [DataRow("hold")]
     [DataRow("charge")]
     [DataRow("noExport")]
-    public async Task ABoost_OverAnExportEvent_MeansTheCarIsNotPaused(string kind)
+    public async Task ABoost_OverAnExportEvent_MeansTheChargerIsNotLocked(string kind)
     {
         (Harness h, FakeCarCharger charger) = HarnessWithTheCarPause();
         h.SetOverrides(Dto("o", kind, At(11, 0), At(16, 0)));
 
         await h.PassAtAsync(Noon);
 
-        charger.Commands.ShouldBeEmpty();
-        charger.IsSwitchOn.ShouldBe(true);
+        charger.LockCommands.ShouldBeEmpty();
+        charger.IsLocked.ShouldBe(false);
     }
 
     [TestMethod]
-    public async Task ABoost_StartedDuringThePause_PutsTheCarBack()
+    public async Task ABoost_StartedDuringTheLock_UnlocksTheCharger()
     {
         (Harness h, FakeCarCharger charger) = HarnessWithTheCarPause();
         await h.PassAtAsync(Noon);
-        charger.Commands.ShouldBe([false]);
+        charger.LockCommands.ShouldBe([true]);
 
         h.SetOverrides(Dto("o", "hold", At(11, 0), At(16, 0)));
         await h.PassAtAsync(Noon.AddMinutes(5));
 
-        charger.Commands.ShouldBe([false, true]);
-        charger.IsSwitchOn.ShouldBe(true);
+        charger.LockCommands.ShouldBe([true, false]);
+        charger.IsLocked.ShouldBe(false);
     }
 
     [TestMethod]
-    public async Task WithThePauseSwitchedOff_AnExportEventLeavesTheCarAlone()
+    public async Task WithThePauseSwitchedOff_AnExportEventLeavesTheChargerAlone()
     {
         (Harness h, FakeCarCharger charger) = HarnessWithTheCarPause(pauseOn: false);
 
         (await h.PassAtAsync(Noon)).ShouldBe(BatteryState.ForceDischarging);
 
-        charger.Commands.ShouldBeEmpty();
+        charger.LockCommands.ShouldBeEmpty();
         (await h.WaitForDecisionsAsync(1)).Single().Reason.ShouldNotContain("paused");
     }
 
     [TestMethod]
-    public async Task ThePause_IsLiftedByThePassAtTheEndOfTheEvent_EvenWhenNothingElseChanges()
+    public async Task TheLock_IsLiftedByThePassAtTheEndOfTheEvent_EvenWhenNothingElseChanges()
     {
         (Harness h, FakeCarCharger charger) = HarnessWithTheCarPause();
         charger.Dispatches.Clear();
@@ -1080,7 +1082,7 @@ public sealed class BatteryOverrideTests
 
         await h.PassAtAsync(At(13, 0, 2));
 
-        charger.Commands.ShouldBe([false, true]);
+        charger.LockCommands.ShouldBe([true, false]);
     }
 
     // ----- The car-charging stop -----

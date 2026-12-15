@@ -367,6 +367,7 @@ public sealed class CarReadingGuardTests
             Set("binary_sensor.hypervolt_car_plugged", "on", now.AddDays(-2));
             Set("select.hypervolt_charge_mode", "Super Eco", now.AddDays(-2));
             Set("switch.hypervolt_charging", "on", now.AddHours(-3));
+            Set("switch.hypervolt_lock_state", "off", now.AddDays(-10));
             if (withCompanions)
             {
                 foreach (string id in HypervoltPro3.FreshnessEntityIds)
@@ -396,6 +397,50 @@ public sealed class CarReadingGuardTests
     }
 
     [TestMethod]
+    public void TheChargerLock_IsTheHypervoltsOwnWhenTheSettingsNameNone_AndReadsNullWhileTheChargerIsQuiet()
+    {
+        ChargerRig rig = new(Start);
+
+        rig.Charger.LockEntityId.ShouldBe("switch.hypervolt_lock_state");
+        rig.Charger.IsLocked.ShouldBe(false);
+
+        rig.Set("switch.hypervolt_lock_state", "on", Start.AddSeconds(-5));
+        rig.Charger.IsLocked.ShouldBe(true);
+
+        // A quiet charger keeps its entities at their last value, so a lock reading proves nothing about it.
+        foreach (string id in HypervoltPro3.FreshnessEntityIds)
+        {
+            rig.Set(id, "1234", Start.AddMinutes(-6));
+        }
+
+        rig.Set("sensor.hypervolt_charger_current", "27.7", Start.AddMinutes(-6));
+        rig.Charger.IsLocked.ShouldBeNull();
+    }
+
+    [TestMethod]
+    public void ACharger_WithNoLockEntityInHomeAssistant_HasNoLock()
+    {
+        ChargerRig rig = new(Start);
+        rig.Ha.GetState("switch.hypervolt_lock_state").Returns((EntityState?)null);
+
+        rig.Charger.LockEntityId.ShouldBeNull();
+        rig.Charger.IsLocked.ShouldBeNull();
+    }
+
+    [TestMethod]
+    public async Task LockingTheCharger_TurnsItsLockSwitchOn_AndNeverTouchesTheChargingSwitch()
+    {
+        ChargerRig rig = new(Start);
+
+        (await rig.Charger.SetLockAsync(true)).ShouldBeTrue();
+        (await rig.Charger.SetLockAsync(false)).ShouldBeTrue();
+
+        rig.Ha.Received(1).CallService("switch", "turn_on", Arg.Is<ServiceTarget>(t => t.EntityIds!.Contains("switch.hypervolt_lock_state")));
+        rig.Ha.Received(1).CallService("switch", "turn_off", Arg.Is<ServiceTarget>(t => t.EntityIds!.Contains("switch.hypervolt_lock_state")));
+        rig.Ha.DidNotReceive().CallService(Arg.Any<string>(), Arg.Any<string>(), Arg.Is<ServiceTarget>(t => t.EntityIds!.Contains("switch.hypervolt_charging")));
+    }
+
+    [TestMethod]
     public void AStaleCharger_IsUnknown_ToCarSurplusMode_AndToTheVppPause()
     {
         ChargerRig rig = new(Start);
@@ -418,11 +463,12 @@ public sealed class CarReadingGuardTests
         rig.Charger.LastKnownChargeMode.ShouldBe("Super Eco");
         CarSurplusMode.AbsorbsExport(rig.Charger.LastKnownIsPluggedIn, rig.Charger.LastKnownChargeMode).ShouldBeTrue();
 
-        // An export event with a stale charger: the pause neither sends "off" to a charger that cannot hear it nor claims a pause.
+        // An export event with a stale charger: its lock reads null, so the pause neither sends "lock" to a charger that cannot hear it nor claims a pause.
+        rig.Charger.IsLocked.ShouldBeNull();
         VppEvent evt = new(Start, Start.AddHours(1), VppEventDirection.Export, false);
-        CarPauseStep step = VppCarPause.Decide(new CarPauseFacts(Start, true, true, rig.Charger.IsSwitchOn, new CarPauseWindow(CarPauseSource.VppEvent, evt.Start, evt.End), false, true, false, true), null);
+        CarPauseStep step = VppCarPause.Decide(new CarPauseFacts(Start, true, true, rig.Charger.IsLocked, new CarPauseWindow(CarPauseSource.VppEvent, evt.Start, evt.End), false, true, false, true, true), null);
         step.Kind.ShouldBe(CarPauseKind.Nothing);
-        step.Reason.ShouldContain("not on");
+        step.Reason.ShouldContain("cannot be read");
     }
 
     [TestMethod]

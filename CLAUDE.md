@@ -784,7 +784,7 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   `Distrust()` (no 30 s wait) and the headroom for the battery's charge current ignores it. **Disbelief is sticky**: an ignored reading counts again only once the meter shows 90% of the claim
   for 30 s (or the claim falls under 2 kW from a reporting charger); a load that merely climbs back over a third of it, like the 16:20 oven on 2026-12-06 (2.5 kW against 6.4 kW), does not restore it. The decision reason ends "(the car charger has not reported since 13:13, so its reading is ignored)"
   or "(the car charger says N W but the meter shows M W ...)", and the log says once when the charger goes quiet and when it is back, and once per contradiction. `IsPluggedIn`, `ChargeMode` and
-  `IsSwitchOn` read null while the charger is quiet, which `CarSurplusMode` and `VppCarPause` already take as unknown. A planned-dispatch car slot does not depend on the charger and still holds.
+  `IsSwitchOn` and `IsLocked` read null while the charger is quiet, which `CarSurplusMode` and `VppCarPause` already take as unknown. A planned-dispatch car slot does not depend on the charger and still holds.
   **Limits:** a stale hold lasts through any sustained load over about 2.1 kW from the moment the car stops; an app restart (a deploy) during a stale but charging spell loses the meter latch and releases the battery into the car; a coincidental 30 s of matching load would latch the meter on a house whose car is not behind it. **Unproven:** whether Octopus billed 13:30-16:00 on 6 Dec at 7.6p; the thresholds are from one charger and ten days; what `LastUpdated` shows after a HA restart with the charger offline; `ReadCarKwhAsync` still integrates the frozen current (about 6 kWh of phantom car on 6 Dec).
   **Deploy order:** the NetDaemon app only (no DTO changed).
 - **A quiet car charger no longer means "no car", and an export that never reaches the grid is stopped** (owner approved both, 2026-12-14; built, tested with
@@ -798,7 +798,7 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
      entity reads null from both and behaves exactly as before. **The charging-current claim is untouched** (`CarReadingGuard` still decides whether the current is believed).
      **What else reads these, and what was chosen:** `CarSurplusMode` is pure and unchanged (its callers choose the inputs). `HappyHourService` (`IsPluggedIn == true`, a forecast of
      how much free import a booked hour is worth) keeps the stale-null: a car it cannot confirm is plugged in is not counted, so a free hour is not booked for energy that may not
-     be wanted. `CarChargerVppPause` (`IsSwitchOn`) keeps the stale-null: a "turn off" to an offline charger cannot be heard and its read-back cannot be trusted, so it would neither
+     be wanted. `CarChargerVppPause` (`IsLocked`, since 2026-12-15; `IsSwitchOn` before) keeps the stale-null: a "lock" to an offline charger cannot be heard and its read-back cannot be trusted, so it would neither
      have paused the car on 2026-12-14 nor should it claim to; the VPP export event is therefore the one case where a quiet charger can still take an export (fix 2 records it).
      **Limit:** a charger whose entities read `unavailable` (an integration reloaded while the charger is offline) is still null, so unknown still means no car there; and a car
      unplugged while the charger is quiet is still taken as plugged until the charger reports, which costs only exports held back as self-use.
@@ -846,8 +846,8 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   - **Switch off** only what the app switched on (the record; it survives a restart, and a charger already on with no record is never touched). It stays on at least 10
     minutes, and until the plan has shown no waste for 10 minutes (each sighting restarts the hold, and the window is extended while later plans still show waste), so a
     forecast that wobbles for one re-plan does not switch it. It goes off at once if the setting is turned off, a VPP event comes
-    within 10 minutes (**so that `VppCarPause`, which would otherwise adopt a charger that is on and charging and put it back on after the event with nobody to switch
-    it off, never sees one the soak owns**; the controller also skips the VPP pause while a soak record exists that is not `LeftOff`), or the battery starts a forced export. **Checked first,
+    within 10 minutes (**the VPP pause used to adopt a charger that was on and charging and put it back on after the event with nobody to switch
+    it off, so it never saw one the soak owns; it locks now and puts nothing back on, but the controller still skips the pause while a soak record exists that is not `LeftOff`**), or the battery starts a forced export. **Checked first,
     before the mode: a dispatch covering now, or the car unplugged, forgets the record and sends nothing** (Octopus puts the charger in Boost for a dispatch, which must not read as "no longer
     following surplus"; a charge it started is left running). **A mode that stops following surplus (Boost) mid-soak also forgets the record and sends nothing** (not an "off": the
     charge in Boost is the owner's or Octopus's, and `SuppressesCarHold` reads the live mode, so the battery is held for the car again at once).
@@ -1461,33 +1461,52 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
     - **Deploy order:** Functions first (both DTOs must know the four fields or a save drops them, and the retention must be the new one before the page keeps history),
       then the NetDaemon app (an older app skips a `level` entry as an unknown kind), then the website. Tests: `BatteryOverrideTests` (the `level` cases from "The level
       battery action" down, retention at 364 and 366 days, an entry 200 days ahead, VPP, car); mutation checks (hysteresis removed, VPP rule loosened) made them fail.
-- **The car's charging is paused for a VPP export event** (owner, 2026-12-03, after an Octopus dispatch covered a whole event, HOME-ASSISTANT.md
-  gotcha 53; built, tested with fakes, **not deployed, never run on the real charger**: no test toggled it). [VppCarPause.cs](Backend/App/Services/Energy/Vpp/VppCarPause.cs):
+- **The car charger is locked for a VPP export event** (owner, 2026-12-03, after an Octopus dispatch covered a whole event, HOME-ASSISTANT.md
+  gotcha 53; **changed 2026-12-15 from switching charging off to locking the charger**; built, tested with fakes, **not deployed, never run on the real charger**: no test
+  toggled it). The name `VppCarPause` stayed. [VppCarPause.cs](Backend/App/Services/Energy/Vpp/VppCarPause.cs):
   the pure `VppCarPause.Decide` (every rule, in `CarPauseTests`) and `CarChargerVppPause`, which runs it on **every `SetBatteryState` pass** (after the VPP plan
-  and the boosts are known, so a pause is always lifted whatever else the pass does; it awaits only the decision, the switch command goes unawaited, and a failure
-  there leaves the car charging). Commands go through `ICarChargerControl.SetSwitchAsync` (`HypervoltPro3`, `IConfirmedServiceCaller`: confirmed, never retried, paced
-  like other switches) and are judged by **reading the switch back 30 s later** (`VppCarPause.Settle`, a pass is scheduled for it), not by the status code.
-  - **Pause** when an export event is running (the VPP plan says Discharge), the setting is on, the switch exists and reads **on**, the battery is above the event's
-    floor + 2%, no hold/charge/"don't export" boost is in force, and the car is drawing current **or** an Octopus dispatch covers now. A charger already off is
-    never touched. **Resume** when a record exists and any of that stops holding: the event ended or was cancelled, the setting went off, a boost started, or the
-    app restarted after the end. `car-pause.json` in the cache folder is the record (event, entity, whether a dispatch covered the pause, re-asserts): **only what
-    the record says the app paused is put back**, and it survives a restart.
-  - **The resume is not blind.** The Hypervolt turns `switch.hypervolt_charging` on at the start of each dispatch and off at its end by itself (its history 2026-11-29 to
-    12-03), so a blind "on" at 16:00 after a dispatch that also ended at 16:00 would start a charge at the day rate that nothing stops. It switches on only if a
-    dispatch covers now, or the charge it paused was not Octopus's (no dispatch covered it at the pause: the owner's, from the app). Otherwise it forgets the record
-    and leaves the charger off, logged ("leaving the car charger off, as it is between dispatches"). **Unproven whether Octopus then starts the next dispatch with the
-    switch off** (it did on the days seen, where the switch was off between dispatches, but nothing has paused one).
-  - **Switched back on during the event** (Octopus smart control and a person look the same): turned off once more, then left alone for the event (`GaveUp`).
-  - **Setting** `carCharger.pauseForVpp` (`bool?`, null = on) and `carCharger.chargerSwitchId` (the switch; unset means `switch.hypervolt_charging` **only if
+  and the boosts are known, so a lock is always lifted whatever else the pass does; it awaits only the decision, the lock command goes unawaited, and a failure
+  there leaves the car charging). Commands go through `ICarChargerControl.SetLockAsync` (`HypervoltPro3`, `IConfirmedServiceCaller`: confirmed, never retried, paced
+  like other switches) and are judged by **reading the lock back 30 s later** (`VppCarPause.Settle`, a pass is scheduled for it), not by the status code.
+  - **Why a lock, not the charging switch** (owner's decision, 2026-12-15): in Super Eco the Hypervolt turns `switch.hypervolt_charging` back on by itself within seconds of
+    seeing an export (gotcha 59: seen 2026-12-04 with the switch off beforehand), so a charger switched off does not stay off and the export goes into the car anyway. And
+    since the dispatch ended at 05:40 on 2026-12-15 that switch had been off with the car plugged in on Super Eco, which the old rule ("the switch reads on") treated as
+    "nothing to pause". The lock is `switch.hypervolt_lock_state` (on is locked; it exists and had read off, unchanged, for the 10 days before; read from the recorder).
+    **The lock is used for both windows, a VPP export event and a joined Power Down** (see the Power Down section), since the same Super Eco problem applies to both.
+  - **Lock** when a window is running (an export event: the VPP plan says Discharge), the setting is on, the house has a lock entity, the lock reads **off**, the car is
+    plugged in (`IsPluggedIn ?? LastKnownIsPluggedIn`) or already drawing current, **whatever `switch.hypervolt_charging` reads**, and for an event the battery is above the event's
+    floor + 2% and no hold/charge/"don't export" boost is in force. **What changed from the switch version:** "the car is drawing current **or** an Octopus dispatch covers now"
+    became "plugged in or drawing current" (a plugged-in Super Eco car starts from the export with no dispatch and no current yet); the other two conditions are unchanged. A charger
+    already locked by someone else is never touched (and never unlocked), and is not counted as proof. **Unlock** when a record exists and any of that stops holding: the window ended or was
+    cancelled, the setting went off, a boost started, or the app restarted after the end. `car-pause.json` in the cache folder is the record (`via`: lock, window, entity,
+    re-asserts): **only what the record says the app locked is unlocked**, and it survives a restart.
+  - **What was removed with the switch** (reasoned, not just dropped): the dispatch-aware "don't switch on between dispatches" resume (`InDispatch`, `chargeWanted`), because
+    unlocking starts no charge (Octopus and the charge mode decide that), so there is nothing to guard; the check that the switch reads "on" before pausing; and the "forget an
+    unreadable charger after 30 minutes" release, because a charger left **locked** stops the owner charging at all (the old one was merely off). An unreadable lock after a window now
+    keeps the record, tries every minute, warns once ("may still be locked") and unlocks as soon as it reads. **Kept:** the 30 s settling time, the three tries to unlock then an
+    error ("needs unlocking by hand"), the pause for a window that began under a boost being refused, the stale charger reading as null (a lock that cannot be read back is not
+    claimed), and `GaveUp`.
+  - **Unlocked during the window** (a person in the Hypervolt app, or anything else): locked once more, then left alone for the window (`GaveUp`), and **a charger the app has given up on is not
+    unlocked at the end** (it is no longer the app's). `IsPauseConfirmed` is then false.
+  - **Records from before the lock** (`via` missing, which reads as the charging switch) are put back **the old way, once**: nothing while their window still runs (no lock is
+    sent over them and nothing is re-asserted), then after it the charging switch goes back on only if a dispatch covers now or the charge was not Octopus's, else the charger is left off
+    (as the Hypervolt leaves it between dispatches); only then does a new window get its lock. `ICarChargerControl.SetSwitchAsync` and `IsSwitchOn` stay for that and for the
+    solar soak (`CarSolarSoak` switches charging on to take wasted solar); `carCharger.chargerSwitchId` is therefore still used, by the soak.
+  - **Setting** `carCharger.pauseForVpp` (`bool?`, null = on) and the new `carCharger.chargerLockId` (`string?`; unset means `switch.hypervolt_lock_state` **only if
     Home Assistant has that entity**, else the house has nothing to pause and nothing happens), both in both `DeviceSettingsDto` copies. The owner's own settings
-    were the only ones read; **Kevin's house is unverified** (whether it has a Hypervolt, or a switch under another name). Page: a checkbox "Pause car charging
-    during VPP events" beside "Expected car charging", and "Charger on/off switch" in battery setup → Car charger.
-  - **The plan follows**: `AutoPlanRequest.PauseCarForVpp` (true when the setting is on and a switch exists) makes `BuildSlotsWithCar` plan an event slot car-free
+    were the only ones read; **Kevin's house is unverified** (whether it has a Hypervolt, or a lock under another name). Page: a checkbox "Pause car charging
+    during VPP events" beside "Expected car charging", and "Charger lock" (new) beside "Charger on/off switch" in battery setup → Car charger. A `lock.*` entity also works
+    (`lock.lock` / `lock.unlock`).
+  - **Unproven** (nothing has locked a real charger): that a locked Hypervolt stops Super Eco following an export; that a lock stops a charge **already running** (the VPP case
+    with the car mid-charge: the old pause turned charging off, this only locks); whether Octopus minds a locked charger in a dispatch (it may fail to start one: the lock is
+    held only for the window, but a dispatch inside a window is possible); what the charger does on unlock (does it start charging by itself?); how long the cloud takes to
+    show the lock (30 s is assumed). Try it with `tools/ha/charger-lock-test.cjs` (a dry run unless `--apply`, never run) with the owner watching.
+  - **The plan follows**: `AutoPlanRequest.PauseCarForVpp` (true when the setting is on and a charger lock exists) makes `BuildSlotsWithCar` plan an event slot car-free
     (`AutoSlot.CarPaused`, `CarCharging` false, expected-charging energy not drawn there), so the plan and projection export in it; the price stays the dispatch's
     cheap one (Octopus bills a dispatch window cheap whether or not the car draws: **unproven for a paused window**). The plan's reason says "with the car's charging
     paused for it", and the controller's decision reason ends "(the car's charging is paused for the event)". With the pause off a car-covered event slot holds and its
     reason says the car is why.
-  - **Deploy order: Functions first** (both `CarChargerSettingsDto` fields, or a save drops them), then the NetDaemon app on each house, then the website.
+  - **Deploy order: Functions first** (all three `CarChargerSettingsDto` fields, `pauseForVpp`, `pauseForPowerDown` and `chargerLockId`, or a save drops them), then the NetDaemon app on each house, then the website.
 - **"What if?" scenarios** (owner, 2026-12-02; built, not yet deployed; **run end to end on 2026-12-02 in LocalEnv**: a
   slider in the web page, the local Functions app on Azurite and the SignalR emulator, and the real NetDaemon app on the
   real devices behind the guard, which planned the week with the changed inputs in 10–16 ms in a Release build and answered
@@ -1886,30 +1905,31 @@ around them. Code in [Services/Energy/Octoplus](Backend/App/Services/Energy/Octo
 - **Settings** (battery setup, both `DeviceSettingsDto` copies; null means on, except the trim, where null means off): `battery.powerDownEnabled` (the whole feature),
   `battery.powerDownSavingSessions` (a Saving Session under an id of its own; in integration 19.2.1 the two entities are one list, so it
   changes nothing today), `battery.powerDownExportTrim`.
-- **Top-up export, and the car's charging paused for a joined session** (owner, 2026-12-15; built, tested with fakes, committed on
+- **Top-up export, and the car's charging paused (locked) for a joined session** (owner, 2026-12-15; built, tested with fakes, committed on
   `claude/powerdown-topup-2afb26`, **not deployed, never run on the real inverter or charger**). Why: a Power Down earns a Happy Hour token only when the
   half hour's **net** grid import (import less export) is under Octopus's baseline. Measured on the owner's house on 2026-12-15, the inverter in self-use
   leaks 10-16 Wh of import in a half hour and the baseline is that same leak (13.9 / 13.3 Wh per half hour that day, export baseline 0), so self-use alone is
   a coin flip, while exporting 0.05-0.1 kWh in the half hour beats it clearly. But the car is usually plugged in on Super Eco, and a Super Eco charger
   takes any forced export as surplus and starts (the reason `carAbsorbsExport` and `ExportDiversionGuard` exist), so the owner's decision was to pause the
   charger for the session and export a small top-up.
-  - **One pause, one record, one owner of the switch.** `VppCarPause` / `CarChargerVppPause` was generalised, not duplicated: `CarPauseRecord.Source`
+  - **One pause, one record, one owner of the lock.** `VppCarPause` / `CarChargerVppPause` was generalised, not duplicated: `CarPauseRecord.Source`
     (`VppEvent` = 0, the default for records on disk from before; `PowerDown` = 1) and a `CarPauseWindow` (source, start, end) replace "the event". A VPP
-    export event comes first; otherwise a joined session running now (`IPowerDownExport.Running`, joined only: an offered one pauses nothing). A Power Down
-    window is paused when the switch reads **on** and the car is plugged in (`IsPluggedIn ?? LastKnownIsPluggedIn`) **or** charging, **whether or not it draws
-    current** (a car charging ruins the session, and in Super Eco the top-up would start it), and needs no battery energy or boost check (those are the
-    event's). Every existing guarantee is the same code: the 30 s read-back, only what the app paused is put back, the dispatch-aware resume (`InDispatch`),
-    "switched back on: off once more, then left alone", the record in `car-pause.json`. **A VPP event and a session back to back** (or the reverse) keep the
-    charger off with no "on" between: `CarPauseKind.Extend` moves the record to the new window. Setting `carCharger.pauseForPowerDown` (`bool?`, null = on,
+    export event comes first; otherwise a joined session running now (`IPowerDownExport.Running`, joined only: an offered one pauses nothing). **How it is paused changed on
+    2026-12-15, the same day: the charger is locked, not switched off** (`switch.hypervolt_lock_state`, for both windows; the reasons, the conditions, what was removed and the
+    old records are in "The car charger is locked for a VPP export event" above): in Super Eco the Hypervolt turns its charging switch back on by itself within seconds of an
+    export (HOME-ASSISTANT.md gotcha 59), so a switched-off charger would hand the top-up to the car. A Power Down window is locked when the lock reads **off** and the car is
+    plugged in (`IsPluggedIn ?? LastKnownIsPluggedIn`) **or** charging, **whether or not it draws current and whatever the charging switch reads** (a car charging ruins the session, and
+    in Super Eco the top-up would start it), and needs no battery energy or boost check (those are the event's). Every existing guarantee is the same code: the 30 s read-back, only
+    what the app locked is unlocked, "unlocked during the window: locked once more, then left alone", the record in `car-pause.json`. **A VPP event and a session back to back** (or the
+    reverse) keep the charger locked with no unlock between: `CarPauseKind.Extend` moves the record to the new window. Setting `carCharger.pauseForPowerDown` (`bool?`, null = on,
     **both** `DeviceSettingsDto` copies; a separate switch from `pauseForVpp` so neither turns the other off), checkbox "Pause car charging during Power Down
     sessions" in battery setup → Car charger. Tests: `PowerDownCarPauseTests`, `CarPauseTests`.
-  - **`ICarChargerVppPause.IsPauseConfirmed(now)`** is true only when the app's own record is for a window still running, the switch reads **off**, and
+  - **`ICarChargerVppPause.IsPauseConfirmed(now)`** is true only when the app's own record is a **lock** for a window still running, the lock reads **on**, and
     30 s have passed since the command. `BatteryControlService.ReadCarAbsorbsExport` returns false while it is (the plan's `CarAbsorbsExport`, the swap to
-    self-use and the top-up all read it), for a VPP event's pause as well as a session's. **A charger that is off for any other reason does not count**
-    (no record): on the owner's Hypervolt the switch is off between Octopus dispatches by itself (HOME-ASSISTANT.md gotcha 54), so on a plugged-in Super Eco car
-    outside a dispatch the app pauses nothing (the switch is not on) and **the top-up does not run** (carAbsorbsExport is still true). That follows the brief's
-    wording, but it may mean the top-up rarely runs on that house; treating "off and plugged in" as safe is a one-line change once someone has seen that a
-    Hypervolt with its switch off does not start from an export (**unverified**).
+    self-use and the top-up all read it), for a VPP event's lock as well as a session's. **A charger that is off, or locked, for any other reason does not count**
+    (no record), and neither does a lock the app has given up on, a lock that never read back (Home Assistant said yes and it still reads off), or a quiet charger (the lock reads
+    null). That is why the top-up now runs on a plugged-in Super Eco car with the charging switch off between dispatches (the owner's house since 05:40 on 2026-12-15): the lock does
+    not depend on the switch. A Power Down record made before the lock is not confirmed.
   - **The top-up** ([PowerDownTopUp.cs](Backend/App/Services/Energy/Octoplus/PowerDownTopUp.cs), pure `PowerDownTopUpRules` and `PowerDownTopUpTracker`;
     controller side `UpdatePowerDownTopUpAsync`; tests `PowerDownTopUpRulesTests`, `PowerDownTopUpControlTests`): in each half hour (UTC :00 / :30, which
     are also the local half hours) of a joined session that no VPP export event touches, force-discharge briefly so the half hour's net grid import ends at
@@ -1938,11 +1958,11 @@ around them. Code in [Services/Energy/Octoplus](Backend/App/Services/Energy/Octo
     - **Setting** `battery.powerDownTopUp` (`bool?`, null = on, **both** `BatterySettingsDto` copies), checkbox "Export a little in each Power Down half hour so it counts" beside the other
       Power Down ones, disabled when Power Downs are off. **The Auto plan does not model it** (it is about 0.07 kWh a half hour, so the plan and projection are left as they are).
     - The car solar soak also stands aside for a session (`vppNear` is true for a joined session within its 10-minute lead and tail), so it never switches the charger on in one.
-  - **Unproven**: that a Hypervolt pauses and resumes from `switch.hypervolt_charging` in a session as in an event; that Force Discharge for about a minute lands in the grid meter
+  - **Unproven**: that a locked Hypervolt stops Super Eco following the top-up's export and stops a charge already running (the lock's four unknowns are listed under "The car charger is locked for a VPP export event"); what the charger does on unlock; that Force Discharge for about a minute lands in the grid meter
     as the model expects and that the inverter's mode switch is quick enough for a 30-65 s burst; the 90 s, 30 s, 2 minutes, 3 bursts and 0.4 kWh numbers are chosen, not fitted; the
     baseline sensors' real shape (read only through `tools/ha/octoplus.cjs` and the owner's report, never parsed by the app before); whether the net Octopus measures matches the
-    live sensors' integral; whether a Power Down paused with no dispatch and no charge leaves the car in a state Octopus is happy with afterwards. **Deploy order:** Functions first
-    (both `DeviceSettingsDto` copies must know `carCharger.pauseForPowerDown` and `battery.powerDownTopUp`, or a save drops them), then the NetDaemon app, then the website.
+    live sensors' integral; whether a locked charger leaves the car in a state Octopus is happy with afterwards. **Deploy order:** Functions first
+    (both `DeviceSettingsDto` copies must know `carCharger.pauseForPowerDown`, `carCharger.chargerLockId` and `battery.powerDownTopUp`, or a save drops them), then the NetDaemon app, then the website.
 - **How Octopus measures a Power Down** (its FAQ, <https://octopus.energy/blog/saving-sessions-faqs>, updated 20 October 2026, read
   2026-12-08; the owner pointed to it):
   - Homes with solar or a battery are measured **net of export**: export counts as part of typical use, and the reward is on the change

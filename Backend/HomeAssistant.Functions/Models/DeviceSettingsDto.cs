@@ -42,6 +42,9 @@ public class CarChargerSettingsDto
     /// <summary>The car charger's on/off switch, which the NetDaemon app pauses during a VPP export event. Stored and served as-is. Mirrors Backend/App/Shared/DeviceSettingsDto.cs.</summary>
     public string? ChargerSwitchId { get; set; }
 
+    /// <summary>The switch that locks the car charger, which the NetDaemon app locks for a VPP export event or a joined Power Down. Stored and served as-is. A field missing here is dropped on save. Mirrors Backend/App/Shared/DeviceSettingsDto.cs.</summary>
+    public string? ChargerLockId { get; set; }
+
     /// <summary>Whether the app pauses the car's charging during a VPP export event; null means yes. A field missing here is dropped on save.</summary>
     public bool? PauseForVpp { get; set; }
 

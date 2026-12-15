@@ -273,7 +273,7 @@ public sealed class PowerDownTopUpRulesTests
     }
 }
 
-/// <summary>The car charger's pause for a joined Power Down: the same record and rules as the VPP pause (owner, 2026-12-15).</summary>
+/// <summary>The car charger's lock for a joined Power Down: the same record and rules as the VPP pause (owner, 2026-12-15).</summary>
 [TestClass]
 public sealed class PowerDownCarPauseTests
 {
@@ -316,100 +316,119 @@ public sealed class PowerDownCarPauseTests
     }
 
     [TestMethod]
-    public async Task ASessionPausesAPluggedInCar_WhetherOrNotItIsDrawingCurrent_AndPutsItBackAfter()
+    public async Task ASessionLocksAPluggedInCar_WhetherOrNotItIsDrawingCurrent_AndUnlocksAfter()
     {
         Rig rig = new();
 
         CarPauseOutcome start = await rig.At_(At(17, 0, 1), Session, plugged: true, charging: false);
         start.Step.Kind.ShouldBe(CarPauseKind.Pause);
         start.Note.ShouldBe("the car's charging is paused for the Power Down");
-        rig.Charger.Commands.ShouldBe([false]);
+        rig.Charger.LockCommands.ShouldBe([true]);
+        rig.Charger.Commands.ShouldBeEmpty("the charging switch is never touched");
         rig.Sut.Record!.Source.ShouldBe(CarPauseSource.PowerDown);
+        rig.Sut.Record.Via.ShouldBe(CarPauseVia.Lock);
 
         (await rig.At_(At(17, 30), Session)).Step.Kind.ShouldBe(CarPauseKind.Nothing);
-        rig.Charger.Commands.ShouldBe([false]);
+        rig.Charger.LockCommands.ShouldBe([true]);
 
         CarPauseOutcome end = await rig.At_(At(18, 0, 1), null);
         end.Step.Kind.ShouldBe(CarPauseKind.Resume);
         end.Step.Reason.ShouldContain("the Power Down is over");
-        rig.Charger.Commands.ShouldBe([false, true]);
-        rig.Charger.IsSwitchOn.ShouldBe(true);
+        rig.Charger.LockCommands.ShouldBe([true, false]);
+        rig.Charger.IsLocked.ShouldBe(false);
 
         (await rig.At_(At(18, 1), null)).Step.Kind.ShouldBe(CarPauseKind.Release);
         rig.Sut.Record.ShouldBeNull();
     }
 
     [TestMethod]
-    public async Task ACarThatIsNotPluggedInIsNotPaused_AndNoWindowMeansNothingToDo()
+    public async Task ACarThatIsNotPluggedInIsNotLocked_AndNoWindowMeansNothingToDo()
     {
         Rig rig = new();
 
         (await rig.At_(At(17, 0, 1), Session, plugged: false, charging: false)).Step.Kind.ShouldBe(CarPauseKind.Nothing);
-        rig.Charger.Commands.ShouldBeEmpty();
+        rig.Charger.LockCommands.ShouldBeEmpty();
         rig.Sut.Record.ShouldBeNull();
 
         // No joined session (an offered one is never handed to the pause): nothing to read, nothing sent.
         (await rig.At_(At(17, 5), null)).Step.Kind.ShouldBe(CarPauseKind.Nothing);
-        rig.Charger.Commands.ShouldBeEmpty();
+        rig.Charger.LockCommands.ShouldBeEmpty();
     }
 
     [TestMethod]
-    public async Task AChargerAlreadyOffIsNotTouched()
+    public async Task AChargerWhoseChargingSwitchIsOff_IsStillLocked()
     {
+        // The owner's case on 2026-12-15: charging off between dispatches with the car plugged in on Super Eco, where the Hypervolt turns it on
+        // by itself when it sees an export. The lock does not depend on what the charging switch reads.
         Rig rig = new();
         rig.Charger.IsSwitchOn = false;
 
-        (await rig.At_(At(17, 0, 1), Session)).Step.Kind.ShouldBe(CarPauseKind.Nothing);
+        (await rig.At_(At(17, 0, 1), Session)).Step.Kind.ShouldBe(CarPauseKind.Pause);
+
+        rig.Charger.LockCommands.ShouldBe([true]);
         rig.Charger.Commands.ShouldBeEmpty();
-        rig.Sut.IsPauseConfirmed(At(17, 10)).ShouldBeFalse("only a pause of the app's own counts as proof that nothing is taking an export");
+        rig.Sut.IsPauseConfirmed(At(17, 1)).ShouldBeTrue();
     }
 
     [TestMethod]
-    public async Task AfterASessionThatPausedACharge_OctopusStarted_TheChargerIsLeftOffBetweenDispatches()
+    public async Task AChargerThatIsAlreadyLocked_IsNotTouched_AndNotProof()
     {
+        Rig rig = new();
+        rig.Charger.IsLocked = true;
+
+        (await rig.At_(At(17, 0, 1), Session)).Step.Kind.ShouldBe(CarPauseKind.Nothing);
+        rig.Charger.LockCommands.ShouldBeEmpty();
+        rig.Sut.IsPauseConfirmed(At(17, 10)).ShouldBeFalse("only a lock of the app's own counts as proof that nothing is taking an export");
+    }
+
+    [TestMethod]
+    public async Task TheChargerIsUnlockedAtTheEnd_WhateverTheDispatches()
+    {
+        // The switch-off pause was left off when the dispatch was over (a blind "on" would start a charge nothing stops). Unlocking starts none.
         Rig rig = new();
         rig.Charger.Dispatches.Add((At(16, 0), At(17, 30)));
 
         (await rig.At_(At(17, 0, 1), Session, charging: true)).Step.Kind.ShouldBe(CarPauseKind.Pause);
-        rig.Sut.Record!.InDispatch.ShouldBeTrue();
+        rig.Sut.Record!.InDispatch.ShouldBeFalse("a lock record never reads the dispatches");
 
-        // The dispatch is over by the end of the session: switching the charger on would start a charge at the day rate that nothing stops.
         CarPauseOutcome end = await rig.At_(At(18, 0, 1), null);
-        end.Step.Kind.ShouldBe(CarPauseKind.Release);
-        end.Step.Reason.ShouldContain("leaving the car charger off");
-        rig.Charger.Commands.ShouldBe([false]);
-        rig.Sut.Record.ShouldBeNull();
+        end.Step.Kind.ShouldBe(CarPauseKind.Resume);
+        rig.Charger.LockCommands.ShouldBe([true, false]);
     }
 
     [TestMethod]
-    public async Task ASessionDuringADispatch_PutsTheChargerBack_OnlyWhileTheDispatchStillCoversNow()
-    {
-        Rig rig = new();
-        rig.Charger.Dispatches.Add((At(16, 0), At(19, 0)));
-
-        await rig.At_(At(17, 0, 1), Session, charging: true);
-        (await rig.At_(At(18, 0, 1), null)).Step.Kind.ShouldBe(CarPauseKind.Resume);
-        rig.Charger.Commands.ShouldBe([false, true]);
-    }
-
-    [TestMethod]
-    public async Task SwitchedBackOnDuringTheSession_PausedOnceMore_ThenLeftAlone()
+    public async Task ASuperEcoChargerSwitchingItsChargingBackOn_DoesNotUndoTheLock_OrTriggerAReassert()
     {
         Rig rig = new();
         await rig.At_(At(17, 0, 1), Session);
-        rig.Charger.IsSwitchOn = true;
 
-        (await rig.At_(At(17, 5), Session)).Step.Kind.ShouldBe(CarPauseKind.Reassert);
-        rig.Charger.Commands.ShouldBe([false, false]);
-
+        // The Hypervolt turns switch.hypervolt_charging on by itself in Super Eco; the lock is what holds, and nothing is fought.
         rig.Charger.IsSwitchOn = true;
-        (await rig.At_(At(17, 10), Session)).Step.Kind.ShouldBe(CarPauseKind.GiveUp);
-        rig.Charger.Commands.ShouldBe([false, false]);
-        rig.Sut.IsPauseConfirmed(At(17, 20)).ShouldBeFalse("a charger the app has given up on is not known to be paused");
+        (await rig.At_(At(17, 5), Session)).Step.Kind.ShouldBe(CarPauseKind.Nothing);
+
+        rig.Charger.LockCommands.ShouldBe([true]);
+        rig.Charger.Commands.ShouldBeEmpty();
+        rig.Sut.IsPauseConfirmed(At(17, 5)).ShouldBeTrue();
     }
 
     [TestMethod]
-    public async Task TheRecordSurvivesARestart_AndTheChargerIsStillPutBack()
+    public async Task UnlockedDuringTheSession_LockedOnceMore_ThenLeftAlone()
+    {
+        Rig rig = new();
+        await rig.At_(At(17, 0, 1), Session);
+        rig.Charger.IsLocked = false;
+
+        (await rig.At_(At(17, 5), Session)).Step.Kind.ShouldBe(CarPauseKind.Reassert);
+        rig.Charger.LockCommands.ShouldBe([true, true]);
+
+        rig.Charger.IsLocked = false;
+        (await rig.At_(At(17, 10), Session)).Step.Kind.ShouldBe(CarPauseKind.GiveUp);
+        rig.Charger.LockCommands.ShouldBe([true, true]);
+        rig.Sut.IsPauseConfirmed(At(17, 20)).ShouldBeFalse("a charger the app has given up on is not known to be locked");
+    }
+
+    [TestMethod]
+    public async Task TheRecordSurvivesARestart_AndTheChargerIsStillUnlocked()
     {
         string path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"car-pause-{Guid.NewGuid():N}.json");
         try
@@ -421,10 +440,11 @@ public sealed class PowerDownCarPauseTests
             CarChargerVppPause restarted = rig.Build();
             restarted.Record.ShouldNotBeNull();
             restarted.Record!.Source.ShouldBe(CarPauseSource.PowerDown);
+            restarted.Record.Via.ShouldBe(CarPauseVia.Lock);
 
             CarPauseOutcome end = await rig.At_(At(18, 0, 1), null);
             end.Step.Kind.ShouldBe(CarPauseKind.Resume);
-            rig.Charger.Commands.ShouldBe([false, true]);
+            rig.Charger.LockCommands.ShouldBe([true, false]);
         }
         finally
         {
@@ -433,16 +453,16 @@ public sealed class PowerDownCarPauseTests
     }
 
     [TestMethod]
-    public async Task TheSettingOffMeansNoPause_AndOnePauseInForceIsLifted()
+    public async Task TheSettingOffMeansNoLock_AndOneInForceIsLifted()
     {
         Rig rig = new();
         rig.Settings.CarCharger!.PauseForPowerDown = false;
         (await rig.At_(At(17, 0, 1), Session)).Step.Kind.ShouldBe(CarPauseKind.Nothing);
-        rig.Charger.Commands.ShouldBeEmpty();
+        rig.Charger.LockCommands.ShouldBeEmpty();
 
         rig.Settings.CarCharger.PauseForPowerDown = true;
         await rig.At_(At(17, 1), Session);
-        rig.Charger.Commands.ShouldBe([false]);
+        rig.Charger.LockCommands.ShouldBe([true]);
 
         rig.Settings.CarCharger.PauseForPowerDown = false;
         CarPauseOutcome off = await rig.At_(At(17, 5), Session);
@@ -451,7 +471,7 @@ public sealed class PowerDownCarPauseTests
     }
 
     [TestMethod]
-    public async Task TheVppSettingDoesNotSwitchOffTheSessionPause_AndTheReverse()
+    public async Task TheVppSettingDoesNotSwitchOffTheSessionLock_AndTheReverse()
     {
         Rig rig = new();
         rig.Settings.CarCharger!.PauseForVpp = false;
@@ -459,7 +479,6 @@ public sealed class PowerDownCarPauseTests
 
         Rig other = new();
         other.Settings.CarCharger!.PauseForPowerDown = false;
-        other.Charger.Dispatches.Add((At(14, 0), At(18, 0)));
         VppPlan running = new(VppPlanAction.Discharge, 20, 20, 20, new VppEvent(At(15, 0), At(16, 0), VppEventDirection.Export, false), "event");
         other.Time.SetSpecificDateTime(At(15, 0, 1));
         CarPauseOutcome outcome = await other.Sut.EvaluateAsync(running, true, true, false);
@@ -469,10 +488,9 @@ public sealed class PowerDownCarPauseTests
     }
 
     [TestMethod]
-    public async Task ASessionRightAfterAnEvent_KeepsTheChargerPaused_WithoutPuttingItBackBetween()
+    public async Task ASessionRightAfterAnEvent_KeepsTheChargerLocked_WithoutUnlockingItBetween()
     {
         Rig rig = new();
-        rig.Charger.Dispatches.Add((At(14, 0), At(19, 0)));
         VppPlan running = new(VppPlanAction.Discharge, 20, 20, 20, new VppEvent(At(16, 0), At(17, 0), VppEventDirection.Export, false), "event");
 
         rig.Time.SetSpecificDateTime(At(16, 0, 1));
@@ -483,7 +501,7 @@ public sealed class PowerDownCarPauseTests
         CarPauseOutcome next = await rig.At_(At(17, 0, 1), Session);
         next.Step.Kind.ShouldBe(CarPauseKind.Extend);
         next.Note.ShouldBe("the car's charging is paused for the Power Down");
-        rig.Charger.Commands.ShouldBe([false], "no 'on' between the two");
+        rig.Charger.LockCommands.ShouldBe([true], "no unlock between the two");
         rig.Sut.Record!.Source.ShouldBe(CarPauseSource.PowerDown);
         rig.Sut.Record.EventEnd.ShouldBe(At(18, 0));
 
@@ -491,7 +509,7 @@ public sealed class PowerDownCarPauseTests
     }
 
     [TestMethod]
-    public async Task APauseIsConfirmedOnlyWhenTheSwitchReadsOff_ThirtySecondsAfterTheCommand_AndOnlyWhileTheWindowRuns()
+    public async Task APauseIsConfirmedOnlyWhenTheLockReadsOn_ThirtySecondsAfterTheCommand_AndOnlyWhileTheWindowRuns()
     {
         Rig rig = new();
         await rig.At_(At(17, 0, 1), Session);
@@ -500,10 +518,20 @@ public sealed class PowerDownCarPauseTests
         rig.Sut.IsPauseConfirmed(At(17, 0, 31)).ShouldBeTrue();
         rig.Sut.IsPauseConfirmed(At(18, 0, 0)).ShouldBeFalse("the window is over");
 
-        rig.Charger.IsSwitchOn = true;
-        rig.Sut.IsPauseConfirmed(At(17, 1)).ShouldBeFalse("the switch reads on again");
-        rig.Charger.IsSwitchOn = null;
-        rig.Sut.IsPauseConfirmed(At(17, 1)).ShouldBeFalse("unreadable is not proof");
+        rig.Charger.IsLocked = false;
+        rig.Sut.IsPauseConfirmed(At(17, 1)).ShouldBeFalse("the lock reads off again");
+        rig.Charger.IsLocked = null;
+        rig.Sut.IsPauseConfirmed(At(17, 1)).ShouldBeFalse("unreadable (or a quiet charger) is not proof");
+    }
+
+    [TestMethod]
+    public async Task ALockThatNeverTakes_IsNeverConfirmed()
+    {
+        Rig rig = new();
+        rig.Charger.Obey = false;
+        await rig.At_(At(17, 0, 1), Session);
+
+        rig.Sut.IsPauseConfirmed(At(17, 5)).ShouldBeFalse("Home Assistant said yes and the lock still reads off");
     }
 }
 
@@ -577,7 +605,8 @@ public sealed class PowerDownTopUpControlTests
         Setup s = new();
 
         await s.RunAsync(5, 85);
-        s.Charger.Commands.ShouldBe([false], "the car is paused at the start of the session");
+        s.Charger.LockCommands.ShouldBe([true], "the charger is locked at the start of the session");
+        s.Charger.Commands.ShouldBeEmpty();
         s.Rig.Sent.ShouldNotContain(BatteryState.ForceDischarging, "no burst in the first 90 seconds");
 
         await s.RunAsync(95, 95);
@@ -589,7 +618,7 @@ public sealed class PowerDownTopUpControlTests
         await s.RunAsync(110, 300);
         s.Rig.Current.ShouldBe(BatteryState.NormalTOU, "the burst ended");
         s.Rig.Sent.Count(x => x == BatteryState.ForceDischarging).ShouldBe(1);
-        s.Charger.Commands.ShouldBe([false], "the charger stays paused through the session");
+        s.Charger.LockCommands.ShouldBe([true], "the charger stays locked through the session");
     }
 
     [TestMethod]
@@ -600,7 +629,7 @@ public sealed class PowerDownTopUpControlTests
 
         await s.RunAsync(5, 300);
 
-        s.Charger.Commands.ShouldBeEmpty();
+        s.Charger.LockCommands.ShouldBeEmpty();
         s.Rig.Sent.ShouldNotContain(BatteryState.ForceDischarging);
     }
 
@@ -622,8 +651,8 @@ public sealed class PowerDownTopUpControlTests
         s.Rig.PlanSays(AutoAction.Export);
 
         await s.Rig.PassAtAsync(Five.AddSeconds(5));
-        s.Rig.Current.ShouldBe(BatteryState.NormalTOU, "the charger is only just paused: the export would still go into the car");
-        s.Charger.Commands.ShouldBe([false]);
+        s.Rig.Current.ShouldBe(BatteryState.NormalTOU, "the charger is only just locked: the export would still go into the car");
+        s.Charger.LockCommands.ShouldBe([true]);
 
         await s.Rig.PassAtAsync(Five.AddSeconds(40));
         s.Rig.Current.ShouldBe(BatteryState.ForceDischarging, "the app's pause is confirmed, so the plan's export no longer needs holding back");
@@ -696,12 +725,12 @@ public sealed class PowerDownTopUpControlTests
         off.Rig.Held.Battery!.PowerDownTopUp = false;
         await off.RunAsync(5, 300);
         off.Rig.Sent.ShouldNotContain(BatteryState.ForceDischarging);
-        off.Charger.Commands.ShouldBe([false], "the car pause is a setting of its own");
+        off.Charger.LockCommands.ShouldBe([true], "the car pause is a setting of its own");
 
         Setup offered = new(joined: false);
         await offered.RunAsync(5, 300);
         offered.Rig.Sent.ShouldNotContain(BatteryState.ForceDischarging);
-        offered.Charger.Commands.ShouldBeEmpty("an offered session that is not joined pauses nothing");
+        offered.Charger.LockCommands.ShouldBeEmpty("an offered session that is not joined locks nothing");
     }
 
     [TestMethod]
@@ -726,5 +755,39 @@ public sealed class PowerDownTopUpControlTests
 
         s.Rig.Sent.ShouldContain(BatteryState.ForceDischarging);
         (await LastReasonAsync(s.Rig, r => r.Contains("below the baseline"))).ShouldContain("not known, taken as 0");
+    }
+
+    [TestMethod]
+    public async Task ASuperEcoCharger_TurningItsChargingSwitchOn_DuringATopUp_DoesNotStopIt_BecauseTheLockHolds()
+    {
+        // The Hypervolt turns switch.hypervolt_charging back on by itself within seconds of seeing an export (gotcha 59), which is why the pause is
+        // a lock and not a switched-off charger. The top-up neither reads that switch nor fights it.
+        Setup s = new();
+        await s.RunAsync(5, 95);
+        s.Rig.Sent.ShouldContain(BatteryState.ForceDischarging);
+
+        s.Charger.IsSwitchOn = true;
+        await s.RunAsync(110, 125);
+        s.Rig.Current.ShouldBe(BatteryState.ForceDischarging, "the burst carries on");
+
+        await s.RunAsync(140, 300);
+        s.Rig.Current.ShouldBe(BatteryState.NormalTOU, "and ends when it has exported enough, as without the switch");
+        s.Rig.Sent.Count(x => x == BatteryState.ForceDischarging).ShouldBe(1);
+        s.Charger.LockCommands.ShouldBe([true], "the lock was neither undone nor re-sent");
+        s.Charger.Commands.ShouldBeEmpty();
+    }
+
+    [TestMethod]
+    public async Task ALockThatDoesNotReadBack_MeansNoTopUp()
+    {
+        // Home Assistant accepts the command and the lock still reads off (or the charger is quiet): nothing is proven, so the car may take the export.
+        Setup s = new();
+        s.Charger.Obey = false;
+
+        await s.RunAsync(5, 300);
+
+        s.Rig.Sent.ShouldNotContain(BatteryState.ForceDischarging);
+        s.Charger.LockCommands.ShouldContain(true);
+        s.Charger.Commands.ShouldBeEmpty();
     }
 }
