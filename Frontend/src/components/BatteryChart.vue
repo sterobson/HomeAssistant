@@ -89,7 +89,7 @@
     <!-- The canvas gets its own box below the toggles (the chart sizes itself to its parent, so with the toggles in the
          same parent it ran as far below it as the toggles are tall, and over whatever sits under this component) -->
     <div v-else class="chart-canvas-area" @chart-recreate="onChartRecreate">
-      <Line ref="chartRef" :key="chartKey" :data="chartData" :options="chartOptions" :plugins="[octoplusSessionPlugin, vppEventPlugin, usageBoostPlugin, batteryOverridePlugin, batteryDecisionsPlugin, zoneRenderingPlugin, zoneInteractionPlugin]" />
+      <Line ref="chartRef" :key="chartKey" :data="chartData" :options="chartOptions" :plugins="[captionLayoutPlugin, octoplusSessionPlugin, vppEventPlugin, usageBoostPlugin, batteryOverridePlugin, batteryDecisionsPlugin, zoneRenderingPlugin, zoneInteractionPlugin]" />
     </div>
   </div>
 </template>
@@ -113,7 +113,8 @@ import {
   zoneMaxPercent,
   uncoveredZones
 } from '../utils/batteryZones.js'
-import { drawAutoZoneArea, drawAutoZoneFloor, drawAutoZoneCeiling } from '../utils/batteryZonesCanvas.js'
+import { drawAutoZoneArea, drawAutoZoneFloor, drawAutoZoneCeiling, drawAutoCaption } from '../utils/batteryZonesCanvas.js'
+import { layoutChartCaptions } from '../utils/chartCaptionLayout.js'
 import { netCostPence, vppEarningsPence, vppEventLabel, VPP_ESTIMATE_NOTE } from '../utils/vppEvents.js'
 import { decisionTooltipLines, segmentAtMinute } from '../utils/batteryDecisions.js'
 import { plannedTooltipLines, predictionWhyLines } from '../utils/autoPlan.js'
@@ -127,6 +128,7 @@ import {
   decisionStripRect,
   drawDecisionStrip,
   drawEventMarker,
+  eventMarkerBox,
   drawPlanLines,
   drawPlannedStrip,
   lineSwatch
@@ -698,14 +700,134 @@ const vppEventPlugin = {
   }
 }
 
+// Where every caption inside the plot goes (owner, 2026-12-15: "Captions should never overlap"). The planned usage and battery action
+// pills, the manual zones' label pills and the Auto zones' target and aim captions are laid out together, once per draw, by
+// chartCaptionLayout.js, in the first hook of the first plugin; each plugin then draws only what was placed for it, where it always
+// drew it, so the order things are painted in, and every style, is as before. A caption with no free place is left out; its line or
+// band is not.
+const captionLayouts = new WeakMap()
+
+/** The zones' segments in draw order, each with a key the layout and the drawing share. */
+function flattenZoneSegments(zones) {
+  const flat = []
+  for (const zone of zonesInDrawOrder(zones)) {
+    const segs = getDisplaySegments(zone)
+    // The largest segment of each zone carries its label and captions
+    let largestIdx = 0
+    let largestWidth = 0
+    for (let i = 0; i < segs.length; i++) {
+      const w = segs[i].endMinutes - segs[i].startMinutes
+      if (w > largestWidth) { largestWidth = w; largestIdx = i }
+    }
+    segs.forEach((seg, i) => flat.push({ seg, zone, isLargest: i === largestIdx, key: String(flat.length) }))
+  }
+  return flat
+}
+
+function chargePixel(chart, percent) {
+  const { chartArea } = chart
+  const yChargeScale = chart.scales.yCharge
+  return yChargeScale
+    ? yChargeScale.getPixelForValue(percent)
+    : chartArea.bottom - (percent / 100) * (chartArea.bottom - chartArea.top)
+}
+
+function layoutCaptionsFor(chart) {
+  const { ctx, chartArea } = chart
+  const xScale = chart.scales.x
+  if (!chartArea || !xScale) return new Map()
+  const measure = (text, font) => {
+    ctx.save()
+    ctx.font = font
+    const width = ctx.measureText(text).width
+    ctx.restore()
+    return width
+  }
+  const input = {
+    area: chartArea,
+    canvasArea: { left: 0, right: chart.width, top: 0, bottom: chart.height },
+    measure,
+    manual: [],
+    autos: [],
+    actions: [],
+    usage: [],
+    obstacles: []
+  }
+  if (props.chartMode === 'battery') {
+    for (const { seg, zone, isLargest, key } of flattenZoneSegments(zonesToDraw())) {
+      const startPx = xScale.getPixelForValue(seg.startMinutes)
+      const endPx = xScale.getPixelForValue(seg.endMinutes)
+      const targetY = chargePixel(chart, seg.targetPercent)
+      if (isAutoZone(seg)) {
+        const aimMax = zoneMaxPercent(seg)
+        input.autos.push({
+          key, startPx, endPx, targetY,
+          ceilingY: aimMax < 100 ? chargePixel(chart, aimMax) : null,
+          targetTexts: isLargest ? autoTargetCaptions(zone) : null,
+          aimText: isLargest && aimMax < 100 ? `aim ≤ ${aimMax}%` : null
+        })
+      } else if (isLargest) {
+        input.manual.push({ key, startPx, endPx, targetY, isImport: seg.action === 'import', label: zoneChartLabel(zone), shortLabel: zoneShortChartLabel(zone) })
+      }
+    }
+    if (props.eventMarker && chart.scales.yCharge) {
+      const box = eventMarkerBox(ctx, chartArea, xScale, chart.scales.yCharge, props.eventMarker)
+      if (box) input.obstacles.push(box)
+    }
+  }
+  if (hasVisibleOverrideBands.value) {
+    props.overrideBands.forEach((band, index) => {
+      input.actions.push({ key: String(index), text: band.label, ...boostBandPixels(chart, band) })
+    })
+  }
+  if (hasVisibleBoostBands.value) {
+    props.boostBands.forEach((band, index) => {
+      input.usage.push({ key: String(index), text: plannedUsageBandLabel(band), ...boostBandPixels(chart, band) })
+    })
+  }
+  return layoutChartCaptions(input)
+}
+
+const captionLayoutPlugin = {
+  id: 'captionLayout',
+  beforeDraw(chart) {
+    try {
+      captionLayouts.set(chart, layoutCaptionsFor(chart))
+    } catch (error) {
+      // A throw in a draw hook would blank the chart: draw it without captions instead
+      console.error('Chart captions could not be laid out', error)
+      captionLayouts.set(chart, new Map())
+    }
+  }
+}
+
+/** A pill (planned usage, battery action) at the box the layout chose, with its text. */
+function drawPill(ctx, placed, borderColour, background, textColour) {
+  ctx.save()
+  ctx.font = 'bold 10px sans-serif'
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.globalAlpha = 1
+  ctx.fillStyle = background
+  ctx.strokeStyle = borderColour
+  ctx.lineWidth = 1
+  ctx.beginPath()
+  if (ctx.roundRect) {
+    ctx.roundRect(placed.left, placed.top, placed.right - placed.left, placed.bottom - placed.top, 4)
+  } else {
+    ctx.rect(placed.left, placed.top, placed.right - placed.left, placed.bottom - placed.top)
+  }
+  ctx.fill()
+  ctx.stroke()
+  ctx.fillStyle = textColour
+  ctx.fillText(placed.text, placed.x, placed.y)
+  ctx.restore()
+}
+
 // The owner's planned usage (extra use they said they'd have) as a faint pink band over the window it covers, with a small label
 // at the top of the plot: its name and energy ("Oven 2 kWh"), or "Planned usage 2 kWh" with no name. Draw-only, like the VPP
 // bands, so the zone interactions are untouched.
 const BOOST_COLOUR = '#e84393'
-// How far below the top of the plot each row of labels starts. The first is clear of the zones' clock icons (the top 20px) and the
-// battery boosts' pills (26px down, 14 high); a label that would overlap another takes the next row.
-const PLANNED_LABEL_ROWS = [44, 62, 80]
-
 const hasVisibleBoostBands = computed(() =>
   MINUTE_AXIS_MODES.includes(props.chartMode) && props.boostBands.length > 0
 )
@@ -756,34 +878,12 @@ const usageBoostPlugin = {
     ctx.font = 'bold 10px sans-serif'
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
-    // The label is never left out for a narrow band (it is what names the band) and may be wider than it
-    const rowEdges = PLANNED_LABEL_ROWS.map(() => -Infinity)
-    for (const band of props.boostBands) {
-      const { left, right } = boostBandPixels(chart, band)
-      if (right <= left) continue
-      const text = plannedUsageBandLabel(band)
-      const pillW = ctx.measureText(text).width + 10
-      const pillH = 14
-      const centerX = Math.max(chartArea.left + pillW / 2, Math.min(chartArea.right - pillW / 2, (left + right) / 2))
-      let row = rowEdges.findIndex(edge => centerX - pillW / 2 >= edge + 3)
-      if (row < 0) row = rowEdges.length - 1
-      rowEdges[row] = centerX + pillW / 2
-      const pillY = chartArea.top + PLANNED_LABEL_ROWS[row]
-      ctx.globalAlpha = 1
-      ctx.fillStyle = themeColors.value.bgTertiary
-      ctx.strokeStyle = BOOST_COLOUR
-      ctx.lineWidth = 1
-      ctx.beginPath()
-      if (ctx.roundRect) {
-        ctx.roundRect(centerX - pillW / 2, pillY, pillW, pillH, 4)
-      } else {
-        ctx.rect(centerX - pillW / 2, pillY, pillW, pillH)
-      }
-      ctx.fill()
-      ctx.stroke()
-      ctx.fillStyle = themeColors.value.textPrimary
-      ctx.fillText(text, centerX, pillY + pillH / 2 + 0.5)
-    }
+    const layout = captionLayouts.get(chart)
+    if (!layout) { ctx.restore(); return }
+    props.boostBands.forEach((band, index) => {
+      const placed = layout.get(`usage:${index}`)
+      if (placed) drawPill(ctx, placed, BOOST_COLOUR, themeColors.value.bgTertiary, themeColors.value.textPrimary)
+    })
     ctx.restore()
   }
 }
@@ -837,31 +937,12 @@ const batteryOverridePlugin = {
     ctx.font = 'bold 10px sans-serif'
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
-    for (const band of props.overrideBands) {
-      const { left, right } = boostBandPixels(chart, band)
-      if (right <= left) continue
-      const text = band.label
-      const pillW = ctx.measureText(text).width + 10
-      const pillH = 14
-      // Too narrow for its name: leave it to the band, rather than a label wider than what it names
-      if (right - left < pillW * 0.6) continue
-      const centerX = Math.max(chartArea.left + pillW / 2, Math.min(chartArea.right - pillW / 2, (left + right) / 2))
-      const pillY = chartArea.top + 26
-      ctx.globalAlpha = 1
-      ctx.fillStyle = themeColors.value.bgTertiary
-      ctx.strokeStyle = OVERRIDE_COLOUR
-      ctx.lineWidth = 1
-      ctx.beginPath()
-      if (ctx.roundRect) {
-        ctx.roundRect(centerX - pillW / 2, pillY, pillW, pillH, 4)
-      } else {
-        ctx.rect(centerX - pillW / 2, pillY, pillW, pillH)
-      }
-      ctx.fill()
-      ctx.stroke()
-      ctx.fillStyle = themeColors.value.textPrimary
-      ctx.fillText(text, centerX, pillY + pillH / 2 + 0.5)
-    }
+    const layout = captionLayouts.get(chart)
+    if (!layout) { ctx.restore(); return }
+    props.overrideBands.forEach((band, index) => {
+      const placed = layout.get(`action:${index}`)
+      if (placed) drawPill(ctx, placed, OVERRIDE_COLOUR, themeColors.value.bgTertiary, themeColors.value.textPrimary)
+    })
     ctx.restore()
   }
 }
@@ -1222,29 +1303,11 @@ const zoneRenderingPlugin = {
 
     ctx.save()
 
-    // Flatten zones into display segments, track which is the largest per zone for label placement
-    const segmentsByZone = new Map()
-    for (const zone of zonesInDrawOrder(zones)) {
-      const segs = getDisplaySegments(zone)
-      segmentsByZone.set(zone, segs)
-    }
-
     // Auto zones first (zonesInDrawOrder), so the labels of the manual zones that win over them are on top
-    const allSegments = []
-    for (const [zone, segs] of segmentsByZone) {
-      // Find the largest segment for this zone (where we draw labels)
-      let largestIdx = 0
-      let largestWidth = 0
-      for (let i = 0; i < segs.length; i++) {
-        const w = segs[i].endMinutes - segs[i].startMinutes
-        if (w > largestWidth) { largestWidth = w; largestIdx = i }
-      }
-      for (let i = 0; i < segs.length; i++) {
-        allSegments.push({ seg: segs[i], zone, isLargest: i === largestIdx })
-      }
-    }
+    const allSegments = flattenZoneSegments(zones)
+    const layout = captionLayouts.get(chart) || new Map()
 
-    for (const { seg, zone, isLargest } of allSegments) {
+    for (const { seg, isLargest, key } of allSegments) {
       const startPx = xScale.getPixelForValue(seg.startMinutes)
       const endPx = xScale.getPixelForValue(seg.endMinutes)
       const width = endPx - startPx
@@ -1259,17 +1322,15 @@ const zoneRenderingPlugin = {
         : chartArea.bottom - (seg.targetPercent / 100) * areaHeight
 
       if (isAuto) {
-        // The target it aims to keep, a faint dashed line with a small caption above it; no arrow
-        drawAutoZoneFloor(ctx, chartArea, { startPx, endPx, floorY: targetY },
-          isLargest ? autoTargetCaptions(zone) : null, { colour: themeColors.value.auto })
+        // The target it aims to keep, a faint dashed line; its caption is where the layout put it, above or below; no arrow
+        drawAutoZoneFloor(ctx, chartArea, { startPx, endPx, floorY: targetY }, { colour: themeColors.value.auto })
+        drawAutoCaption(ctx, layout.get(`target:${key}`), { colour: themeColors.value.auto })
         // "Aim no higher than", only where it limits something (under 100)
         const aimMax = zoneMaxPercent(seg)
         if (aimMax < 100) {
-          const ceilingY = yChargeScale
-            ? yChargeScale.getPixelForValue(aimMax)
-            : chartArea.bottom - (aimMax / 100) * areaHeight
-          drawAutoZoneCeiling(ctx, chartArea, { startPx, endPx, ceilingY }, isLargest ? `aim ≤ ${aimMax}%` : null,
-            { colour: themeColors.value.auto })
+          const ceilingY = chargePixel(chart, aimMax)
+          drawAutoZoneCeiling(ctx, chartArea, { startPx, endPx, ceilingY }, { colour: themeColors.value.auto })
+          drawAutoCaption(ctx, layout.get(`aim:${key}`), { colour: themeColors.value.auto })
         }
       } else {
       // Target line (red for import, green for export)
@@ -1282,114 +1343,47 @@ const zoneRenderingPlugin = {
 
       // Only draw label and arrow on the largest segment
       if (isLargest) {
-        const label = zoneChartLabel(zone)
-        const textColor = isImport ? '#c0392b' : '#1e8449'
         const arrowColor = isImport ? 'rgba(231, 76, 60, 0.9)' : 'rgba(39, 174, 96, 0.9)'
         const arrowSize = 9
         const arrowGap = 5
-
-        ctx.font = 'bold 11px sans-serif'
-        const fullTextWidth = ctx.measureText(label).width
-        const shortLabel = zoneShortChartLabel(zone)
-
-        let displayLabel = null
-        if (width > fullTextWidth + 16) {
-          displayLabel = label
-        } else {
-          const shortWidth = ctx.measureText(shortLabel).width
-          if (width > shortWidth + 8) {
-            displayLabel = shortLabel
-          }
-        }
-
         const arrowTip = arrowGap
         const arrowBase = arrowGap + arrowSize * 1.5
-        const textOffset = arrowBase + 5
+        const dir = isImport ? 1 : -1
 
-        const pillBg = 'rgba(255, 255, 255, 0.92)'
-        const pillBorder = isImport ? 'rgba(231, 76, 60, 0.5)' : 'rgba(39, 174, 96, 0.5)'
-        const labelPadX = 6
-        const labelPadY = 3
-        const pillRadius = 4
+        ctx.beginPath()
+        ctx.moveTo(centerX, targetY + dir * arrowTip)
+        ctx.lineTo(centerX - arrowSize, targetY + dir * arrowBase)
+        ctx.lineTo(centerX + arrowSize, targetY + dir * arrowBase)
+        ctx.closePath()
+        ctx.fillStyle = arrowColor
+        ctx.fill()
 
-        if (isImport) {
-          ctx.beginPath()
-          ctx.moveTo(centerX, targetY + arrowTip)
-          ctx.lineTo(centerX - arrowSize, targetY + arrowBase)
-          ctx.lineTo(centerX + arrowSize, targetY + arrowBase)
-          ctx.closePath()
-          ctx.fillStyle = arrowColor
-          ctx.fill()
-          if (displayLabel) {
-            const labelW = ctx.measureText(displayLabel).width
-            const pillW = labelW + labelPadX * 2
-            const pillH = 14 + labelPadY * 2
-            let labelCenterX = centerX
-            const minCenter = chartArea.left + pillW / 2 + 2
-            const maxCenter = chartArea.right - pillW / 2 - 2
-            labelCenterX = Math.max(minCenter, Math.min(maxCenter, labelCenterX))
-            const pillX = labelCenterX - pillW / 2
-            const pillY = targetY + textOffset - labelPadY
-
-            ctx.fillStyle = pillBg
-            if (ctx.roundRect) {
-              ctx.beginPath()
-              ctx.roundRect(pillX, pillY, pillW, pillH, pillRadius)
-              ctx.fill()
-              ctx.strokeStyle = pillBorder
-              ctx.lineWidth = 1
-              ctx.stroke()
-            } else {
-              ctx.fillRect(pillX, pillY, pillW, pillH)
-              ctx.strokeStyle = pillBorder
-              ctx.lineWidth = 1
-              ctx.strokeRect(pillX, pillY, pillW, pillH)
-            }
-
-            ctx.fillStyle = textColor
-            ctx.textAlign = 'center'
-            ctx.textBaseline = 'top'
-            ctx.fillText(displayLabel, labelCenterX, targetY + textOffset)
+        // The label pill, if the layout found it a place (the full label or the short one)
+        const placed = layout.get(`zone:${key}`)
+        if (placed) {
+          const pillBorder = isImport ? 'rgba(231, 76, 60, 0.5)' : 'rgba(39, 174, 96, 0.5)'
+          ctx.font = 'bold 11px sans-serif'
+          const pillW = placed.right - placed.left
+          const pillH = placed.bottom - placed.top
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.92)'
+          if (ctx.roundRect) {
+            ctx.beginPath()
+            ctx.roundRect(placed.left, placed.top, pillW, pillH, 4)
+            ctx.fill()
+            ctx.strokeStyle = pillBorder
+            ctx.lineWidth = 1
+            ctx.stroke()
+          } else {
+            ctx.fillRect(placed.left, placed.top, pillW, pillH)
+            ctx.strokeStyle = pillBorder
+            ctx.lineWidth = 1
+            ctx.strokeRect(placed.left, placed.top, pillW, pillH)
           }
-        } else {
-          ctx.beginPath()
-          ctx.moveTo(centerX, targetY - arrowTip)
-          ctx.lineTo(centerX - arrowSize, targetY - arrowBase)
-          ctx.lineTo(centerX + arrowSize, targetY - arrowBase)
-          ctx.closePath()
-          ctx.fillStyle = arrowColor
-          ctx.fill()
-          if (displayLabel) {
-            const labelW = ctx.measureText(displayLabel).width
-            const pillW = labelW + labelPadX * 2
-            const pillH = 14 + labelPadY * 2
-            let labelCenterX = centerX
-            const minCenter = chartArea.left + pillW / 2 + 2
-            const maxCenter = chartArea.right - pillW / 2 - 2
-            labelCenterX = Math.max(minCenter, Math.min(maxCenter, labelCenterX))
-            const pillX = labelCenterX - pillW / 2
-            const pillY = targetY - textOffset - 14 - labelPadY
 
-            ctx.fillStyle = pillBg
-            if (ctx.roundRect) {
-              ctx.beginPath()
-              ctx.roundRect(pillX, pillY, pillW, pillH, pillRadius)
-              ctx.fill()
-              ctx.strokeStyle = pillBorder
-              ctx.lineWidth = 1
-              ctx.stroke()
-            } else {
-              ctx.fillRect(pillX, pillY, pillW, pillH)
-              ctx.strokeStyle = pillBorder
-              ctx.lineWidth = 1
-              ctx.strokeRect(pillX, pillY, pillW, pillH)
-            }
-
-            ctx.fillStyle = textColor
-            ctx.textAlign = 'center'
-            ctx.textBaseline = 'bottom'
-            ctx.fillText(displayLabel, labelCenterX, targetY - textOffset)
-          }
+          ctx.fillStyle = isImport ? '#c0392b' : '#1e8449'
+          ctx.textAlign = 'center'
+          ctx.textBaseline = placed.baseline
+          ctx.fillText(placed.text, placed.x, placed.y)
         }
       }
       }
