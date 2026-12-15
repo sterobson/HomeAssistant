@@ -15,6 +15,10 @@ namespace HomeAssistant.Services.Energy.Vpp;
 /// </summary>
 public sealed class CarPauseRecord
 {
+    /// <summary>What the app paused the charger for. Records written before Power Downs were paused for read as a VPP event (the default).</summary>
+    public CarPauseSource Source { get; set; }
+
+    /// <summary>The start of the window the pause is for: a VPP export event, or a joined Power Down (the name predates the second).</summary>
     public DateTimeOffset EventStart { get; set; }
 
     public DateTimeOffset EventEnd { get; set; }
@@ -57,22 +61,41 @@ public enum CarPauseKind
     Resume,
     /// <summary>Forget the pause without sending anything (the charger is already on, or is better left off).</summary>
     Release,
+    /// <summary>The charger is still off from our pause and another window wants it off straight away (a Power Down after a VPP event, or the reverse): keep it paused, under the new window, and send nothing.</summary>
+    Extend,
 }
+
+/// <summary>What the app pauses the car charger for. One record and one owner of the switch serve both, so they can never fight over it.</summary>
+public enum CarPauseSource
+{
+    /// <summary>A VPP export event: the car would take the battery's export (owner, 2026-12-03).</summary>
+    VppEvent = 0,
+
+    /// <summary>A joined Octopus Power Down: any charging counts against the session, and in a surplus mode the top-up export would start the car (owner, 2026-12-15).</summary>
+    PowerDown = 1,
+}
+
+/// <summary>A stretch of time the car charger should be off, and why.</summary>
+public sealed record CarPauseWindow(CarPauseSource Source, DateTimeOffset Start, DateTimeOffset End);
 
 public sealed record CarPauseStep(CarPauseKind Kind, string Reason, TimeSpan? CheckAgainIn = null);
 
-/// <param name="Event">The export event running now, per the battery plan (Discharge); null when none is.</param>
-/// <param name="BoostStopsExport">A battery boost (hold, charge or "don't export") is in force: the event does not export, so pausing the car would gain nothing.</param>
-/// <param name="BatteryHasEnergy">The battery is above the event's floor, so there is something to export.</param>
+/// <param name="Enabled">The pause is switched on in the settings for what it is (or would be) for.</param>
+/// <param name="Window">The VPP export event running now, per the battery plan (Discharge), else the joined Power Down running now; null when neither is.</param>
+/// <param name="BoostStopsExport">A battery boost (hold, charge or "don't export") is in force: a VPP event does not export, so pausing the car would gain nothing. Not asked of a Power Down.</param>
+/// <param name="BatteryHasEnergy">The battery is above the event's floor, so there is something to export. Not asked of a Power Down.</param>
 /// <param name="CarCharging">The charger is delivering current.</param>
 /// <param name="DispatchCoversNow">An Octopus dispatch covers this moment.</param>
-public sealed record CarPauseFacts(DateTimeOffset Now, bool Enabled, bool HasSwitch, bool? SwitchOn, VppEvent? Event, bool BoostStopsExport,
-    bool BatteryHasEnergy, bool CarCharging, bool DispatchCoversNow);
+/// <param name="CarPluggedIn">The car is plugged in (what a Power Down pause needs: it pauses a car that is not drawing yet, since in a surplus mode the top-up export would start it).</param>
+public sealed record CarPauseFacts(DateTimeOffset Now, bool Enabled, bool HasSwitch, bool? SwitchOn, CarPauseWindow? Window, bool BoostStopsExport,
+    bool BatteryHasEnergy, bool CarCharging, bool DispatchCoversNow, bool CarPluggedIn = false);
 
 /// <summary>
 /// Pausing the car's charging for a VPP export event (owner, 2026-12-03). An Octopus dispatch (12:30-16:00 on 2026-12-03) covered a whole
 /// 15:00-16:00 event: the car took 6.3 kW of the inverter's 8, so about 50p reached the grid instead of about £4.10. The app turns the
 /// charger's switch off for the event and back on after, and puts it back only if it paused it itself. Pure, so every rule is a test.
+/// Since 2026-12-15 the same record and rules pause the charger for a joined Octopus Power Down too (a car charging in a session ruins it,
+/// and in Super Eco the top-up export would start it).
 /// </summary>
 public static class VppCarPause
 {
@@ -90,20 +113,27 @@ public static class VppCarPause
 
     public static CarPauseStep Decide(CarPauseFacts f, CarPauseRecord? record)
     {
-        bool wants = f.Enabled && f.HasSwitch && f.Event != null && !f.BoostStopsExport;
+        bool boostBlocks = f.BoostStopsExport && f.Window?.Source == CarPauseSource.VppEvent;
+        bool wants = f.Enabled && f.HasSwitch && f.Window != null && !boostBlocks;
 
         if (record != null)
         {
-            bool sameEvent = f.Event != null && f.Event.Start == record.EventStart;
-            if (!wants || !sameEvent || f.Now >= record.EventEnd)
+            bool sameWindow = f.Window != null && f.Window.Source == record.Source && f.Window.Start == record.EventStart;
+            if (wants && !sameWindow && f.SwitchOn == false)
+            {
+                return new CarPauseStep(CarPauseKind.Extend,
+                    $"The car charger stays paused: {Label(f.Window!.Source)} follows {Label(record.Source)} straight away");
+            }
+
+            if (!wants || !sameWindow || f.Now >= record.EventEnd)
             {
                 return DecideResume(f, record);
             }
 
-            // During the event, with the charger paused by us.
+            // During the window, with the charger paused by us.
             if (f.SwitchOn != true || record.GaveUp)
             {
-                return Nothing("The car's charging stays paused for the event");
+                return Nothing($"The car's charging stays paused for {Label(record.Source)}");
             }
 
             TimeSpan sinceCommand = f.Now - record.LastCommandAt;
@@ -115,21 +145,31 @@ public static class VppCarPause
             if (record.Reasserts < MaxReasserts)
             {
                 return new CarPauseStep(CarPauseKind.Reassert,
-                    "The car charger was switched back on during the event (Octopus's smart control or a person; they look the same): pausing it once more", Settle);
+                    $"The car charger was switched back on during {Label(record.Source, "the event")} (Octopus's smart control or a person; they look the same): pausing it once more", Settle);
             }
 
-            return new CarPauseStep(CarPauseKind.GiveUp, "The car charger was switched on again after one re-assert: leaving it alone for the rest of the event");
+            return new CarPauseStep(CarPauseKind.GiveUp,
+                $"The car charger was switched on again after one re-assert: leaving it alone for the rest of {Label(record.Source, "the event")}");
         }
 
         if (!wants)
         {
-            return Nothing(f.Event == null ? "No VPP export event is running" : "The car pause does not apply");
+            return Nothing(f.Window == null ? "No VPP export event or joined Power Down is running" : "The car pause does not apply");
         }
 
         if (f.SwitchOn != true)
         {
             // Off, or unreadable: not ours to touch, and nothing to stop.
             return Nothing("The car charger is not on");
+        }
+
+        if (f.Window!.Source == CarPauseSource.PowerDown)
+        {
+            // Paused whether or not it is drawing current (owner, 2026-12-15): a car charging in a session ruins it, and a Super Eco charger
+            // would start from the top-up export. Not paused when there is no car to pause.
+            return f.CarPluggedIn || f.CarCharging
+                ? new CarPauseStep(CarPauseKind.Pause, "Pausing the car's charging for the Power Down so it does not count against the session", Settle)
+                : Nothing("The car is not plugged in, so there is nothing to pause for the Power Down");
         }
 
         if (!f.BatteryHasEnergy)
@@ -145,11 +185,15 @@ public static class VppCarPause
         return new CarPauseStep(CarPauseKind.Pause, "Pausing the car's charging for the VPP export event so the battery's export reaches the grid", Settle);
     }
 
+    /// <summary>What the pause is for, as a phrase: "the VPP export event" or "the Power Down". <paramref name="vppWording"/> replaces the first where older, shorter wording is kept.</summary>
+    private static string Label(CarPauseSource source, string? vppWording = null) =>
+        source == CarPauseSource.PowerDown ? "the Power Down" : vppWording ?? "the VPP export event";
+
     private static CarPauseStep DecideResume(CarPauseFacts f, CarPauseRecord record)
     {
         string why = !f.Enabled ? "the car pause was switched off"
-            : f.BoostStopsExport && f.Event != null ? "a battery boost stops the event exporting"
-            : "the VPP export event is over";
+            : f.BoostStopsExport && f.Window?.Source == CarPauseSource.VppEvent && record.Source == CarPauseSource.VppEvent ? "a battery boost stops the event exporting"
+            : $"{Label(record.Source)} is over";
 
         if (f.SwitchOn == true)
         {
@@ -189,7 +233,7 @@ public static class VppCarPause
 }
 
 /// <summary>What <see cref="ICarChargerVppPause.EvaluateAsync"/> decided, and the command it sent (not awaited by the battery pass).</summary>
-/// <param name="Note">A sentence for the battery decision while the car is paused for the event, else null.</param>
+/// <param name="Note">A sentence for the battery decision while the car is paused for the event or Power Down, else null.</param>
 /// <param name="CheckAgainIn">When to look again (a command was just sent, or the switch could not be read).</param>
 /// <param name="Command">The switch command in flight, or a completed task when none was needed. Tests await it; the controller does not.</param>
 public sealed record CarPauseOutcome(CarPauseStep Step, string? Note, TimeSpan? CheckAgainIn, Task Command)
@@ -199,14 +243,25 @@ public sealed record CarPauseOutcome(CarPauseStep Step, string? Note, TimeSpan? 
 
 public interface ICarChargerVppPause
 {
-    /// <summary>The pause is switched on in the settings and the house has a charger switch: the plan then treats event slots as car-free.</summary>
+    /// <summary>The VPP pause is switched on in the settings and the house has a charger switch: the plan then treats event slots as car-free.</summary>
     Task<bool> IsActiveAsync();
+
+    /// <summary>
+    /// True when the app itself has paused the charger for a window that is still running and the switch reads off, <see cref="VppCarPause.Settle"/>
+    /// after the command, so the charger is known not to be taking anything. While it is, a forced export cannot go into the car, so the
+    /// "plugged in on a surplus mode" rule that holds exports back does not apply (2026-12-15). A charger that is off for any other reason does
+    /// not count: only the app's own pause is proven.
+    /// </summary>
+    bool IsPauseConfirmed(DateTimeOffset now);
 
     /// <summary>
     /// Looks at the event, the battery, the car and the switch, decides and sends any command without waiting for it to land. Cheap: the
     /// battery pass awaits only the decision. Must run on every pass, so a pause is always lifted.
     /// </summary>
-    Task<CarPauseOutcome> EvaluateAsync(VppPlan plan, bool batteryHasEnergy, bool carCharging, bool boostStopsExport);
+    /// <param name="powerDown">The joined Power Down running now (a VPP export event, if there is one, comes first); null when none is.</param>
+    /// <param name="carPluggedIn">The car is plugged in, which is what pauses it for a Power Down.</param>
+    Task<CarPauseOutcome> EvaluateAsync(VppPlan plan, bool batteryHasEnergy, bool carCharging, bool boostStopsExport,
+        CarPauseWindow? powerDown = null, bool carPluggedIn = false);
 }
 
 /// <summary>Runs <see cref="VppCarPause"/> against the charger and keeps its record in the cache folder.</summary>
@@ -255,14 +310,25 @@ public sealed class CarChargerVppPause : ICarChargerVppPause
         }
     }
 
-    public async Task<bool> IsActiveAsync() => await IsEnabledAsync() && _charger.SwitchEntityId != null;
+    public async Task<bool> IsActiveAsync() => (await IsEnabledAsync(CarPauseSource.VppEvent)) && _charger.SwitchEntityId != null;
 
-    private async Task<bool> IsEnabledAsync()
+    public bool IsPauseConfirmed(DateTimeOffset now)
+    {
+        lock (_lock)
+        {
+            return _record is { GaveUp: false } record && now < record.EventEnd && _charger.IsSwitchOn == false
+                && now - record.LastCommandAt >= VppCarPause.Settle;
+        }
+    }
+
+    private async Task<bool> IsEnabledAsync(CarPauseSource source)
     {
         try
         {
             DeviceSettingsDto settings = await _settings.GetSettingsAsync();
-            return settings.CarCharger?.PauseForVpp ?? true;
+            return source == CarPauseSource.PowerDown
+                ? settings.CarCharger?.PauseForPowerDown ?? true
+                : settings.CarCharger?.PauseForVpp ?? true;
         }
         catch (Exception ex)
         {
@@ -272,11 +338,16 @@ public sealed class CarChargerVppPause : ICarChargerVppPause
         }
     }
 
-    public async Task<CarPauseOutcome> EvaluateAsync(VppPlan plan, bool batteryHasEnergy, bool carCharging, bool boostStopsExport)
+    public async Task<CarPauseOutcome> EvaluateAsync(VppPlan plan, bool batteryHasEnergy, bool carCharging, bool boostStopsExport,
+        CarPauseWindow? powerDown = null, bool carPluggedIn = false)
     {
-        bool enabled = await IsEnabledAsync();
         DateTimeOffset now = _time.GetUtcNow();
-        VppEvent? running = plan.Action == VppPlanAction.Discharge ? plan.Event : null;
+        VppEvent? runningEvent = plan.Action == VppPlanAction.Discharge ? plan.Event : null;
+
+        // A VPP export event always comes first (owner, 2026-12-08); a Power Down is only looked at when none is running.
+        CarPauseWindow? running = runningEvent != null
+            ? new CarPauseWindow(CarPauseSource.VppEvent, runningEvent.Start, runningEvent.End)
+            : powerDown is { Source: CarPauseSource.PowerDown } ? powerDown : null;
         string? entity = _charger.SwitchEntityId;
 
         CarPauseRecord? record;
@@ -291,6 +362,10 @@ public sealed class CarChargerVppPause : ICarChargerVppPause
             return CarPauseOutcome.Idle;
         }
 
+        // Whether the pause is switched on for what it is for: the window's kind, else the kind the record was made for (to say why a
+        // pause is lifted).
+        bool enabled = await IsEnabledAsync(running?.Source ?? record!.Source);
+
         bool? switchOn = _charger.IsSwitchOn;
         bool dispatchCovers = false;
         if (running != null || record != null)
@@ -298,7 +373,8 @@ public sealed class CarChargerVppPause : ICarChargerVppPause
             dispatchCovers = _charger.PlannedDispatches().Any(d => d.Start <= now && now < d.End);
         }
 
-        CarPauseFacts facts = new(now, enabled, entity != null, switchOn, running, boostStopsExport, batteryHasEnergy, carCharging, dispatchCovers);
+        CarPauseFacts facts = new(now, enabled, entity != null, switchOn, running, boostStopsExport, batteryHasEnergy, carCharging, dispatchCovers,
+            carPluggedIn);
 
         CarPauseStep step;
         Task command = Task.CompletedTask;
@@ -317,7 +393,8 @@ public sealed class CarChargerVppPause : ICarChargerVppPause
                 case CarPauseKind.Pause:
                     record = new CarPauseRecord
                     {
-                        EventStart = running!.Start,
+                        Source = running!.Source,
+                        EventStart = running.Start,
                         EventEnd = running.End,
                         EntityId = entity!,
                         PausedAt = now,
@@ -327,8 +404,22 @@ public sealed class CarChargerVppPause : ICarChargerVppPause
                     _record = record;
                     Save();
                     _logger.LogInformation("{Reason}: {Entity} off until {End:HH:mm}{Dispatch}", step.Reason, entity, running.End,
-                        dispatchCovers ? " (an Octopus dispatch covers it)" : " (the car is charging outside any dispatch)");
-                    command = SendAsync(record.EntityId, false, "pausing the car for the VPP export event", rollBackOnFailure: record);
+                        dispatchCovers ? " (an Octopus dispatch covers it)"
+                        : carCharging ? " (the car is charging outside any dispatch)"
+                        : " (the car is plugged in, not charging)");
+                    command = SendAsync(record.EntityId, false,
+                        running.Source == CarPauseSource.PowerDown ? "pausing the car for the Power Down" : "pausing the car for the VPP export event",
+                        rollBackOnFailure: record);
+                    break;
+
+                case CarPauseKind.Extend:
+                    record!.Source = running!.Source;
+                    record.EventStart = running.Start;
+                    record.EventEnd = running.End;
+                    record.Reasserts = 0;
+                    record.GaveUp = false;
+                    Save();
+                    _logger.LogInformation("{Reason}", step.Reason);
                     break;
 
                 case CarPauseKind.Reassert:
@@ -369,9 +460,10 @@ public sealed class CarChargerVppPause : ICarChargerVppPause
                     break;
             }
 
-            if (_record != null && !_record.GaveUp && _record.EventStart == running?.Start && step.Kind != CarPauseKind.Release)
+            if (_record != null && !_record.GaveUp && running != null && _record.Source == running.Source && _record.EventStart == running.Start
+                && step.Kind != CarPauseKind.Release)
             {
-                note = "the car's charging is paused for the event";
+                note = running.Source == CarPauseSource.PowerDown ? "the car's charging is paused for the Power Down" : "the car's charging is paused for the event";
             }
         }
 

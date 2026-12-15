@@ -420,7 +420,7 @@ public sealed class CarReadingGuardTests
 
         // An export event with a stale charger: the pause neither sends "off" to a charger that cannot hear it nor claims a pause.
         VppEvent evt = new(Start, Start.AddHours(1), VppEventDirection.Export, false);
-        CarPauseStep step = VppCarPause.Decide(new CarPauseFacts(Start, true, true, rig.Charger.IsSwitchOn, evt, false, true, false, true), null);
+        CarPauseStep step = VppCarPause.Decide(new CarPauseFacts(Start, true, true, rig.Charger.IsSwitchOn, new CarPauseWindow(CarPauseSource.VppEvent, evt.Start, evt.End), false, true, false, true), null);
         step.Kind.ShouldBe(CarPauseKind.Nothing);
         step.Reason.ShouldContain("not on");
     }

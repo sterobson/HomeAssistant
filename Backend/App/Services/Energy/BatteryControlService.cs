@@ -141,6 +141,16 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     private IDisposable? _powerDownWake;
     private DateTimeOffset? _powerDownWakeAt;
 
+    // The Power Down top-up export (owner, 2026-12-15): a short force discharge early in each half hour of a joined session so the half hour's net
+    // grid import ends under Octopus's baseline. The tracker integrates the grid's live readings and decides the bursts.
+    private readonly IPowerDownBaselines? _baselines;
+    private readonly PowerDownTopUpTracker _topUp = new();
+    private IDisposable? _topUpWake;
+    private DateTimeOffset _topUpBaselineHalf = DateTimeOffset.MinValue;
+    private DateTimeOffset _topUpBaselineReadAt = DateTimeOffset.MinValue;
+    private PowerDownBaseline _topUpBaseline = new(0, false);
+    private string? _topUpBlockerLogged;
+
     // The trimmed export (2026-12-08): the watts the last pass held a forced export to by remote control (null: not trimming). While
     // it is set the inverter itself reads self-use, so that reading is taken as force discharging by the rules above it.
     private readonly IRemoteExport? _remoteExport;
@@ -226,8 +236,10 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                                  IPowerDownExport? powerDown = null,
                                  IHappyHours? happyHours = null,
                                  IRemoteExport? remoteExport = null,
-                                 ICarSolarSoak? carSoak = null)
+                                 ICarSolarSoak? carSoak = null,
+                                 IPowerDownBaselines? baselines = null)
     {
+        _baselines = baselines;
         _carSoak = carSoak;
         _remoteExport = remoteExport;
         _powerDown = powerDown;
@@ -1103,6 +1115,21 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             string? carPauseNote = soak.HoldsCharger
                 ? null
                 : await UpdateCarPauseAsync(vppPlan, homeBatteryChargePct, carChargingRaw, overrideEffect);
+
+            // The Power Down top-up (owner, 2026-12-15) goes over the owner's battery actions like nothing else does: it only runs where none
+            // is in force. It is decided after the car pause, which it needs confirmed.
+            TopUpOutcome topUp = await UpdatePowerDownTopUpAsync(desiredHomeBatteryState, vppPlan, homeBatteryChargePct, overrideFloorPercent,
+                activeZone, isCarCharging || carChargingRaw, carAbsorbsExport, carFromQuietCharger, exportPaused, !overrideEffect.IsNone);
+            if (topUp.Step.Export)
+            {
+                // The zones' own decision, as far as the decision record's "cause" goes: the top-up is not the VPP plan's doing.
+                if (zoneDesiredState == desiredHomeBatteryState)
+                {
+                    zoneDesiredState = BatteryState.ForceDischarging;
+                }
+
+                desiredHomeBatteryState = BatteryState.ForceDischarging;
+            }
             string? carReadingNote = soak.Note == null ? carReading.Note : carReading.Note == null ? soak.Note : $"{carReading.Note}; {soak.Note}";
             // The car charger being switched on or off, or left off, for wasted solar is a thing the owner will ask about, so it gets its row on the
             // strip even when the battery's own state does not change (the battery is not held while the car soaks, so often it will not).
@@ -1130,7 +1157,8 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                 ScheduleWriteGuardWake(assessment.WakeAt.Value, passAt);
             }
 
-            PowerDownNote? powerDownNote = powerDownNow == null ? null : new PowerDownNote(powerDownNow, powerDownStoppedCharge);
+            PowerDownNote? powerDownNote = powerDownNow == null ? null : new PowerDownNote(powerDownNow, powerDownStoppedCharge,
+                topUp.Step.Export && desiredHomeBatteryState == BatteryState.ForceDischarging ? topUp.Step.Reason : null);
 
             if (command != inverterMode && assessment.Verdict != WriteVerdict.Send)
             {
@@ -1397,7 +1425,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     }
 
     /// <summary>
-    /// Pauses or resumes the car charger for a VPP export event (<see cref="ICarChargerVppPause"/>) and returns what the decision record should
+    /// Pauses or resumes the car charger for a VPP export event or a joined Power Down (<see cref="ICarChargerVppPause"/>) and returns what the decision record should
     /// say about it. Never throws and never waits for the switch: the pause must not be able to delay or break the battery's own command, and
     /// a failure here leaves the car charging, which is the safe way to fail.
     /// </summary>
@@ -1412,7 +1440,13 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
         {
             bool batteryHasEnergy = soc.HasValue && plan.Action == VppPlanAction.Discharge && soc.Value >= plan.TargetPercent + HysteresisPercent;
             bool boostStopsExport = effect.StopsVppExport;
-            CarPauseOutcome outcome = await _carPause.EvaluateAsync(plan, batteryHasEnergy, isCarCharging, boostStopsExport);
+            // A joined Power Down running now: the car's charging is paused for it (owner, 2026-12-15) when the car is plugged in. A VPP
+            // export event, if one is running, comes first inside the pause.
+            DateTimeOffset at = _timeProvider.GetUtcNow();
+            PowerDownSession? session = _powerDown?.Running(at);
+            CarPauseWindow? powerDownWindow = session == null ? null : new CarPauseWindow(CarPauseSource.PowerDown, session.Start, session.End);
+            bool plugged = (_carCharger.IsPluggedIn ?? _carCharger.LastKnownIsPluggedIn) == true;
+            CarPauseOutcome outcome = await _carPause.EvaluateAsync(plan, batteryHasEnergy, isCarCharging, boostStopsExport, powerDownWindow, plugged);
             if (outcome.CheckAgainIn is { } again)
             {
                 ScheduleCarPauseCheck(again);
@@ -1422,7 +1456,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error pausing or resuming the car charger for a VPP export event");
+            _logger.LogError(ex, "Error pausing or resuming the car charger for a VPP export event or Power Down");
             return null;
         }
     }
@@ -1449,6 +1483,11 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             // An export event running, about to start, or just ended: the VPP pause owns the charger around it.
             IReadOnlyList<VppEvent> near = _vppEvents.EventsBetween(now - CarSolarSoak.VppLead, now + CarSolarSoak.VppLead) ?? [];
             bool vppNear = PowerDownRules.VppExportBetween(near, now - CarSolarSoak.VppLead, now + CarSolarSoak.VppLead);
+
+            // The same for a joined Power Down (2026-12-15): the car's charging is paused for the session, so the soak must neither start in it
+            // nor hold a charger the pause is about to take.
+            vppNear = vppNear || (_powerDown != null && (_powerDown.Running(now) != null || _powerDown.Running(now + CarSolarSoak.VppLead) != null
+                || _powerDown.Running(now - CarSolarSoak.VppLead) != null));
 
             SolarSoakOutcome outcome = await _carSoak.EvaluateAsync(_autoPlans.LatestProjection, batteryExporting, vppNear);
             if (outcome.CheckAgainIn is { } again)
@@ -1502,6 +1541,13 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
         fromQuietCharger = false;
         try
         {
+            // The app itself has paused the charger for a window that is still running and the switch reads off: nothing is taking anything, so a
+            // forced export cannot go into the car (2026-12-15; a VPP event's pause and a Power Down's alike). Only the app's own pause counts.
+            if (_carPause?.IsPauseConfirmed(_timeProvider.GetUtcNow()) == true)
+            {
+                return false;
+            }
+
             bool? livePlugged = _carCharger.IsPluggedIn;
             string? liveMode = _carCharger.ChargeMode;
             bool? plugged = livePlugged ?? _carCharger.LastKnownIsPluggedIn;
@@ -1800,7 +1846,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     }
 
     /// <summary>A joined Power Down running now, and whether it stopped a charge.</summary>
-    private sealed record PowerDownNote(PowerDownSession Session, bool StoppedCharge);
+    private sealed record PowerDownNote(PowerDownSession Session, bool StoppedCharge, string? TopUpReason = null);
 
     /// <summary>The decision record's reason during a joined Power Down.</summary>
     private string DescribePowerDown(PowerDownNote note, BatteryState state, string reason)
@@ -1810,6 +1856,11 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
         if (note.StoppedCharge)
         {
             return $"{window}: not charging from the grid";
+        }
+
+        if (state == BatteryState.ForceDischarging && note.TopUpReason != null)
+        {
+            return $"{window}: {note.TopUpReason}";
         }
 
         if (state == BatteryState.ForceDischarging)
@@ -1902,6 +1953,162 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error keeping the remote control export");
+            }
+        });
+    }
+
+    /// <summary>What the top-up decided this pass.</summary>
+    private sealed record TopUpOutcome(TopUpStep Step)
+    {
+        public static TopUpOutcome None { get; } = new(TopUpStep.Idle);
+    }
+
+    /// <summary>
+    /// The Power Down top-up (owner, 2026-12-15): in each half hour of a joined session, a short force discharge early on so the half hour's net
+    /// grid import ends at least 0.05 kWh under Octopus's baseline for it. Samples the grid on every pass and asks for a pass every 15 s while a
+    /// session half hour runs. Never throws. It only runs where the owner has no battery action in force, no VPP event or preparation touches the
+    /// half hour, the battery is more than 2% above its floor and Never below, the car is not taking anything (its charging paused by the app, or no
+    /// car on a surplus mode), and the export diversion guard has not held exports off. The decision is the caller's to apply.
+    /// </summary>
+    private async Task<TopUpOutcome> UpdatePowerDownTopUpAsync(BatteryState desired, VppPlan vppPlan, double? soc, double floorPercent,
+        ResolvedZone? activeZone, bool carCharging, bool carAbsorbsExport, bool carFromQuietCharger, bool exportPaused, bool anOverrideIsInForce)
+    {
+        try
+        {
+            DateTimeOffset now = _timeProvider.GetUtcNow();
+            _topUp.Observe(now, _homeBattery.LivePower);
+
+            PowerDownSession? session = _powerDown?.Running(now);
+            if (_powerDown == null || session == null)
+            {
+                _topUpBlockerLogged = null;
+                TopUpStep ended = _topUp.Decide(new TopUpInput(now, false, 0, false, 0, null, false));
+                ScheduleTopUpWake(null);
+                return new TopUpOutcome(ended);
+            }
+
+            DateTimeOffset half = PowerDownTopUpRules.HalfHourStart(now);
+            bool enabled = await IsPowerDownTopUpEnabledAsync();
+            IReadOnlyList<VppEvent> events = _vppEvents.EventsBetween(half, half.AddMinutes(30)) ?? [];
+            bool vppTouches = PowerDownRules.VppExportBetween(events, half, half.AddMinutes(30));
+            bool covers = enabled && !vppTouches && session.Start < half.AddMinutes(30) && session.End > half;
+
+            string? blocker = null;
+            if (exportPaused)
+            {
+                blocker = "Exports are held off after one that did not reach the grid";
+            }
+            else if (anOverrideIsInForce)
+            {
+                blocker = "A battery action of yours is in force";
+            }
+            else if (_homeBattery.LivePower is not { GridImportW: not null, GridExportW: not null })
+            {
+                // Unknown never judges: with no grid reading the half hour cannot be measured.
+                blocker = "The grid's live readings are not available";
+            }
+            else if (vppPlan.Action is VppPlanAction.Hold or VppPlanAction.Charge or VppPlanAction.Discharge
+                || (vppPlan.Action == VppPlanAction.Reserve && soc is { } reserved && reserved <= vppPlan.ReservePercent + PowerDownTopUpRules.FloorMarginPercent))
+            {
+                blocker = "A VPP event is being prepared for";
+            }
+            else if (soc is not { } charge)
+            {
+                blocker = "The battery's charge is not known";
+            }
+            else if (charge <= floorPercent + PowerDownTopUpRules.FloorMarginPercent
+                || (activeZone is { Action: BatteryZoneAction.Auto } && charge <= activeZone.NeverBelowPercent + PowerDownTopUpRules.FloorMarginPercent))
+            {
+                blocker = "The battery is within 2% of its floor";
+            }
+            else if (carCharging)
+            {
+                blocker = "The car is charging";
+            }
+            else if (carAbsorbsExport)
+            {
+                blocker = carFromQuietCharger
+                    ? "The car is plugged in on a surplus mode and its charger is not reporting"
+                    : "The car is plugged in on a surplus mode and its charging is not paused";
+            }
+            else if (desired is not (BatteryState.NormalTOU or BatteryState.Stopped or BatteryState.ForceDischarging))
+            {
+                blocker = "The battery is charging";
+            }
+
+            if (_baselines != null && (_topUpBaselineHalf != half || (!_topUpBaseline.Known && now - _topUpBaselineReadAt >= TimeSpan.FromMinutes(1))))
+            {
+                _topUpBaseline = _baselines.NetBaseline(half);
+                _topUpBaselineHalf = half;
+                _topUpBaselineReadAt = now;
+            }
+
+            PowerDownBaseline baseline = _baselines != null && _topUpBaselineHalf == half ? _topUpBaseline : new PowerDownBaseline(0, false);
+            bool otherExport = desired == BatteryState.ForceDischarging || _trimmedExportW != null;
+            TopUpStep step = _topUp.Decide(new TopUpInput(now, covers, baseline.NetKwh, baseline.Known, _homeBattery.MaximumExportRateW, blocker, otherExport));
+
+            if (step.Started)
+            {
+                _logger.LogInformation(
+                    "Power Down top-up: {Reason} (net grid import so far {Net:0.#} Wh, self-use import {Import:0} W, battery on {Charge:0}%)",
+                    step.Reason, _topUp.NetKwh * 1000, _topUp.SelfUseImportW, soc);
+            }
+            else if (step.Ended)
+            {
+                _logger.LogDebug("Power Down top-up burst ended (net grid import {Net:0.#} Wh)", _topUp.NetKwh * 1000);
+            }
+
+            // A blocker is worth one line each time it changes, not one every 15 seconds.
+            if (blocker != null && covers && blocker != _topUpBlockerLogged)
+            {
+                _logger.LogInformation("Power Down top-up not run: {Blocker}", blocker);
+            }
+
+            _topUpBlockerLogged = covers ? blocker : null;
+            ScheduleTopUpWake(step.CheckAgainIn);
+            return new TopUpOutcome(step);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error deciding the Power Down top-up export");
+            return TopUpOutcome.None;
+        }
+    }
+
+    private async Task<bool> IsPowerDownTopUpEnabledAsync()
+    {
+        try
+        {
+            BatterySettingsDto? battery = (await _deviceSettingsPersistence.GetSettingsAsync())?.Battery;
+            return (battery?.PowerDownEnabled ?? true) && (battery?.PowerDownTopUp ?? true);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Could not read the Power Down top-up setting; taking it as on");
+            return true;
+        }
+    }
+
+    /// <summary>Another pass in a few seconds while a session half hour is being measured or a burst is on.</summary>
+    private void ScheduleTopUpWake(TimeSpan? after)
+    {
+        _topUpWake?.Dispose();
+        _topUpWake = null;
+        if (after == null)
+        {
+            return;
+        }
+
+        _topUpWake = _scheduler.Schedule(after.Value, async () =>
+        {
+            if (_shutdownService.ShutdownToken.IsCancellationRequested) return;
+            try
+            {
+                await SetBatteryState("Power Down top-up");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error in the Power Down top-up pass");
             }
         });
     }

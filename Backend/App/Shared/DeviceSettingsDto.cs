@@ -69,6 +69,12 @@ public class CarChargerSettingsDto
     public bool? PauseForVpp { get; set; }
 
     /// <summary>
+    /// Whether the app pauses the car's charging for the length of a joined Octopus Power Down (car plugged in), and puts it back after
+    /// (owner, 2026-12-15). <c>null</c> means yes. Keep in step with the other copy, or a save drops it.
+    /// </summary>
+    public bool? PauseForPowerDown { get; set; }
+
+    /// <summary>
     /// Whether the app switches the car charger on to take solar the Auto plan predicts would be wasted (clipped, or sold for less than
     /// charging the car later would cost), while the charger's mode is Eco or Super Eco so it takes only surplus (owner, 2026-12-14).
     /// <c>null</c> means yes. A house without the charger's switch, plugged-in sensor and mode select does nothing. Keep in step with the
@@ -134,6 +140,12 @@ public class BatterySettingsDto
     /// control. <c>null</c> means no: it is switched on once the supervised test has been watched.
     /// </summary>
     public bool? PowerDownExportTrim { get; set; }
+
+    /// <summary>
+    /// In each half hour of a joined Power Down, force-discharge briefly (full export limit, a minute or two) so the half hour's net grid
+    /// import ends under Octopus's baseline (owner, 2026-12-15). <c>null</c> means yes. Keep in step with the other copy, or a save drops it.
+    /// </summary>
+    public bool? PowerDownTopUp { get; set; }
 
     /// <summary>Book Octoplus weekend Happy Hours when there are tokens for one. Unset means on. Keep in step with the other copy.</summary>
     public bool? HappyHourBooking { get; set; }

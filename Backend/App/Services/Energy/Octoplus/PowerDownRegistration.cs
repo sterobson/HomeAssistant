@@ -13,6 +13,7 @@ public static class PowerDownRegistration
             .AddScoped<IRemoteExport, SolaxRemoteExport>()
             .AddScoped<PowerDownService>()
             .AddScoped<IPowerDownSessions>(provider => provider.GetRequiredService<PowerDownService>())
+            .AddScoped<IPowerDownBaselines, PowerDownBaselines>()
             .AddScoped<PowerDownExport>()
             .AddScoped<IPowerDownExport>(provider => provider.GetRequiredService<PowerDownExport>())
             .AddScoped<HappyHourBookings>()

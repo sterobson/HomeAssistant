@@ -160,6 +160,11 @@
               </label>
               <small class="hint">The lower export applies only at times of day that had a session in the last 30 days, and never during a session or a VPP event. It uses the inverter's remote control, so switch it on only after the supervised test.</small>
               <label class="check-row">
+                <input type="checkbox" v-model="form.powerDownTopUp" :disabled="!form.powerDownEnabled" />
+                Export a little in each Power Down half hour so it counts
+              </label>
+              <small class="hint">A Power Down earns a Happy Hour token only when the half hour's net grid import is under Octopus's baseline, and the inverter's own idle import is about the same as the baseline. In each half hour of a session you have joined, the battery exports at the full limit for a minute or two so it ends clearly under. It never runs below the battery's floor, over one of your battery actions, or while the car could take the export (the car's charging has to be paused first, see the Car charger tab).</small>
+              <label class="check-row">
                 <input type="checkbox" v-model="form.happyHourBooking" />
                 Book Octoplus Happy Hours automatically
               </label>
@@ -218,7 +223,14 @@
                 :options="switchEntities"
                 placeholder="Select switch (optional)..."
               />
-              <small class="hint">The app turns this off during a VPP export event and back on after. Left empty it uses switch.hypervolt_charging if Home Assistant has it, and otherwise does nothing.</small>
+              <small class="hint">The app turns this off during a VPP export event or a Power Down you have joined, and back on after. Left empty it uses switch.hypervolt_charging if Home Assistant has it, and otherwise does nothing.</small>
+            </div>
+            <div class="form-group">
+              <label class="check-row">
+                <input type="checkbox" v-model="form.pauseForPowerDown" />
+                Pause car charging during Power Down sessions
+              </label>
+              <small class="hint">While a Power Down you have joined runs and the car is plugged in, the app turns the charger off, so the car's charging does not count against the session and the top-up export does not go into the car. It turns it back on afterwards, unless the charge was Octopus's and no dispatch is running.</small>
             </div>
             <div class="form-group">
               <label class="check-row">
@@ -498,6 +510,7 @@ const form = reactive({
   powerDownEnabled: true,
   powerDownSavingSessions: true,
   powerDownExportTrim: false,
+  powerDownTopUp: true,
   happyHourBooking: true,
   batteryChargePercentSensorId: '',
   chargerUseModeSelectorId: '',
@@ -511,6 +524,7 @@ const form = reactive({
   chargerCurrentSensorId: '',
   chargerSwitchId: '',
   chargeFromWastedSolar: true,
+  pauseForPowerDown: true,
   batteryCapacityKwh: null,
   batteryUsableCapacityKwh: null,
   batteryWarrantyThroughputKwh: null,
@@ -589,6 +603,7 @@ onMounted(async () => {
       form.powerDownEnabled = b.powerDownEnabled !== false
       form.powerDownSavingSessions = b.powerDownSavingSessions !== false
       form.powerDownExportTrim = b.powerDownExportTrim === true
+      form.powerDownTopUp = b.powerDownTopUp !== false
       form.happyHourBooking = b.happyHourBooking !== false
     }
 
@@ -597,6 +612,7 @@ onMounted(async () => {
       form.chargerCurrentSensorId = c.chargerCurrentSensorId || ''
       form.chargerSwitchId = c.chargerSwitchId || ''
       form.chargeFromWastedSolar = c.chargeFromWastedSolar !== false
+      form.pauseForPowerDown = c.pauseForPowerDown !== false
     }
 
     if (settings.value?.realtimePower) {
@@ -652,13 +668,15 @@ async function handleSave() {
         powerDownEnabled: form.powerDownEnabled,
         powerDownSavingSessions: form.powerDownSavingSessions,
         powerDownExportTrim: form.powerDownExportTrim,
+        powerDownTopUp: form.powerDownTopUp,
         happyHourBooking: form.happyHourBooking
       },
       carCharger: {
         ...(settings.value?.carCharger || {}),
         chargerCurrentSensorId: form.chargerCurrentSensorId || null,
         chargerSwitchId: form.chargerSwitchId || null,
-        chargeFromWastedSolar: form.chargeFromWastedSolar
+        chargeFromWastedSolar: form.chargeFromWastedSolar,
+        pauseForPowerDown: form.pauseForPowerDown
       },
       realtimePower: {
         ...(settings.value?.realtimePower || {}),

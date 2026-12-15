@@ -878,6 +878,12 @@ Car charger (`BatterySetupModal`, form field `chargeFromWastedSolar`, device set
 rest of the modal, which spreads the existing `carCharger` object first, so the other fields survive. What it does is in the NetDaemon app (CLAUDE.md, Battery); it acts only when the charger is in **Super Eco**, never Eco (owner: "surplus only, never import"; the vendor describes Eco as solar with a grid top-up to keep its minimum rate, not verified on this unit); the Functions app
 must carry the field or a save drops it, so a website deployed before it would un-set the choice the next time anything saves.
 
+**Power Down top-up checkboxes** (owner, 2026-12-15; built, not deployed, no frontend test run because no util changed; the modal was not opened in a browser): two checkboxes in
+`BatterySetupModal`, both on unless unticked (a missing value reads as ticked) and saved with the rest of the modal, which spreads the existing `battery` and `carCharger` objects first so the
+other fields survive. "Export a little in each Power Down half hour so it counts" (`form.powerDownTopUp`, device setting `battery.powerDownTopUp`) sits beside the other Power Down
+checkboxes and is disabled when Power Downs are off. "Pause car charging during Power Down sessions" (`form.pauseForPowerDown`, `carCharger.pauseForPowerDown`) is in the Car charger tab, separate from the
+VPP pause checkbox (which lives on the battery page). What they do is in the NetDaemon app (CLAUDE.md, "Octopus Power Downs"); **deploy the Functions app first**, or a save drops both fields.
+
 **Expected car charging** (owner, 2026-12-02; built, not yet deployed or tried on a real house, checked in the browser
 against a stub API): the "Expected car charging" button beside "Show next 7 days" opens
 [ExpectedCarChargingModal.vue](src/components/ExpectedCarChargingModal.vue), a list of recurring windows (days it
