@@ -211,8 +211,9 @@ public class UsageBoostDto
     public string Id { get; set; } = string.Empty;
 
     /// <summary>
-    /// <c>usage</c>, <c>charge</c>, <c>hold</c>, <c>discharge</c> or <c>noExport</c>. Missing (null or empty) means <c>usage</c>, so
-    /// boosts saved before there were kinds keep working.
+    /// <c>usage</c>, <c>level</c> (since 2026-12-15: a target level and the flags <see cref="ChargeUp"/>, <see cref="DischargeDown"/>,
+    /// <see cref="Hold"/> and <see cref="NoExport"/>, at least one set), or the older <c>charge</c>, <c>hold</c>, <c>discharge</c> and
+    /// <c>noExport</c>, which keep working. Missing (null or empty) means <c>usage</c>, so boosts saved before there were kinds keep working.
     /// </summary>
     public string? Kind { get; set; }
 
@@ -228,6 +229,23 @@ public class UsageBoostDto
 
     /// <summary>Charge: the level to charge up to (default 100). Discharge: the level to discharge down to (default the inverter's minimum). Unused by the others.</summary>
     public double? TargetPercent { get; set; }
+
+    /// <summary>
+    /// Level only (owner, 2026-12-15, the one "battery action"): charge up to <see cref="TargetPercent"/> if the battery is lower. Missing means false.
+    /// </summary>
+    public bool? ChargeUp { get; set; }
+
+    /// <summary>Level only: discharge down to <see cref="TargetPercent"/> if the battery is higher (self-use only with <see cref="NoExport"/>). Missing means false.</summary>
+    public bool? DischargeDown { get; set; }
+
+    /// <summary>
+    /// Level only: hold the battery (stopped) once it is at the level. With neither <see cref="ChargeUp"/> nor <see cref="DischargeDown"/> it
+    /// holds whatever the charge is, like the old <c>hold</c> kind. Missing means false.
+    /// </summary>
+    public bool? Hold { get; set; }
+
+    /// <summary>Level only: no battery energy goes to the grid (no force discharge, no feed-in first). Missing means false.</summary>
+    public bool? NoExport { get; set; }
 
     /// <summary>When it was made or last changed, ISO 8601. Of two action boosts that conflict in time, the newer wins. Missing means the start.</summary>
     public string? Created { get; set; }

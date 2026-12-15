@@ -1283,7 +1283,7 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   "device-settings-changed" event, and `BatterySetupModal` now keeps the rest of `battery` when it saves). Owner's
   rules, added the same day: **cancel at any time**, before it starts or while it runs (a running one's remaining energy leaves the plan
   at once: the settings change forces an immediate re-plan of the Auto plan and the projection); **a finished boost disappears by
-  itself, no history**: the app ignores an ended one (`UsageBoosts.Current`), the page never saves one, and the Functions app drops ended
+  itself, no history** (**until 2026-12-15, when the owner asked for a year of history: every kind is now kept until 365 days after it ends, see "The `level` kind" below**): the app ignores an ended one (`UsageBoosts.Current`), the page never saves one, and the Functions app drops ended
   (and unreadable) ones from the stored blob itself, on the next read or save of the device settings (`UsageBoostRetention`; on a
   read it writes back only if nobody saved in between, by ETag), which the NetDaemon app makes at least every 10 minutes;
   **many at once, overlapping allowed** (energy adds in the slots they share); **up to a week ahead**, today to today + 7, matching
@@ -1352,7 +1352,7 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   missing kind is usage, so every boost saved before kinds keeps working**) or one of the **action kinds** `charge`, `hold`, `discharge`, `noExport`, which
   take over the battery between `start` and `end`. Action entries add `targetPercent?` and `created`; they use no `kwh`. The setting's name stays
   `usageBoosts` (renaming would have broken the deploy order for no gain): no migration, no second read path. The Functions app drops finished ones of
-  **any** kind in the same `UsageBoostRetention` call; its `UsageBoostDto` copy must know `kind`, `targetPercent` and `created` or a save drops them.
+  **any** kind in the same `UsageBoostRetention` call (since 2026-12-15 a year after they end, not at once: see the `level` kind below); its `UsageBoostDto` copy must know `kind`, `targetPercent`, `created` and, since 2026-12-15, `chargeUp`, `dischargeDown`, `hold` and `noExport` or a save drops them.
   The code calls the action kinds "overrides" (their first name): [Overrides/BatteryOverrides.cs](Backend/App/Services/Energy/Overrides/BatteryOverrides.cs)
   (pure: reading the list's action entries, which is in force, reasons) and [BatteryOverrideRules.cs](Backend/App/Services/Energy/Overrides/BatteryOverrideRules.cs)
   (what each kind asks of the battery). `UsageBoosts.Current` reads only the usage entries, `BatteryOverrides.Current` only the action ones. **Wording:**
@@ -1408,6 +1408,49 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
     which narrows the window a lot.
   - **Not built / not done:** no "Discharge now" quick action (it is in the editor: exporting is a deliberate choice); not seen on a real inverter; an action boost
     ending at a boundary is acted on up to ~1 s late (the wake-up delay).
+  - **The `level` kind: one battery action with a target and four flags (owner, 2026-12-15; backend built and tested with fakes, **not deployed**, never run on
+    a real inverter; the page is a separate session's work).** Entry `{ id, kind: "level", start, end, created, targetPercent, chargeUp, dischargeDown, hold,
+    noExport, name? }`; the four flags are `bool?` in **both** `UsageBoostDto` copies (**missing means false**); at least one must be set, and `targetPercent` is
+    required unless the only flags are `hold` and/or `noExport` (an entry that cannot act is skipped by `BatteryOverrides.Current`, never an exception). The four
+    older kinds are **not** converted to levels: they keep their own code path and wording ("your battery boost") exactly as before; the two models differ in
+    one place, below. What a level does at target T and charge S, with the 2% hysteresis as the charge kind has ([BatteryOverrideRules.ApplyLevel](Backend/App/Services/Energy/Overrides/BatteryOverrideRules.cs)):
+    - `chargeUp` and S < T: force charge to T (latched: after reaching T it is not started again until 2% below). It wins over the car-charging stop, like the charge kind.
+    - `dischargeDown` and S > T: force discharge down to T (latched the same way; never into the car: with the car charging the battery is stopped). **With
+      `noExport` too: no force discharge, self-use**, so the house uses the battery. It is not stopped at T unless `hold` is set: below T the zones' and plan's
+      decision stands again. (The owner's wording, "down to T", was read this way: self-use cannot be stopped at a level except by a hold.)
+    - `hold`: with neither direction, Stopped whatever the charge (the old hold). With `chargeUp` alone, Stopped once S is at or within 0.5 of T (so it does not
+      drop below T; above T it runs normally until it falls to T); with `dischargeDown` alone, symmetrically at T or just under it; with both, Stopped from either
+      side once at T.
+    - Otherwise **whatever the zones, the Auto plan and the VPP plan decided stands**. That is the other difference: the charge kind, once at its level, forces
+      self-use over everything, a level does not.
+    - `noExport` then filters the result: no `ForceDischarging` and no `FeedInPriority`, self-use instead (Stopped while the car charges).
+    - **A VPP export event** still exports over a level only if the entry has `dischargeDown` without `noExport` (`BatteryOverride.KeepsVppExport`); any other level wins,
+      with the same decision wording and warning as a hold or charge over an event ("... (instead of the VPP export event at 12:00)"), the plan does not count the
+      event in those slots, and the car pause treats it as a boost stopping the export (`BatteryOverrideEffect.StopsVppExport`). `Apply` is told an event is running
+      (`vppExportEvent`, from the VPP plan's Discharge).
+    - **Conflicts:** any two overlapping actions, old or new, conflict and the newest `created` wins (`BatteryOverrides.At`): a level stands alone, so a newer level
+      replaces an older hold, no-export and charge, and a newer old-kind entry replaces an older level. Among old kinds only the old rules apply (a no-export still
+      goes with a hold or charge): **this is a change from "no-export goes with everything but discharge" only for a pair that includes a level.**
+    - **Decision reasons** (cause stays `boost`): "Charging to 80%: your battery action until 19:00", "Discharging to 30%: ...", "Using the battery down to 30% with no export: ...",
+      "Holding at 80%: ..." (a hold-only entry says "Holding: ...", a no-export-only one "No battery export: ..."). A level that is in force but leaves the zones' decision as it
+      was adds no reason of its own until it starts, changes or ends.
+    - **Planner:** `SlotRule.Level(TargetKwh, ChargeUp, DischargeDown, Hold, Underlying)` as the `Inner` of `SlotRule.OwnerOverride` (a hold-only level is the old
+      `HoldOnly`, a no-export-only level the old don't-export, with `Underlying` kept): charge allowed only below T when `chargeUp`, export only above T when `dischargeDown`
+      (the override's no-export turns it into self-use), hold per the flags, otherwise the rule the zones give. Slots are cut at the entry's start and end as before,
+      and the rule is decided by the charge in the DP, with a 0.05 kWh tolerance around T (the plan's steps are 0.1 kWh, so a plan can run one slot past T, as it can for
+      a charge zone). The what-if's no-export removes `DischargeDown` and the underlying rule's export (`ProjectionScenario.WithoutExport`). The plan's reasons name the level
+      where it decides. A free-slot test (`IsFreeSlot`) counts a level over a free rule as free, so the soft-target dip and the other free-slot rules still apply where the
+      level does not decide.
+    - **A year ahead, a year of history (owner, 2026-12-15):** nothing in the app or the Functions app limits how far ahead an entry may start (there was no such limit in
+      code, only the page's: checked 2026-12-15); the planner counts one only once its slots are inside its horizon (`BuildSlots` stops at the horizon: 8 days for the
+      projection), the controller only while it is in force. A boundary more than 12 hours away is waited for in 12-hour stretches (`ScheduleOverrideWake`,
+      `MaxOverrideWake`): no timer is set for 200 days. `UsageBoostRetention.DropEnded` is now **`DropExpired`**: **every kind is kept until 365 days after its end and then
+      dropped** (on every save and every GET, as before; an entry whose times cannot be read is still dropped, its age being unknown). So **the stored list now holds up to a
+      year of ended entries: every reader must ignore ended ones itself.** The app's readers do (`UsageBoosts.Current`, `BatteryOverrides.Current`, the VPP planner through the
+      former; checked, 2026-12-15); the page's must too. This is a change from "a finished boost disappears by itself, no history" above.
+    - **Deploy order:** Functions first (both DTOs must know the four fields or a save drops them, and the retention must be the new one before the page keeps history),
+      then the NetDaemon app (an older app skips a `level` entry as an unknown kind), then the website. Tests: `BatteryOverrideTests` (the `level` cases from "The level
+      battery action" down, retention at 364 and 366 days, an entry 200 days ahead, VPP, car); mutation checks (hysteresis removed, VPP rule loosened) made them fail.
 - **The car's charging is paused for a VPP export event** (owner, 2026-12-03, after an Octopus dispatch covered a whole event, HOME-ASSISTANT.md
   gotcha 53; built, tested with fakes, **not deployed, never run on the real charger**: no test toggled it). [VppCarPause.cs](Backend/App/Services/Energy/Vpp/VppCarPause.cs):
   the pure `VppCarPause.Decide` (every rule, in `CarPauseTests`) and `CarChargerVppPause`, which runs it on **every `SetBatteryState` pass** (after the VPP plan

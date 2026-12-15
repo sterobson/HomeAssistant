@@ -159,7 +159,7 @@ public sealed class BatteryOverrideTests
     // ===================================================================================================================
 
     [TestMethod]
-    public void TheFunctionsApp_DropsEndedOverrides_AndKeepsTheRest()
+    public void TheFunctionsApp_DropsOverridesAYearAfterTheyEnd_AndKeepsTheRest()
     {
         HomeAssistant.Functions.Models.DeviceSettingsDto settings = new()
         {
@@ -168,7 +168,7 @@ public sealed class BatteryOverrideTests
                 BatteryCapacityKwh = 20.4,
                 UsageBoosts =
                 [
-                    new HomeAssistant.Functions.Models.UsageBoostDto { Id = "over", Kind = "hold", Start = "2026-12-02T08:00:00Z", End = "2026-12-02T10:00:00Z" },
+                    new HomeAssistant.Functions.Models.UsageBoostDto { Id = "over", Kind = "hold", Start = "2025-12-01T08:00:00Z", End = "2025-12-01T10:00:00Z" },
                     new HomeAssistant.Functions.Models.UsageBoostDto { Id = "running", Kind = "charge", Start = "2026-12-02T11:00:00Z", End = "2026-12-02T14:00:00Z" },
                     new HomeAssistant.Functions.Models.UsageBoostDto { Id = "later", Kind = "noExport", Start = "2026-12-02T16:00:00Z", End = "2026-12-02T23:59:00Z" },
                     new HomeAssistant.Functions.Models.UsageBoostDto { Id = "junk", Kind = "hold", Start = "x", End = "nope" },
@@ -177,19 +177,20 @@ public sealed class BatteryOverrideTests
             },
         };
 
-        UsageBoostRetention.DropEnded(settings, Noon).ShouldBeTrue();
+        UsageBoostRetention.DropExpired(settings, Noon).ShouldBeTrue();
 
-        settings.Battery!.UsageBoosts!.Select(o => o.Id).ShouldBe(["running", "later"]);
+        // Ended a year ago and unreadable ones go; one that ended 50 minutes ago is kept as history
+        settings.Battery!.UsageBoosts!.Select(o => o.Id).ShouldBe(["running", "later", "just ended"]);
         settings.Battery.BatteryCapacityKwh.ShouldBe(20.4);
-        UsageBoostRetention.DropEnded(settings, Noon).ShouldBeFalse();
+        UsageBoostRetention.DropExpired(settings, Noon).ShouldBeFalse();
     }
 
     [TestMethod]
-    public void TheFunctionsApp_DropsEndedBoostsOfEveryKind_FromTheOneList_AndKeepsOldOnesWithNoKind()
+    public void TheFunctionsApp_DropsExpiredBoostsOfEveryKind_FromTheOneList_AndKeepsOldOnesWithNoKind()
     {
         HomeAssistant.Functions.Models.DeviceSettingsDto none = new();
-        UsageBoostRetention.DropEnded(none, Noon).ShouldBeFalse();
-        UsageBoostRetention.DropEnded(new HomeAssistant.Functions.Models.DeviceSettingsDto { Battery = new HomeAssistant.Functions.Models.BatterySettingsDto { UsageBoosts = [] } }, Noon).ShouldBeFalse();
+        UsageBoostRetention.DropExpired(none, Noon).ShouldBeFalse();
+        UsageBoostRetention.DropExpired(new HomeAssistant.Functions.Models.DeviceSettingsDto { Battery = new HomeAssistant.Functions.Models.BatterySettingsDto { UsageBoosts = [] } }, Noon).ShouldBeFalse();
 
         HomeAssistant.Functions.Models.DeviceSettingsDto both = new()
         {
@@ -198,16 +199,16 @@ public sealed class BatteryOverrideTests
                 UsageBoosts =
                 [
                     // saved before there were kinds: no kind at all, still a usage boost
-                    new HomeAssistant.Functions.Models.UsageBoostDto { Id = "old over", Kwh = 2, Start = "2026-12-02T08:00:00Z", End = "2026-12-02T09:00:00Z" },
+                    new HomeAssistant.Functions.Models.UsageBoostDto { Id = "old over", Kwh = 2, Start = "2025-12-01T08:00:00Z", End = "2025-12-01T09:00:00Z" },
                     new HomeAssistant.Functions.Models.UsageBoostDto { Id = "old running", Kwh = 2, Start = "2026-12-02T11:00:00Z", End = "2026-12-02T14:00:00Z" },
                     new HomeAssistant.Functions.Models.UsageBoostDto { Id = "usage later", Kind = "usage", Kwh = 4, Start = "2026-12-02T16:00:00Z", End = "2026-12-02T18:00:00Z" },
-                    new HomeAssistant.Functions.Models.UsageBoostDto { Id = "hold over", Kind = "hold", Start = "2026-12-02T08:00:00Z", End = "2026-12-02T09:00:00Z" },
+                    new HomeAssistant.Functions.Models.UsageBoostDto { Id = "hold over", Kind = "hold", Start = "2025-12-01T08:00:00Z", End = "2025-12-01T09:00:00Z" },
                     new HomeAssistant.Functions.Models.UsageBoostDto { Id = "charge running", Kind = "charge", TargetPercent = 80, Start = "2026-12-02T12:00:00Z", End = "2026-12-02T13:00:00Z" },
                 ],
             },
         };
 
-        UsageBoostRetention.DropEnded(both, Noon).ShouldBeTrue();
+        UsageBoostRetention.DropExpired(both, Noon).ShouldBeTrue();
 
         both.Battery!.UsageBoosts!.Select(b => b.Id).ShouldBe(["old running", "usage later", "charge running"]);
     }
@@ -1135,5 +1136,643 @@ public sealed class BatteryOverrideTests
         h.Sent.Count.ShouldBe(1);
         await h.PassAtAsync(Noon.AddSeconds(60));
         h.Sent.Count.ShouldBe(1);
+    }
+
+    // ===================================================================================================================
+    // The level battery action (owner, 2026-12-15): one target and four flags
+    // ===================================================================================================================
+
+    private static UsageBoostDto LevelDto(string id, DateTimeOffset start, DateTimeOffset end, double? target, bool chargeUp = false,
+        bool dischargeDown = false, bool hold = false, bool noExport = false, DateTimeOffset? created = null) => new()
+    {
+        Id = id,
+        Kind = "level",
+        Start = start.ToString("O"),
+        End = end.ToString("O"),
+        TargetPercent = target,
+        ChargeUp = chargeUp ? true : null,
+        DischargeDown = dischargeDown ? true : null,
+        Hold = hold ? true : null,
+        NoExport = noExport ? true : null,
+        Created = (created ?? start).ToString("O"),
+    };
+
+    private static BatteryOverrideEffect LevelEffect(bool chargeUp, bool dischargeDown, bool hold, bool noExport, double? target = 50) =>
+        BatteryOverrides.At(BatteryOverrides.Current([LevelDto("l", At(11, 0), At(18, 0), target, chargeUp, dischargeDown, hold, noExport)], Noon), Noon);
+
+    private static OverrideApplication ApplyLevel(bool chargeUp, bool dischargeDown, bool hold, bool noExport, double? soc,
+        BatteryState underlying = BatteryState.NormalTOU, BatteryState current = BatteryState.NormalTOU, bool car = false, bool vppEvent = false,
+        string? reached = null)
+    {
+        string? reachedId = reached;
+        return BatteryOverrideRules.Apply(LevelEffect(chargeUp, dischargeDown, hold, noExport), underlying, current, soc, car, 20, ref reachedId, vppEvent);
+    }
+
+    // charge-up, discharge-down, hold, no-export, charge, the state the zones wanted, what the battery is told
+    [TestMethod]
+    [DataRow(true, false, false, false, 40.0, BatteryState.NormalTOU, BatteryState.ForceCharging)]
+    [DataRow(true, false, false, false, 60.0, BatteryState.NormalTOU, BatteryState.NormalTOU)]
+    [DataRow(true, false, false, false, 60.0, BatteryState.ForceDischarging, BatteryState.ForceDischarging)]
+    [DataRow(true, false, true, false, 40.0, BatteryState.NormalTOU, BatteryState.ForceCharging)]
+    [DataRow(true, false, true, false, 50.0, BatteryState.NormalTOU, BatteryState.Stopped)]
+    [DataRow(true, false, true, false, 60.0, BatteryState.NormalTOU, BatteryState.NormalTOU)]
+    [DataRow(true, false, true, false, 60.0, BatteryState.ForceDischarging, BatteryState.ForceDischarging)]
+    [DataRow(false, true, false, false, 60.0, BatteryState.NormalTOU, BatteryState.ForceDischarging)]
+    [DataRow(false, true, false, false, 40.0, BatteryState.NormalTOU, BatteryState.NormalTOU)]
+    [DataRow(false, true, false, true, 60.0, BatteryState.NormalTOU, BatteryState.NormalTOU)]
+    [DataRow(false, true, false, true, 60.0, BatteryState.ForceDischarging, BatteryState.NormalTOU)]
+    [DataRow(false, true, false, true, 40.0, BatteryState.NormalTOU, BatteryState.NormalTOU)]
+    [DataRow(false, true, true, false, 60.0, BatteryState.NormalTOU, BatteryState.ForceDischarging)]
+    [DataRow(false, true, true, false, 50.0, BatteryState.NormalTOU, BatteryState.Stopped)]
+    [DataRow(false, true, true, false, 40.0, BatteryState.NormalTOU, BatteryState.NormalTOU)]
+    [DataRow(false, true, true, true, 60.0, BatteryState.NormalTOU, BatteryState.NormalTOU)]
+    [DataRow(false, true, true, true, 50.0, BatteryState.NormalTOU, BatteryState.Stopped)]
+    [DataRow(true, true, false, false, 40.0, BatteryState.NormalTOU, BatteryState.ForceCharging)]
+    [DataRow(true, true, false, false, 60.0, BatteryState.NormalTOU, BatteryState.ForceDischarging)]
+    [DataRow(true, true, false, false, 50.0, BatteryState.NormalTOU, BatteryState.NormalTOU)]
+    [DataRow(true, true, false, true, 60.0, BatteryState.NormalTOU, BatteryState.NormalTOU)]
+    [DataRow(true, true, true, false, 40.0, BatteryState.NormalTOU, BatteryState.ForceCharging)]
+    [DataRow(true, true, true, false, 60.0, BatteryState.NormalTOU, BatteryState.ForceDischarging)]
+    [DataRow(true, true, true, false, 50.0, BatteryState.NormalTOU, BatteryState.Stopped)]
+    [DataRow(false, false, true, false, 10.0, BatteryState.ForceCharging, BatteryState.Stopped)]
+    [DataRow(false, false, true, false, 90.0, BatteryState.NormalTOU, BatteryState.Stopped)]
+    [DataRow(false, false, true, true, 90.0, BatteryState.ForceDischarging, BatteryState.Stopped)]
+    [DataRow(false, false, false, true, 90.0, BatteryState.ForceDischarging, BatteryState.NormalTOU)]
+    [DataRow(false, false, false, true, 90.0, BatteryState.FeedInPriority, BatteryState.NormalTOU)]
+    [DataRow(false, false, false, true, 90.0, BatteryState.ForceCharging, BatteryState.ForceCharging)]
+    [DataRow(false, false, false, true, 90.0, BatteryState.NormalTOU, BatteryState.NormalTOU)]
+    public void ALevel_DoesWhatItsFlagsSay(bool chargeUp, bool dischargeDown, bool hold, bool noExport, double soc, BatteryState underlying, BatteryState expected)
+    {
+        double? target = chargeUp || dischargeDown ? 50 : null;
+        string? reachedId = null;
+        BatteryOverrideEffect effect = LevelEffect(chargeUp, dischargeDown, hold, noExport, target);
+
+        OverrideApplication applied = BatteryOverrideRules.Apply(effect, underlying, BatteryState.NormalTOU, soc, false, 20, ref reachedId);
+
+        applied.State.ShouldBe(expected);
+    }
+
+    [TestMethod]
+    public void ALevelWithOnlyHold_HoldsWithNoReading_AndOneThatMovesNeverStartsBlind()
+    {
+        ApplyLevel(false, false, true, false, null).State.ShouldBe(BatteryState.Stopped);
+        ApplyLevel(true, false, false, false, null).State.ShouldBe(BatteryState.NormalTOU);
+        ApplyLevel(false, true, false, false, null).State.ShouldBe(BatteryState.NormalTOU);
+        // ...but a charge already running is kept
+        ApplyLevel(true, false, false, false, null, current: BatteryState.ForceCharging).State.ShouldBe(BatteryState.ForceCharging);
+    }
+
+    [TestMethod]
+    public void ALevelsCharge_StopsAtItsTarget_AndIsNotStartedAgainWithinTheHysteresis()
+    {
+        string? reachedId = null;
+        BatteryOverrideEffect effect = LevelEffect(true, false, false, false);
+
+        BatteryOverrideRules.Apply(effect, BatteryState.NormalTOU, BatteryState.NormalTOU, 40, false, 20, ref reachedId).State.ShouldBe(BatteryState.ForceCharging);
+        BatteryOverrideRules.Apply(effect, BatteryState.NormalTOU, BatteryState.ForceCharging, 49, false, 20, ref reachedId).State.ShouldBe(BatteryState.ForceCharging);
+        BatteryOverrideRules.Apply(effect, BatteryState.NormalTOU, BatteryState.ForceCharging, 50, false, 20, ref reachedId).State.ShouldBe(BatteryState.NormalTOU);
+        reachedId.ShouldBe("l");
+        // Reached, it slips by a point: not started again until 2% below
+        BatteryOverrideRules.Apply(effect, BatteryState.NormalTOU, BatteryState.NormalTOU, 49, false, 20, ref reachedId).State.ShouldBe(BatteryState.NormalTOU);
+        BatteryOverrideRules.Apply(effect, BatteryState.NormalTOU, BatteryState.NormalTOU, 48, false, 20, ref reachedId).State.ShouldBe(BatteryState.ForceCharging);
+    }
+
+    [TestMethod]
+    public void ALevelsDischarge_StopsAtItsTarget_AndIsNotStartedAgainWithinTheHysteresis()
+    {
+        string? reachedId = null;
+        BatteryOverrideEffect effect = LevelEffect(false, true, false, false);
+
+        BatteryOverrideRules.Apply(effect, BatteryState.NormalTOU, BatteryState.NormalTOU, 60, false, 20, ref reachedId).State.ShouldBe(BatteryState.ForceDischarging);
+        BatteryOverrideRules.Apply(effect, BatteryState.NormalTOU, BatteryState.ForceDischarging, 51, false, 20, ref reachedId).State.ShouldBe(BatteryState.ForceDischarging);
+        BatteryOverrideRules.Apply(effect, BatteryState.NormalTOU, BatteryState.ForceDischarging, 50, false, 20, ref reachedId).State.ShouldBe(BatteryState.NormalTOU);
+        BatteryOverrideRules.Apply(effect, BatteryState.NormalTOU, BatteryState.NormalTOU, 51, false, 20, ref reachedId).State.ShouldBe(BatteryState.NormalTOU);
+        BatteryOverrideRules.Apply(effect, BatteryState.NormalTOU, BatteryState.NormalTOU, 52, false, 20, ref reachedId).State.ShouldBe(BatteryState.ForceDischarging);
+    }
+
+    [TestMethod]
+    public void ALevelWithBothDirections_ReachedFromBelow_DoesNotThenDischargeForAPointAbove()
+    {
+        string? reachedId = null;
+        BatteryOverrideEffect effect = LevelEffect(true, true, false, false);
+
+        BatteryOverrideRules.Apply(effect, BatteryState.NormalTOU, BatteryState.ForceCharging, 50, false, 20, ref reachedId).State.ShouldBe(BatteryState.NormalTOU);
+        BatteryOverrideRules.Apply(effect, BatteryState.NormalTOU, BatteryState.NormalTOU, 51, false, 20, ref reachedId).State.ShouldBe(BatteryState.NormalTOU);
+        BatteryOverrideRules.Apply(effect, BatteryState.NormalTOU, BatteryState.NormalTOU, 52, false, 20, ref reachedId).State.ShouldBe(BatteryState.ForceDischarging);
+    }
+
+    [TestMethod]
+    public void ALevelWithNoExportAndDischargeDown_NeverForceDischarges_ItUsesTheBatteryForTheHouse()
+    {
+        OverrideApplication applied = ApplyLevel(false, true, false, true, 80);
+
+        applied.State.ShouldBe(BatteryState.NormalTOU);
+        applied.Changed.ShouldBeTrue();
+        applied.Activity.ShouldBe(BatteryOverrides.LevelActivity.UsingDown);
+        // with the car charging the battery does not feed it
+        ApplyLevel(false, true, false, true, 80, car: true).State.ShouldBe(BatteryState.Stopped);
+    }
+
+    [TestMethod]
+    public void TheCarChargingStop_YieldsToALevelsChargeUp_AndToNothingElseItDoes()
+    {
+        // charging up wins over the car's stop, as the charge kind does
+        ApplyLevel(true, false, false, false, 30, underlying: BatteryState.Stopped, car: true).State.ShouldBe(BatteryState.ForceCharging);
+        ApplyLevel(true, false, true, false, 30, underlying: BatteryState.Stopped, car: true).State.ShouldBe(BatteryState.ForceCharging);
+        // at its level the car's stop stands (the zones' state, here Stopped), and a hold is a stop
+        ApplyLevel(true, false, false, false, 60, underlying: BatteryState.Stopped, car: true).State.ShouldBe(BatteryState.Stopped);
+        ApplyLevel(true, false, true, false, 50, underlying: BatteryState.Stopped, car: true).State.ShouldBe(BatteryState.Stopped);
+        // a discharge never feeds the car
+        ApplyLevel(false, true, false, false, 80, underlying: BatteryState.Stopped, car: true).State.ShouldBe(BatteryState.Stopped);
+        // no-export leaves the car's stop as it is
+        ApplyLevel(false, false, false, true, 80, underlying: BatteryState.Stopped, car: true).State.ShouldBe(BatteryState.Stopped);
+    }
+
+    [TestMethod]
+    public void AVppExportEvent_StillExportsOverALevel_OnlyIfItDischargesDownWithExportAllowed()
+    {
+        // what the VPP plan decided is a force discharge
+        ApplyLevel(false, true, false, false, 40, underlying: BatteryState.ForceDischarging, vppEvent: true).State.ShouldBe(BatteryState.ForceDischarging);
+        ApplyLevel(false, true, false, false, 80, underlying: BatteryState.ForceDischarging, vppEvent: true).State.ShouldBe(BatteryState.ForceDischarging);
+        ApplyLevel(false, true, false, true, 40, underlying: BatteryState.ForceDischarging, vppEvent: true).State.ShouldBe(BatteryState.NormalTOU);
+        ApplyLevel(true, false, false, false, 60, underlying: BatteryState.ForceDischarging, vppEvent: true).State.ShouldBe(BatteryState.NormalTOU);
+        ApplyLevel(true, false, true, false, 50, underlying: BatteryState.ForceDischarging, vppEvent: true).State.ShouldBe(BatteryState.Stopped);
+        ApplyLevel(false, false, true, false, 90, underlying: BatteryState.ForceDischarging, vppEvent: true).State.ShouldBe(BatteryState.Stopped);
+        ApplyLevel(false, false, false, true, 90, underlying: BatteryState.ForceDischarging, vppEvent: true).State.ShouldBe(BatteryState.NormalTOU);
+        // outside an event a charge-up leaves another export alone
+        ApplyLevel(true, false, false, false, 60, underlying: BatteryState.ForceDischarging, vppEvent: false).State.ShouldBe(BatteryState.ForceDischarging);
+    }
+
+    [TestMethod]
+    public void TheOlderKinds_BehaveExactlyAsBefore_WhateverAnEventDoes()
+    {
+        foreach ((string kind, BatteryState expected) in new[] { ("hold", BatteryState.Stopped), ("charge", BatteryState.ForceCharging), ("noExport", BatteryState.NormalTOU), ("discharge", BatteryState.ForceDischarging) })
+        {
+            string? reachedId = null;
+            BatteryOverrideEffect effect = BatteryOverrides.At(BatteryOverrides.Current([Dto("o", kind, At(11, 0), At(16, 0), 50)], Noon), Noon);
+            BatteryOverrideRules.Apply(effect, BatteryState.ForceDischarging, BatteryState.NormalTOU, 70.0 - (kind == "charge" ? 30 : 0), false, 20, ref reachedId)
+                .State.ShouldBe(expected, kind);
+        }
+    }
+
+    // ----- Reading, conflicts and boundaries -----
+
+    [TestMethod]
+    public void ALevel_IsReadWithItsFlags_AMissingFlagIsFalse_AndOneThatCannotActIsSkipped()
+    {
+        List<UsageBoostDto> dtos =
+        [
+            LevelDto("up", At(13, 0), At(14, 0), 80, chargeUp: true),
+            LevelDto("down", At(13, 0), At(14, 0), 30, dischargeDown: true, noExport: true),
+            LevelDto("hold only", At(13, 0), At(14, 0), null, hold: true),
+            LevelDto("hold with a level", At(13, 0), At(14, 0), 70, hold: true),
+            LevelDto("no export only", At(13, 0), At(14, 0), null, noExport: true),
+            LevelDto("no flags", At(13, 0), At(14, 0), 80),
+            LevelDto("up with no level", At(13, 0), At(14, 0), null, chargeUp: true),
+            LevelDto("down with no level", At(13, 0), At(14, 0), null, dischargeDown: true, hold: true),
+            LevelDto("level out of range", At(13, 0), At(14, 0), 140, chargeUp: true),
+            LevelDto("ended", At(9, 0), At(10, 0), 80, chargeUp: true),
+        ];
+
+        List<BatteryOverride> current = BatteryOverrides.Current(dtos, Noon);
+
+        current.Select(o => o.Id).OrderBy(i => i, StringComparer.Ordinal).ShouldBe(["down", "hold only", "hold with a level", "no export only", "up"]);
+        BatteryOverride Get(string id) => current.Single(o => o.Id == id);
+        BatteryOverride up = Get("up");
+        (up.Kind, up.TargetPercent, up.ChargeUp, up.DischargeDown, up.Hold, up.NoExport).ShouldBe((BatteryOverrideKind.Level, 80.0, true, false, false, false));
+        BatteryOverride down = Get("down");
+        (down.ChargeUp, down.DischargeDown, down.Hold, down.NoExport).ShouldBe((false, true, false, true));
+        // a level is not used when only holding or only forbidding export, whatever the page sent
+        Get("hold only").TargetPercent.ShouldBeNull();
+        Get("hold with a level").TargetPercent.ShouldBeNull();
+        Get("hold with a level").Moves.ShouldBeFalse();
+    }
+
+    [TestMethod]
+    public void ALevelEntry_IsNeverTakenForAUsageBoost_AndAUsageBoostIsNeverALevel()
+    {
+        List<UsageBoostDto> dtos = [LevelDto("l", At(13, 0), At(14, 0), 80, chargeUp: true)];
+        dtos[0].Kwh = 5;
+
+        UsageBoosts.Current(dtos, Noon).ShouldBeEmpty();
+        BatteryOverrides.Current([new UsageBoostDto { Id = "u", Kwh = 3, Start = At(13, 0).ToString("O"), End = At(14, 0).ToString("O") }], Noon).ShouldBeEmpty();
+    }
+
+    [TestMethod]
+    public void AnyTwoOverlappingActions_Conflict_AndTheNewestByCreatedWins()
+    {
+        // an older level and a newer charge: the charge, alone
+        List<BatteryOverride> levelThenCharge = BatteryOverrides.Current(
+        [
+            LevelDto("level", At(12, 0), At(16, 0), 70, chargeUp: true, hold: true, created: At(11, 0)),
+            Dto("charge", "charge", At(12, 0), At(14, 0), 90, created: At(11, 30)),
+        ], Noon);
+        BatteryOverrideEffect first = BatteryOverrides.At(levelThenCharge, At(13, 0));
+        first.Mode!.Id.ShouldBe("charge");
+        first.Level.ShouldBeNull();
+        // after the charge ends the level is back in force
+        BatteryOverrides.At(levelThenCharge, At(15, 0)).Level!.Id.ShouldBe("level");
+
+        // a newer level over an older hold and an older no-export: the level, alone
+        List<BatteryOverride> chargeThenLevel = BatteryOverrides.Current(
+        [
+            Dto("hold", "hold", At(12, 0), At(16, 0), created: At(11, 0)),
+            Dto("no export", "noExport", At(12, 0), At(16, 0), created: At(11, 1)),
+            LevelDto("level", At(12, 0), At(16, 0), 70, dischargeDown: true, created: At(11, 30)),
+        ], Noon);
+        BatteryOverrideEffect second = BatteryOverrides.At(chargeThenLevel, At(13, 0));
+        second.Level!.Id.ShouldBe("level");
+        second.Mode.ShouldBeNull();
+        second.NoExport.ShouldBeNull();
+
+        // two levels: the newer
+        List<BatteryOverride> two = BatteryOverrides.Current(
+        [
+            LevelDto("old", At(12, 0), At(16, 0), 70, chargeUp: true, created: At(11, 0)),
+            LevelDto("new", At(12, 0), At(14, 0), 40, dischargeDown: true, created: At(11, 5)),
+        ], Noon);
+        BatteryOverrides.At(two, At(13, 0)).Level!.Id.ShouldBe("new");
+        BatteryOverrides.At(two, At(15, 0)).Level!.Id.ShouldBe("old");
+
+        // a level that does not overlap a hold conflicts with nothing
+        List<BatteryOverride> apart = BatteryOverrides.Current(
+        [
+            LevelDto("level", At(12, 0), At(13, 0), 70, chargeUp: true, created: At(11, 0)),
+            Dto("hold", "hold", At(14, 0), At(15, 0), created: At(10, 0)),
+        ], Noon);
+        BatteryOverrides.At(apart, At(12, 30)).Level!.Id.ShouldBe("level");
+        BatteryOverrides.At(apart, At(14, 30)).Mode!.Id.ShouldBe("hold");
+    }
+
+    [TestMethod]
+    public void EditingALevel_ChangesItsKey_ItsFlagsAndLevelIncluded()
+    {
+        string KeyOf(UsageBoostDto dto) => BatteryOverrides.At(BatteryOverrides.Current([dto], Noon), Noon).Key;
+
+        string baseline = KeyOf(LevelDto("l", At(11, 0), At(16, 0), 80, chargeUp: true));
+        KeyOf(LevelDto("l", At(11, 0), At(16, 0), 70, chargeUp: true)).ShouldNotBe(baseline);
+        KeyOf(LevelDto("l", At(11, 0), At(16, 0), 80, chargeUp: true, hold: true)).ShouldNotBe(baseline);
+        KeyOf(LevelDto("l", At(11, 0), At(17, 0), 80, chargeUp: true)).ShouldNotBe(baseline);
+        BatteryOverrideEffect.None.Key.ShouldNotBe(baseline);
+    }
+
+    [TestMethod]
+    public void TheReasons_NameTheLevel_AndSayYourBatteryAction()
+    {
+        TimeZoneInfo zone = TimeZoneInfo.Utc;
+        BatteryOverride up = BatteryOverrides.Current([LevelDto("l", At(11, 0), At(19, 0), 80, chargeUp: true)], Noon).Single();
+        BatteryOverrides.LevelReason(up, BatteryOverrides.LevelActivity.Charging, "19:00").ShouldBe("Charging to 80%: your battery action until 19:00");
+        BatteryOverrides.LevelReason(up, BatteryOverrides.LevelActivity.Holding, "19:00").ShouldBe("Holding at 80%: your battery action until 19:00");
+        BatteryOverrides.LevelReason(up, BatteryOverrides.LevelActivity.Discharging, "19:00").ShouldBe("Discharging to 80%: your battery action until 19:00");
+        BatteryOverrides.LevelReason(up, BatteryOverrides.LevelActivity.UsingDown, "19:00").ShouldBe("Using the battery down to 80% with no export: your battery action until 19:00");
+        BatteryOverrides.Reason(BatteryOverrides.Current([LevelDto("h", At(11, 0), At(19, 0), null, hold: true)], Noon).Single(), zone, Noon, live: true)
+            .ShouldBe("Holding: your battery action until 19:00");
+        BatteryOverrides.Reason(BatteryOverrides.Current([LevelDto("n", At(11, 0), At(19, 0), null, noExport: true)], Noon).Single(), zone, Noon, live: true)
+            .ShouldBe("No battery export: your battery action until 19:00");
+    }
+
+    // ----- The plan follows -----
+
+    [TestMethod]
+    public void ALevelThatMoves_FixesTheSlotsItCovers_ByInstant_AndLeavesTheRestFree()
+    {
+        List<AutoSlot> slots = Slots(Request(Noon), AutoPlanService.PlanDays, LevelDto("l", At(12, 37), At(14, 7), 70, chargeUp: true));
+
+        foreach (AutoSlot slot in slots)
+        {
+            bool inside = slot.Start >= At(12, 37) && slot.Start < At(14, 7);
+            (slot.Rule is SlotRule.OwnerOverride { Inner: SlotRule.Level }).ShouldBe(inside, $"slot {slot.Start:HH:mm}");
+        }
+
+        slots.Any(s => s.Start == At(12, 37)).ShouldBeTrue();
+        slots.Any(s => s.Start == At(14, 7)).ShouldBeTrue();
+    }
+
+    [TestMethod]
+    public void TheLevelsCharge_ThePlanChargesBelowIt_AndHoldsOrSelfUsesAtIt()
+    {
+        // 50% of 20.4 kWh is 10.2: well below 70%
+        AutoPlan below = AutoPlanner.Plan(Slots(Request(Noon), AutoPlanService.PlanDays, LevelDto("l", At(12, 0), At(18, 0), 70, chargeUp: true)), Battery, 10.2);
+        below.Slots[0].Action.ShouldBe(AutoAction.Charge);
+        below.Slots[0].Reason.ShouldBe("Charging to 70%: your battery action until 18:00");
+
+        // At the level, charge-up alone leaves the plan free; with hold it holds there
+        double atLevel = 20.4 * 0.7;
+        AutoPlan free = AutoPlanner.Plan(Slots(Request(Noon), AutoPlanService.PlanDays, LevelDto("l", At(12, 0), At(18, 0), 70, chargeUp: true)), Battery, atLevel);
+        free.Slots[0].Action.ShouldNotBe(AutoAction.Charge);
+        AutoPlan held = AutoPlanner.Plan(Slots(Request(Noon), AutoPlanService.PlanDays, LevelDto("l", At(12, 0), At(18, 0), 70, chargeUp: true, hold: true)), Battery, atLevel);
+        held.Slots[0].Action.ShouldBe(AutoAction.Hold);
+        held.Slots[0].Reason.ShouldBe("Holding at 70%: your battery action until 18:00");
+    }
+
+    [TestMethod]
+    public void TheLevelsDischarge_ThePlanExportsAboveIt_OrUsesTheBatteryWithNoExport_AndHoldsAtIt()
+    {
+        AutoPlan export = AutoPlanner.Plan(Slots(Request(Noon), AutoPlanService.PlanDays, LevelDto("l", At(12, 0), At(18, 0), 30, dischargeDown: true)), Battery, 15);
+        export.Slots[0].Action.ShouldBe(AutoAction.Export);
+        export.Slots[0].Reason.ShouldBe("Discharging to 30%: your battery action until 18:00");
+
+        AutoPlan noExport = AutoPlanner.Plan(Slots(Request(Noon), AutoPlanService.PlanDays, LevelDto("l", At(12, 0), At(18, 0), 30, dischargeDown: true, noExport: true)), Battery, 15);
+        noExport.Slots[0].Action.ShouldBe(AutoAction.SelfUse);
+        noExport.Slots[0].Reason.ShouldBe("Using the battery down to 30% with no export: your battery action until 18:00");
+        noExport.Slots.Where(p => p.Start < At(18, 0)).ShouldAllBe(p => p.Action != AutoAction.Export && p.Action != AutoAction.FeedIn);
+
+        // Below the level a discharge-down does nothing, with hold it holds at the level
+        AutoPlan atLevel = AutoPlanner.Plan(Slots(Request(Noon), AutoPlanService.PlanDays, LevelDto("l", At(12, 0), At(18, 0), 30, dischargeDown: true, hold: true)), Battery, 20.4 * 0.3);
+        atLevel.Slots[0].Action.ShouldBe(AutoAction.Hold);
+    }
+
+    [TestMethod]
+    public void ALevelThatOnlyHoldsOrOnlyForbidsExport_IsThePlanOfTheOldHoldAndNoExport()
+    {
+        List<AutoSlot> hold = Slots(Request(Noon), AutoPlanService.PlanDays, LevelDto("h", At(12, 0), At(14, 0), null, hold: true));
+        hold[0].Rule.ShouldBeOfType<SlotRule.OwnerOverride>().Inner.ShouldBeOfType<SlotRule.HoldOnly>();
+        AutoPlan holding = AutoPlanner.Plan(hold, Battery, 10.2);
+        holding.Slots[0].Action.ShouldBe(AutoAction.Hold);
+        holding.Slots[0].Reason.ShouldBe("Holding: your battery action until 14:00");
+
+        List<AutoSlot> noExport = Slots(Request(Noon, _ => new SlotRule.ExportTo(20.4 * 0.2)), AutoPlanService.PlanDays, LevelDto("n", At(12, 0), At(23, 59), null, noExport: true));
+        AutoPlanner.Plan(noExport, Battery, 15).Slots.Where(p => p.Start < At(23, 59)).ShouldAllBe(p => p.Action != AutoAction.Export && p.Action != AutoAction.FeedIn);
+    }
+
+    [TestMethod]
+    public void ALevel_OverAnExportEvent_WinsUnlessItDischargesDownWithExportAllowed()
+    {
+        VppEvent evt = new(At(13, 0), At(14, 0), VppEventDirection.Export, false);
+        AutoPlanRequest request = Request(Noon, events: [evt]);
+
+        foreach ((string name, UsageBoostDto dto, bool keeps) in new (string, UsageBoostDto, bool)[]
+        {
+            ("charge up", LevelDto("l", At(12, 30), At(14, 30), 90, chargeUp: true), false),
+            ("charge up and hold", LevelDto("l", At(12, 30), At(14, 30), 90, chargeUp: true, hold: true), false),
+            ("hold", LevelDto("l", At(12, 30), At(14, 30), null, hold: true), false),
+            ("no export", LevelDto("l", At(12, 30), At(14, 30), null, noExport: true), false),
+            ("discharge down and no export", LevelDto("l", At(12, 30), At(14, 30), 30, dischargeDown: true, noExport: true), false),
+            ("discharge down", LevelDto("l", At(12, 30), At(14, 30), 30, dischargeDown: true), true),
+        })
+        {
+            List<AutoSlot> slots = Slots(request, AutoPlanService.ProjectionDays, dto);
+            slots.Where(s => s.Start >= At(13, 0) && s.Start < At(14, 0)).ShouldAllBe(s => s.IsVppExport == keeps, name);
+        }
+
+        List<AutoSlot> discharge = Slots(request, AutoPlanService.ProjectionDays, LevelDto("l", At(12, 30), At(14, 30), 30, dischargeDown: true));
+        AutoPlanner.Plan(discharge, Battery, 15).Slots.Where(p => p.Start >= At(13, 0) && p.Start < At(14, 0)).ShouldAllBe(p => p.Action == AutoAction.Export);
+    }
+
+    [TestMethod]
+    public void ACarCharging_StillLetsALevelsChargeUpCharge_ButStopsItsDischarge()
+    {
+        AutoPlanRequest request = Request(Noon, car: true);
+
+        AutoPlanner.Plan(Slots(request, AutoPlanService.PlanDays, LevelDto("l", At(12, 0), At(14, 0), 90, chargeUp: true)), Battery, 10.2).Slots[0].Action.ShouldBe(AutoAction.Charge);
+        AutoPlanner.Plan(Slots(request, AutoPlanService.PlanDays, LevelDto("l", At(12, 0), At(14, 0), 30, dischargeDown: true)), Battery, 10.2).Slots[0].Action.ShouldBe(AutoAction.Hold);
+    }
+
+    [TestMethod]
+    public void AWhatIfWithNoExport_TakesTheDischargeOutOfALevel()
+    {
+        List<AutoSlot> slots = Slots(Request(Noon), AutoPlanService.PlanDays, LevelDto("l", At(12, 0), At(14, 0), 30, dischargeDown: true, hold: true));
+        SlotRule.Level level = slots[0].Rule.ShouldBeOfType<SlotRule.OwnerOverride>().Inner.ShouldBeOfType<SlotRule.Level>();
+        level.DischargeDown.ShouldBeTrue();
+
+        ProjectionScenario scenario = new(1, 1, ExportAllowed: false);
+        List<AutoSlot> noExport = scenario.Apply(slots);
+
+        noExport[0].Rule.ShouldBeOfType<SlotRule.OwnerOverride>().Inner.ShouldBeOfType<SlotRule.Level>().DischargeDown.ShouldBeFalse();
+        AutoPlanner.Plan(noExport, scenario.Apply(Battery), 15).Slots.Where(p => p.Start < At(14, 0)).ShouldAllBe(p => p.Action != AutoAction.Export);
+    }
+
+    [TestMethod]
+    public void AnEntry200DaysAhead_IsKept_ButCountsNothingUntilItsSlotsAreInsideTheHorizon()
+    {
+        DateTimeOffset start = At(16, 0).AddDays(200);
+        UsageBoostDto far = LevelDto("far", start, start.AddHours(2), 80, chargeUp: true);
+
+        // Read, so it is kept in the list and not lost
+        BatteryOverrides.Current([far], Noon).ShouldHaveSingleItem();
+        // Not in force now, so the controller sees nothing
+        BatteryOverrides.At(BatteryOverrides.Current([far], Noon), Noon).IsNone.ShouldBeTrue();
+        // The plan and the 7-day projection plan nothing for it
+        Slots(Request(Noon), AutoPlanService.PlanDays, far).Count(s => s.Rule is SlotRule.OwnerOverride).ShouldBe(0);
+        Slots(Request(Noon), AutoPlanService.ProjectionDays, far).Count(s => s.Rule is SlotRule.OwnerOverride).ShouldBe(0);
+
+        // 195 days later its day is inside the horizon, and it counts
+        Slots(Request(Noon.AddDays(195)), AutoPlanService.ProjectionDays, far).Count(s => s.Rule is SlotRule.OwnerOverride).ShouldBeGreaterThan(0);
+    }
+
+    [TestMethod]
+    public void AnEntry366DaysAheadAndAPastOne_AreReadAsExpected_AndOnlyTheComingOneIsReturned()
+    {
+        UsageBoostDto year = LevelDto("year", At(16, 0).AddDays(366), At(17, 0).AddDays(366), 80, chargeUp: true);
+        UsageBoostDto past = LevelDto("past", At(8, 0).AddDays(-100), At(9, 0).AddDays(-100), 80, chargeUp: true);
+
+        BatteryOverrides.Current([year, past], Noon).Select(o => o.Id).ShouldBe(["year"]);
+    }
+
+    // ----- Retention: a year of history -----
+
+    private static HomeAssistant.Functions.Models.DeviceSettingsDto StoredWith(params (string Id, string Kind, DateTimeOffset End)[] entries) => new()
+    {
+        Battery = new HomeAssistant.Functions.Models.BatterySettingsDto
+        {
+            UsageBoosts =
+            [
+                .. entries.Select(e => new HomeAssistant.Functions.Models.UsageBoostDto
+                {
+                    Id = e.Id,
+                    Kind = e.Kind,
+                    Kwh = e.Kind == "usage" ? 2 : 0,
+                    Start = e.End.AddHours(-1).ToString("O"),
+                    End = e.End.ToString("O"),
+                }),
+            ],
+        },
+    };
+
+    [TestMethod]
+    public void TheFunctionsApp_KeepsAnEntryUntil365DaysAfterItEnded_ForEveryKind_AndThenDropsIt()
+    {
+        string[] kinds = ["usage", "charge", "hold", "discharge", "noExport", "level"];
+        HomeAssistant.Functions.Models.DeviceSettingsDto settings = StoredWith([
+            .. kinds.Select(k => ($"{k} 364", k, Noon.AddDays(-364))),
+            .. kinds.Select(k => ($"{k} 366", k, Noon.AddDays(-366))),
+        ]);
+
+        UsageBoostRetention.DropExpired(settings, Noon).ShouldBeTrue();
+
+        settings.Battery!.UsageBoosts!.Select(b => b.Id).ShouldBe(kinds.Select(k => $"{k} 364"));
+        UsageBoostRetention.DropExpired(settings, Noon).ShouldBeFalse();
+    }
+
+    [TestMethod]
+    public void TheFunctionsApp_KeepsAnEntryThatEndedAMomentAgo_OneRunning_AndOneAYearAhead()
+    {
+        HomeAssistant.Functions.Models.DeviceSettingsDto settings = StoredWith(
+            ("moments ago", "level", Noon.AddMinutes(-1)),
+            ("running", "level", Noon.AddHours(1)),
+            ("a year ahead", "level", Noon.AddDays(366)),
+            ("exactly a year", "level", Noon.AddDays(-365)));
+
+        UsageBoostRetention.DropExpired(settings, Noon).ShouldBeTrue();
+
+        settings.Battery!.UsageBoosts!.Select(b => b.Id).ShouldBe(["moments ago", "running", "a year ahead"]);
+    }
+
+    [TestMethod]
+    public void ALevelEntry_SurvivesTheFunctionsAppsJson_WithEveryField()
+    {
+        string body = """
+            { "battery": { "usageBoosts": [
+              { "id": "l", "kind": "level", "start": "2026-12-15T16:00:00Z", "end": "2026-12-15T19:00:00Z", "created": "2026-12-15T10:00:00Z",
+                "targetPercent": 80, "chargeUp": true, "dischargeDown": false, "hold": true, "noExport": true, "name": "Peak" }
+            ] } }
+            """;
+        HomeAssistant.Functions.Models.DeviceSettingsDto settings =
+            System.Text.Json.JsonSerializer.Deserialize<HomeAssistant.Functions.Models.DeviceSettingsDto>(body, HomeAssistant.Functions.JsonConfiguration.CreateOptions())!;
+
+        UsageBoostRetention.DropExpired(settings, Noon).ShouldBeFalse();
+        string stored = System.Text.Json.JsonSerializer.Serialize(settings, HomeAssistant.Functions.JsonConfiguration.CreateOptions());
+        // The app reads what Functions stored, through its own DTO
+        DeviceSettingsDto read = System.Text.Json.JsonSerializer.Deserialize<DeviceSettingsDto>(stored, HomeAssistant.Functions.JsonConfiguration.CreateOptions())!;
+
+        BatteryOverride level = BatteryOverrides.Current(read.Battery!.UsageBoosts, Noon).Single();
+        (level.Kind, level.TargetPercent, level.ChargeUp, level.DischargeDown, level.Hold, level.NoExport)
+            .ShouldBe((BatteryOverrideKind.Level, 80.0, true, false, true, true));
+        read.Battery.UsageBoosts![0].Name.ShouldBe("Peak");
+    }
+
+    // ----- The controller, with fakes -----
+
+    [TestMethod]
+    public async Task ALevelChargeUp_ChargesToItsLevel_ThenLeavesTheBatteryToTheRest_AndTheDecisionNamesTheLevel()
+    {
+        Harness h = new(Noon);
+        h.Soc = 60;
+        h.SetOverrides(LevelDto("l", At(12, 0), At(19, 0), 80, chargeUp: true));
+        h.Sut.Start();
+
+        (await h.PassAtAsync(Noon)).ShouldBe(BatteryState.ForceCharging);
+        h.Soc = 80;
+        (await h.PassAtAsync(Noon.AddMinutes(30))).ShouldBe(BatteryState.NormalTOU);
+
+        List<BatteryDecisionDto> decisions = await h.WaitForDecisionsAsync(2);
+        decisions[0].Cause.ShouldBe("boost");
+        decisions[0].Reason.ShouldBe("Charging to 80%: your battery action until 19:00");
+    }
+
+    [TestMethod]
+    public async Task ALevelWithChargeUpAndHold_ChargesThenHoldsAtTheLevel_WithAHoldingReason()
+    {
+        Harness h = new(Noon);
+        h.Soc = 60;
+        h.SetOverrides(LevelDto("l", At(12, 0), At(19, 0), 80, chargeUp: true, hold: true));
+        h.Sut.Start();
+
+        (await h.PassAtAsync(Noon)).ShouldBe(BatteryState.ForceCharging);
+        h.Soc = 80;
+        (await h.PassAtAsync(Noon.AddMinutes(30))).ShouldBe(BatteryState.Stopped);
+
+        List<BatteryDecisionDto> decisions = await h.WaitForDecisionsAsync(2);
+        decisions[1].Reason.ShouldBe("Holding at 80%: your battery action until 19:00");
+        // Above it, it runs normally until it falls to the level
+        h.Soc = 90;
+        (await h.PassAtAsync(Noon.AddMinutes(60))).ShouldBe(BatteryState.NormalTOU);
+        h.Soc = 80;
+        (await h.PassAtAsync(Noon.AddMinutes(90))).ShouldBe(BatteryState.Stopped);
+    }
+
+    [TestMethod]
+    public async Task ALevelThatOnlyHolds_HoldsLikeTheOldHold_WithItsOwnWords()
+    {
+        Harness h = new(At(11, 59));
+        h.SetOverrides(LevelDto("l", At(12, 0), At(13, 0), null, hold: true));
+        h.Sut.Start();
+
+        (await h.PassAtAsync(At(11, 59))).ShouldBe(BatteryState.NormalTOU);
+        (await h.PassAtAsync(At(12, 0))).ShouldBe(BatteryState.Stopped);
+        (await h.PassAtAsync(At(13, 0))).ShouldBe(BatteryState.NormalTOU);
+
+        List<BatteryDecisionDto> decisions = await h.WaitForDecisionsAsync(2);
+        decisions[0].Reason.ShouldBe("Holding: your battery action until 13:00");
+    }
+
+    [TestMethod]
+    public async Task ALevelNoExport_OverAnExportZone_IsTheOldNoExport_WithItsOwnWords()
+    {
+        Harness h = new(At(11, 59));
+        h.Zone(BatteryZoneAction.Export, 20);
+        h.SetOverrides(LevelDto("l", At(12, 0), At(13, 0), null, noExport: true));
+        h.Sut.Start();
+
+        (await h.PassAtAsync(At(11, 59))).ShouldBe(BatteryState.ForceDischarging);
+        (await h.PassAtAsync(At(12, 0))).ShouldBe(BatteryState.NormalTOU);
+        (await h.PassAtAsync(At(13, 0))).ShouldBe(BatteryState.ForceDischarging);
+
+        List<BatteryDecisionDto> decisions = await h.WaitForDecisionsAsync(3);
+        decisions[1].Cause.ShouldBe("boost");
+        decisions[1].Reason.ShouldBe("No battery export: your battery action until 13:00");
+    }
+
+    [TestMethod]
+    public async Task ALevel_DuringAnExportEvent_WinsAndSaysWhatItReplaced_UnlessItDischargesDownWithExportAllowed()
+    {
+        Harness hold = new(Noon);
+        AnExportEventNow(hold);
+        hold.SetOverrides(LevelDto("l", At(11, 0), At(16, 0), 80, chargeUp: true, hold: true));
+        (await hold.PassAtAsync(Noon)).ShouldBe(BatteryState.Stopped);
+        BatteryDecisionDto decision = (await hold.WaitForDecisionsAsync(1)).Single();
+        decision.Cause.ShouldBe("boost");
+        decision.Reason.ShouldEndWith("(instead of the VPP export event at 12:00)");
+
+        // Charging up alone, with the battery above the level: the event does not export either
+        Harness up = new(Noon);
+        AnExportEventNow(up);
+        up.SetOverrides(LevelDto("l", At(11, 0), At(16, 0), 60, chargeUp: true));
+        (await up.PassAtAsync(Noon)).ShouldBe(BatteryState.NormalTOU);
+
+        Harness down = new(Noon);
+        AnExportEventNow(down);
+        down.SetOverrides(LevelDto("l", At(11, 0), At(16, 0), 50, dischargeDown: true));
+        (await down.PassAtAsync(Noon)).ShouldBe(BatteryState.ForceDischarging);
+        down.Soc = 50;
+        (await down.PassAtAsync(Noon.AddMinutes(10))).ShouldBe(BatteryState.ForceDischarging);
+
+        Harness noExport = new(Noon);
+        AnExportEventNow(noExport);
+        noExport.SetOverrides(LevelDto("l", At(11, 0), At(16, 0), 50, dischargeDown: true, noExport: true));
+        (await noExport.PassAtAsync(Noon)).ShouldBe(BatteryState.NormalTOU);
+    }
+
+    [TestMethod]
+    public async Task TheCarChargingStop_YieldsToALevelsChargeUp_InTheController()
+    {
+        Harness charging = new(Noon);
+        charging.CarAmps = 16;
+        charging.SetOverrides(LevelDto("l", At(12, 0), At(16, 0), 80, chargeUp: true));
+        (await charging.PassAtAsync(Noon)).ShouldBe(BatteryState.ForceCharging);
+        charging.Soc = 80;
+        (await charging.PassAtAsync(Noon.AddMinutes(10))).ShouldBe(BatteryState.Stopped);
+
+        Harness discharge = new(Noon);
+        discharge.CarAmps = 16;
+        discharge.SetOverrides(LevelDto("l", At(12, 0), At(16, 0), 20, dischargeDown: true));
+        (await discharge.PassAtAsync(Noon)).ShouldBe(BatteryState.Stopped);
+    }
+
+    [TestMethod]
+    public async Task AnEntryFarAhead_IsWaitedForInStretches_NotWithOneTimerTheLengthOfTheWait()
+    {
+        Harness h = new(Noon);
+        h.SetOverrides(LevelDto("far", Noon.AddDays(200), Noon.AddDays(200).AddHours(2), 80, chargeUp: true));
+
+        (await h.PassAtAsync(Noon)).ShouldBe(BatteryState.NormalTOU);
+
+        ScheduledDelays(h).ShouldContain(TimeSpan.FromHours(12) + TimeSpan.FromSeconds(1));
+        ScheduledDelays(h).ShouldAllBe(d => d < TimeSpan.FromDays(100));
+
+        // The stretch ends: another is scheduled rather than the wait being forgotten
+        h.Scheduler.ClearReceivedCalls();
+        (await h.PassAtAsync(Noon.AddHours(12).AddSeconds(2))).ShouldBe(BatteryState.NormalTOU);
+        ScheduledDelays(h).ShouldContain(TimeSpan.FromHours(12) + TimeSpan.FromSeconds(1));
     }
 }

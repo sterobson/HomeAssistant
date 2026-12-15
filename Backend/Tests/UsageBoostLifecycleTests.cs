@@ -245,7 +245,7 @@ public sealed class UsageBoostLifecycleTests
     }
 
     [TestMethod]
-    public void TheFunctionsApp_DropsEndedBoostsFromWhatItStores_AndKeepsTheRest()
+    public void TheFunctionsApp_DropsBoostsAYearAfterTheyEnd_FromWhatItStores_AndKeepsTheRest()
     {
         HomeAssistant.Functions.Models.DeviceSettingsDto settings = new()
         {
@@ -254,7 +254,7 @@ public sealed class UsageBoostLifecycleTests
                 BatteryCapacityKwh = 20.4,
                 UsageBoosts =
                 [
-                    new HomeAssistant.Functions.Models.UsageBoostDto { Id = "over", Kwh = 3, Start = "2026-12-02T08:00:00Z", End = "2026-12-02T10:00:00Z" },
+                    new HomeAssistant.Functions.Models.UsageBoostDto { Id = "over", Kwh = 3, Start = "2025-12-01T08:00:00Z", End = "2025-12-01T10:00:00Z" },
                     new HomeAssistant.Functions.Models.UsageBoostDto { Id = "running", Kwh = 6, Start = "2026-12-02T11:00:00Z", End = "2026-12-02T14:00:00Z" },
                     new HomeAssistant.Functions.Models.UsageBoostDto { Id = "later", Kwh = 4, Start = "2026-12-02T16:00:00Z", End = "2026-12-02T18:00:00Z" },
                     new HomeAssistant.Functions.Models.UsageBoostDto { Id = "far", Kwh = 2, Start = "2026-12-20T16:00:00Z", End = "2026-12-20T18:00:00Z" },
@@ -264,26 +264,26 @@ public sealed class UsageBoostLifecycleTests
             },
         };
 
-        UsageBoostRetention.DropEnded(settings, Noon).ShouldBeTrue();
+        UsageBoostRetention.DropExpired(settings, Noon).ShouldBeTrue();
 
-        settings.Battery!.UsageBoosts!.Select(b => b.Id).ShouldBe(["running", "later", "far"]);
+        settings.Battery!.UsageBoosts!.Select(b => b.Id).ShouldBe(["running", "later", "far", "just ended"]);
         settings.Battery.BatteryCapacityKwh.ShouldBe(20.4);
         // Nothing more to drop: it says so, so nothing is written back
-        UsageBoostRetention.DropEnded(settings, Noon).ShouldBeFalse();
+        UsageBoostRetention.DropExpired(settings, Noon).ShouldBeFalse();
     }
 
     [TestMethod]
     public void TheFunctionsApp_HasNothingToDropWithoutBoosts()
     {
-        UsageBoostRetention.DropEnded(new HomeAssistant.Functions.Models.DeviceSettingsDto(), Noon).ShouldBeFalse();
-        UsageBoostRetention.DropEnded(new HomeAssistant.Functions.Models.DeviceSettingsDto { Battery = new HomeAssistant.Functions.Models.BatterySettingsDto() }, Noon).ShouldBeFalse();
-        UsageBoostRetention.DropEnded(new HomeAssistant.Functions.Models.DeviceSettingsDto { Battery = new HomeAssistant.Functions.Models.BatterySettingsDto { UsageBoosts = [] } }, Noon).ShouldBeFalse();
+        UsageBoostRetention.DropExpired(new HomeAssistant.Functions.Models.DeviceSettingsDto(), Noon).ShouldBeFalse();
+        UsageBoostRetention.DropExpired(new HomeAssistant.Functions.Models.DeviceSettingsDto { Battery = new HomeAssistant.Functions.Models.BatterySettingsDto() }, Noon).ShouldBeFalse();
+        UsageBoostRetention.DropExpired(new HomeAssistant.Functions.Models.DeviceSettingsDto { Battery = new HomeAssistant.Functions.Models.BatterySettingsDto { UsageBoosts = [] } }, Noon).ShouldBeFalse();
     }
 
     [TestMethod]
     public void ANameSurvivesASaveThroughTheFunctionsApp_TrimmedAndCutAtTwentyCharacters()
     {
-        // The body a page would post, read and kept the way SetDeviceSettings does it: DropEnded, then NormalizeNames, then stored as JSON.
+        // The body a page would post, read and kept the way SetDeviceSettings does it: DropExpired, then NormalizeNames, then stored as JSON.
         string body = """
             { "battery": { "usageBoosts": [
               { "id": "a", "kwh": 2, "start": "2026-12-02T16:00:00Z", "end": "2026-12-02T17:00:00Z", "name": "  Oven  " },
@@ -296,7 +296,7 @@ public sealed class UsageBoostLifecycleTests
         HomeAssistant.Functions.Models.DeviceSettingsDto settings =
             System.Text.Json.JsonSerializer.Deserialize<HomeAssistant.Functions.Models.DeviceSettingsDto>(body, HomeAssistant.Functions.JsonConfiguration.CreateOptions())!;
 
-        UsageBoostRetention.DropEnded(settings, Noon).ShouldBeFalse();
+        UsageBoostRetention.DropExpired(settings, Noon).ShouldBeFalse();
         UsageBoostRetention.NormalizeNames(settings).ShouldBeTrue();
 
         string stored = System.Text.Json.JsonSerializer.Serialize(settings, HomeAssistant.Functions.JsonConfiguration.CreateOptions());
@@ -307,7 +307,7 @@ public sealed class UsageBoostLifecycleTests
 
         // Already tidy: nothing changes, and the entries the retention keeps still have their names.
         UsageBoostRetention.NormalizeNames(readBack).ShouldBeFalse();
-        UsageBoostRetention.DropEnded(readBack, new DateTimeOffset(2026, 12, 2, 16, 30, 0, TimeSpan.Zero)).ShouldBeFalse();
+        UsageBoostRetention.DropExpired(readBack, new DateTimeOffset(2026, 12, 2, 16, 30, 0, TimeSpan.Zero)).ShouldBeFalse();
         readBack.Battery.UsageBoosts!.First().Name.ShouldBe("Oven");
 
         // The app reads what Functions stored: the same name, as the same usage.
@@ -324,13 +324,13 @@ public sealed class UsageBoostLifecycleTests
             {
                 UsageBoosts =
                 [
-                    new HomeAssistant.Functions.Models.UsageBoostDto { Id = "over", Name = "Old", Kwh = 3, Start = "2026-12-02T08:00:00Z", End = "2026-12-02T10:00:00Z" },
+                    new HomeAssistant.Functions.Models.UsageBoostDto { Id = "over", Name = "Old", Kwh = 3, Start = "2025-12-01T08:00:00Z", End = "2025-12-01T10:00:00Z" },
                     new HomeAssistant.Functions.Models.UsageBoostDto { Id = "later", Name = "Oven", Kwh = 4, Start = "2026-12-02T16:00:00Z", End = "2026-12-02T18:00:00Z" },
                 ],
             },
         };
 
-        UsageBoostRetention.DropEnded(settings, Noon).ShouldBeTrue();
+        UsageBoostRetention.DropExpired(settings, Noon).ShouldBeTrue();
 
         settings.Battery!.UsageBoosts!.Select(b => (b.Id, b.Name)).ShouldBe([("later", "Oven")]);
     }

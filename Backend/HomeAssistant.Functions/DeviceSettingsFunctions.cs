@@ -45,21 +45,21 @@ public class DeviceSettingsFunctions
                 return new OkObjectResult(new DeviceSettingsDto());
             }
 
-            // Usage boosts that have ended are not kept (owner, 2026-12-02). Nothing writes the settings when one ends, so it is
-            // dropped here, on the next read, without telling anyone (the app ignores an ended one anyway). Written back only if
-            // nobody saved since it was read.
-            if (UsageBoostRetention.DropEnded(settings, DateTimeOffset.UtcNow) && version.HasValue)
+            // Battery boost entries are kept for a year after they end (owner, 2026-12-15; before that they were dropped at once). Nothing writes
+            // the settings when one expires, so it is dropped here, on the next read, without telling anyone (the app ignores an ended one anyway).
+            // Written back only if nobody saved since it was read.
+            if (UsageBoostRetention.DropExpired(settings, DateTimeOffset.UtcNow) && version.HasValue)
             {
                 try
                 {
                     if (await _storageService.SaveSettingsIfUnchangedAsync(houseId, settings, version.Value))
                     {
-                        _logger.LogInformation("Dropped ended usage boosts from the device settings of house {HouseId}", houseId);
+                        _logger.LogInformation("Dropped expired battery boost entries from the device settings of house {HouseId}", houseId);
                     }
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogWarning(ex, "Could not drop ended usage boosts for house {HouseId}; they are ignored anyway", houseId);
+                    _logger.LogWarning(ex, "Could not drop expired battery boost entries for house {HouseId}; they are ignored anyway", houseId);
                 }
             }
 
@@ -97,8 +97,8 @@ public class DeviceSettingsFunctions
                 return new BadRequestObjectResult(new { error = "Invalid request body" });
             }
 
-            // A save never stores a boost that has already ended (the page leaves them out too, this covers any other client).
-            UsageBoostRetention.DropEnded(dto, DateTimeOffset.UtcNow);
+            // A save keeps an entry a year after it ends and no longer (owner, 2026-12-15), whichever client sent it.
+            UsageBoostRetention.DropExpired(dto, DateTimeOffset.UtcNow);
 
             // A planned usage's name is trimmed, and cut to 20 characters if longer (owner, 2026-12-14): shortened, not refused.
             UsageBoostRetention.NormalizeNames(dto);

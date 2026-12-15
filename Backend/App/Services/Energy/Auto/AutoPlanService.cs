@@ -682,7 +682,7 @@ internal class AutoPlanService : IAutoPlanService
                 if (overridden != null)
                 {
                     rule = overridden;
-                    if (effect.Mode is { Kind: BatteryOverrideKind.Hold or BatteryOverrideKind.Charge } || effect.NoExport != null)
+                    if (effect.StopsVppExport)
                     {
                         vpp = false;
                     }

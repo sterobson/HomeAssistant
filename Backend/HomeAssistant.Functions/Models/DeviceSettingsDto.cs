@@ -139,7 +139,7 @@ public class UsageBoostDto
 {
     public string Id { get; set; } = string.Empty;
 
-    /// <summary>usage (or missing), charge, hold, discharge or noExport. The one list holds every kind of battery boost.</summary>
+    /// <summary>usage (or missing), level (since 2026-12-15), or the older charge, hold, discharge or noExport. The one list holds every kind of battery boost.</summary>
     public string? Kind { get; set; }
 
     /// <summary>Optional short name of a planned usage (usage kind only), at most 20 characters; see <see cref="HomeAssistant.Shared.UsageBoostName"/>. Trimmed and cut on save.</summary>
@@ -148,6 +148,18 @@ public class UsageBoostDto
     public double Kwh { get; set; }
 
     public double? TargetPercent { get; set; }
+
+    /// <summary>Level only: charge up to <see cref="TargetPercent"/> if lower. Missing means false.</summary>
+    public bool? ChargeUp { get; set; }
+
+    /// <summary>Level only: discharge down to <see cref="TargetPercent"/> if higher. Missing means false.</summary>
+    public bool? DischargeDown { get; set; }
+
+    /// <summary>Level only: hold once at the level (or, with neither direction, hold outright). Missing means false.</summary>
+    public bool? Hold { get; set; }
+
+    /// <summary>Level only: no battery energy to the grid. Missing means false.</summary>
+    public bool? NoExport { get; set; }
 
     public string? Created { get; set; }
 

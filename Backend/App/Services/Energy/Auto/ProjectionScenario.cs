@@ -52,6 +52,7 @@ public record ProjectionScenario(double LoadFactor, double SolarFactor, bool Exp
     {
         SlotRule.ExportTo => new SlotRule.SelfUseOnly(),
         SlotRule.OwnerOverride { Inner: SlotRule.ExportTo } owner => owner with { Inner = new SlotRule.SelfUseOnly() },
+        SlotRule.OwnerOverride { Inner: SlotRule.Level level } owner => owner with { Inner = level with { DischargeDown = false, Underlying = WithoutExport(level.Underlying) } },
         _ => rule,
     };
 
