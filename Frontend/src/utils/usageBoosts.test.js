@@ -11,6 +11,8 @@ import {
   formToBoost,
   hasBoosts,
   boostDateRange,
+  PAST_KEEP_DAYS,
+  isKept,
   instantToWallFields,
   MAX_BOOST_KWH,
   normaliseUsageBoosts,
@@ -91,18 +93,27 @@ describe('boosts that have ended', () => {
     expect(currentBoosts([b], new Date(NOW.getTime() - 1))).toHaveLength(1)
   })
 
-  it('are not kept when saving, however recently they ended, and the save has the API shape', () => {
+  it('are kept when saving for 365 days after they end, then dropped, and the save has the API shape', () => {
     const saved = usageBoostsForSave([
+      boost('2025-12-02T06:00:00Z', '2025-12-02T08:00:00Z', 3, 'a year and more ago'),
+      boost('2025-12-03T06:00:00Z', '2025-12-03T08:00:00Z', 3, 'just under a year ago'),
       boost('2026-12-02T06:00:00Z', '2026-12-02T08:00:00Z', 3, 'long ago'),
       boost('2026-12-02T11:00:00Z', '2026-12-02T12:09:59Z', 2, 'just ended'),
-      boost('2026-12-02T11:00:00Z', '2026-12-02T12:10:00Z', 2, 'ends this instant'),
       boost('2026-12-02T11:00:00Z', '2026-12-02T14:00:00Z', 6, 'running'),
       boost('2026-12-02T16:00:00Z', '2026-12-02T18:00:00Z', 4.256, 'later')
     ], NOW)
-    expect(saved.map(b => b.id)).toEqual(['running', 'later'])
-    expect(saved[1]).toEqual({ id: 'later', kwh: 4.26, start: '2026-12-02T16:00:00.000Z', end: '2026-12-02T18:00:00.000Z' })
+    expect(saved.map(b => b.id)).toEqual(['just under a year ago', 'long ago', 'just ended', 'running', 'later'])
+    expect(saved[4]).toEqual({ id: 'later', kwh: 4.26, start: '2026-12-02T16:00:00.000Z', end: '2026-12-02T18:00:00.000Z' })
     expect(usageBoostsForSave(null, NOW)).toEqual([])
-    expect(usageBoostsForSave([boost('2026-12-02T06:00:00Z', '2026-12-02T08:00:00Z')], NOW)).toEqual([])
+    expect(usageBoostsForSave([boost('2026-12-02T06:00:00Z', '2026-12-02T08:00:00Z')], NOW)).toHaveLength(1)
+  })
+
+  it('are kept up to PAST_KEEP_DAYS after they end, to the millisecond', () => {
+    const ended = (msAgo) => ({ end: new Date(NOW.getTime() - msAgo) })
+    const year = PAST_KEEP_DAYS * 86400000
+    expect(isKept(ended(year - 1), NOW)).toBe(true)
+    expect(isKept(ended(year), NOW)).toBe(false)
+    expect(isKept({ end: new Date(NOW.getTime() + 1000) }, NOW)).toBe(true)
   })
 })
 
@@ -171,13 +182,15 @@ describe('validateBoost', () => {
     expect(validateBoost({ ...ok, end: at('2026-12-03T17:00:00Z') }, NOW)).toBe('Planned usage can last at most 24 hours.')
   })
 
-  it('allows one already under way, and any day the prediction covers, but not beyond', () => {
+  it('allows one already under way, and any day up to a year ahead, but not beyond', () => {
     expect(validateBoost({ ...ok, start: at('2026-12-02T11:00:00Z'), end: at('2026-12-02T14:00:00Z') }, NOW)).toBe('')
-    expect(validateBoost({ ...ok, start: at('2026-12-09T20:00:00Z'), end: at('2026-12-09T23:00:00Z') }, NOW)).toBe('')
-    // Running past the end of the last day is allowed: the rest is stored and counts once the prediction reaches it
-    expect(validateBoost({ ...ok, start: at('2026-12-09T23:00:00Z'), end: at('2026-12-10T01:00:00Z') }, NOW)).toBe('')
-    expect(validateBoost({ ...ok, start: at('2026-12-10T00:00:00Z'), end: at('2026-12-10T02:00:00Z') }, NOW)).toMatch(/start can't be after/)
-    expect(validateBoost({ ...ok, start: at('2026-12-10T10:00:00Z'), end: at('2026-12-10T12:00:00Z') }, NOW)).toMatch(/start can't be after/)
+    // Past the 7-day prediction was refused before; it is kept now and counts once the prediction reaches it
+    expect(validateBoost({ ...ok, start: at('2026-12-10T10:00:00Z'), end: at('2026-12-10T12:00:00Z') }, NOW)).toBe('')
+    expect(validateBoost({ ...ok, start: at('2027-12-02T20:00:00Z'), end: at('2027-12-02T23:00:00Z') }, NOW)).toBe('')
+    // Running past the end of the last day is allowed
+    expect(validateBoost({ ...ok, start: at('2027-12-02T23:00:00Z'), end: at('2027-12-03T01:00:00Z') }, NOW)).toBe('')
+    expect(validateBoost({ ...ok, start: at('2027-12-03T00:00:00Z'), end: at('2027-12-03T02:00:00Z') }, NOW)).toMatch(/more than a year ahead/)
+    expect(validateBoost({ ...ok, start: at('2027-12-10T10:00:00Z'), end: at('2027-12-10T12:00:00Z') }, NOW)).toMatch(/more than a year ahead/)
   })
 
   it('is satisfied by a boost on each of the days from today to a week ahead', () => {
@@ -310,17 +323,17 @@ describe("boosts on a day's chart", () => {
 })
 
 describe('the dates a boost can be planned on', () => {
-  it('are today to today + 7, matching the 7-day prediction', () => {
-    expect(boostDateRange(NOW)).toEqual({ min: '2026-12-02', max: '2026-12-09' })
+  it('are today to today + 365, a year ahead', () => {
+    expect(boostDateRange(NOW)).toEqual({ min: '2026-12-02', max: '2027-12-02' })
   })
 
   it("follow the house's day, not the browser's", () => {
     // 23:30 UTC on 2 June is 00:30 BST on the 3rd
-    expect(boostDateRange(new Date('2027-06-02T23:30:00Z'))).toEqual({ min: '2027-06-03', max: '2027-06-10' })
+    expect(boostDateRange(new Date('2027-06-02T23:30:00Z'))).toEqual({ min: '2027-06-03', max: '2028-06-02' })
   })
 
   it('cross a month end', () => {
-    expect(boostDateRange(new Date('2026-12-28T12:00:00Z'))).toEqual({ min: '2026-12-28', max: '2027-01-04' })
+    expect(boostDateRange(new Date('2026-12-28T12:00:00Z'))).toEqual({ min: '2026-12-28', max: '2027-12-28' })
   })
 })
 

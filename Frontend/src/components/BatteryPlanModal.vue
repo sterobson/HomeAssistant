@@ -36,39 +36,16 @@
         <section class="plan-section" aria-labelledby="plan-actions-heading" data-testid="actions-section">
           <h4 id="plan-actions-heading" class="plan-section-title">Battery actions</h4>
           <p class="plan-intro">
-            Take the battery over for a while: charge it, hold it, discharge it, or stop it exporting. A battery action wins over your zones,
-            Auto and an Axle export event. If two disagree, the newest wins.
+            Take the battery over for a while: set a level for it to reach, hold it there, or stop it exporting. A battery action wins over
+            your zones, Auto and an Axle export event (except one that only discharges and still exports). If two overlap, the newest wins.
           </p>
-
-          <div class="quick" role="group" aria-label="Quick battery actions" data-testid="quick-actions">
-            <div class="quick-buttons">
-              <button type="button" class="quick-btn" :disabled="quickBusy" @click="request(chargeFor(new Date()))">Charge for 1 hour<ChargeArrow kind="charge" /></button>
-              <button type="button" class="quick-btn" :class="{ active: holdOpen }" :disabled="quickBusy" :aria-expanded="holdOpen" @click="toggleHold">Hold until…</button>
-              <button type="button" class="quick-btn" :disabled="quickBusy" @click="request(noExportToday(new Date()))">No export today</button>
-            </div>
-            <form v-if="holdOpen" class="quick-hold" @submit.prevent="submitHold">
-              <label class="quick-hold-field">
-                <span>Hold until</span>
-                <input v-model="holdTime" type="time" required aria-label="Hold until" />
-              </label>
-              <button type="submit" class="quick-btn quick-go" :disabled="quickBusy || !holdTime">Hold</button>
-              <button type="button" class="quick-btn" @click="holdOpen = false">Close</button>
-            </form>
-          </div>
-
-          <div v-if="pending" class="quick-confirm" role="alert" data-testid="override-confirm">
-            <p>{{ pending.warning }}</p>
-            <div class="quick-confirm-buttons">
-              <button type="button" class="quick-btn quick-go" :disabled="saving" @click="confirmPending">Go ahead</button>
-              <button type="button" class="quick-btn" :disabled="saving" @click="pending = null">Keep the event</button>
-            </div>
-          </div>
 
           <BatteryActionForm
             v-if="adding === 'action'"
             :now="now"
             :actions="actionRows"
             :vpp-events="vppEvents"
+            :discharge-default="dischargeDefault"
             :saving="saving"
             :disabled="loadFailed"
             @save="saveAction"
@@ -81,9 +58,9 @@
         <p v-if="error" class="error-text" role="alert">{{ error }}</p>
 
         <section class="plan-section" aria-labelledby="plan-list-heading" data-testid="plan-list">
-          <h4 id="plan-list-heading" class="plan-section-title">Set now</h4>
-          <ul v-if="rows.length > 0" class="plan-list" aria-label="Planned usage and battery actions that are set">
-            <li v-for="item in rows" :key="item.id" class="plan-item" :class="{ editing: editingId === item.id }" data-testid="plan-item">
+          <h4 id="plan-list-heading" class="plan-section-title">Upcoming</h4>
+          <ul v-if="upcoming.length > 0" class="plan-list" aria-label="Planned usage and battery actions that are set">
+            <li v-for="item in upcoming" :key="item.id" class="plan-item" :class="{ editing: editingId === item.id }" data-testid="plan-item">
               <PlannedUsageForm
                 v-if="editingId === item.id && isPlannedUsage(item)"
                 :entry="item"
@@ -100,6 +77,7 @@
                 :now="now"
                 :actions="actionRows"
                 :vpp-events="vppEvents"
+                :discharge-default="dischargeDefault"
                 :saving="saving"
                 :disabled="loadFailed"
                 @save="saveAction"
@@ -107,10 +85,11 @@
               />
               <template v-else>
                 <div class="plan-summary">
-                  <span class="plan-chip" :class="isPlannedUsage(item) ? 'chip-planned' : 'chip-action'" data-testid="plan-chip">{{ entryChip(item) }}<ChargeArrow :kind="item.kind" /></span>
+                  <span class="plan-chip" :class="isPlannedUsage(item) ? 'chip-planned' : 'chip-action'" data-testid="plan-chip">{{ entryChip(item) }}</span>
                   <span class="plan-text">{{ entryHeadline(item, formatTimeDisplay, now) }}</span>
                   <span class="plan-status">{{ entryWhen(item, formatTimeDisplay, now) }}</span>
                   <span v-if="entryStatus(item, now)" class="plan-status">{{ entryStatus(item, now) }}</span>
+                  <span v-if="beyondThePlan(item, now)" class="plan-status beyond" data-testid="beyond-plan">{{ BEYOND_THE_PLAN_TEXT }}</span>
                   <span v-if="warningFor(item)" class="plan-warning" data-testid="override-vpp-warning">{{ warningFor(item) }}</span>
                 </div>
                 <div class="plan-buttons">
@@ -121,6 +100,22 @@
             </li>
           </ul>
           <p v-else class="none-yet">Nothing set.</p>
+
+          <details v-if="past.length > 0" class="plan-past" data-testid="plan-past">
+            <summary data-testid="plan-past-summary">Past ({{ past.length }})</summary>
+            <ul class="plan-list" aria-label="Planned usage and battery actions that are over">
+              <li v-for="item in past" :key="item.id" class="plan-item past" data-testid="plan-past-item">
+                <div class="plan-summary">
+                  <span class="plan-chip" :class="isPlannedUsage(item) ? 'chip-planned' : 'chip-action'">{{ entryChip(item) }}</span>
+                  <span class="plan-text">{{ entryHeadline(item, formatTimeDisplay, now) }}</span>
+                  <span class="plan-status">{{ entryWhen(item, formatTimeDisplay, now) }}</span>
+                </div>
+                <div class="plan-buttons">
+                  <button type="button" class="small-btn danger" :disabled="saving" :aria-label="`Remove ${entryHeadline(item, formatTimeDisplay, now)}`" @click="cancelEntry(item)">Remove</button>
+                </div>
+              </li>
+            </ul>
+          </details>
         </section>
       </div>
 
@@ -134,40 +129,34 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import BatteryActionForm from './BatteryActionForm.vue'
-import ChargeArrow from './ChargeArrow.vue'
 import PlannedUsageForm from './PlannedUsageForm.vue'
 import { useDeviceSettings } from '../composables/useDeviceSettings.js'
 import { useFormatting } from '../composables/useFormatting.js'
 import {
   addOverride,
-  chargeFor,
-  describeOverride,
-  holdUntil,
-  newOverrideId,
-  nextWholeHour,
-  noExportToday,
-  validateOverride,
   vppEventsInTheWay,
   vppWarningText,
   withoutOverride
 } from '../utils/batteryOverrides.js'
 import { isPlannedUsage, plannedPlanNote, withPlannedUsage } from '../utils/plannedUsage.js'
 import {
+  BEYOND_THE_PLAN_TEXT,
   PLAN_TITLE,
-  currentPlanEntries,
+  beyondThePlan,
   entryChip,
   entryHeadline,
   entryStatus,
   entryWhen,
-  isBatteryAction
+  isBatteryAction,
+  splitPlanEntries
 } from '../utils/batteryPlan.js'
 
 // The one dialog for what the owner tells the battery (2026-12-14: planned usage and the battery actions belong together): planned
-// usage first (an optional name, power or energy over a time, when it starts), then the battery actions (the quick ones, and a form
-// for any of charge now, hold, discharge now and don't export), then one list of everything set, each row marked with its kind, with
-// edit (in place) and cancel. Every add, edit or cancel is saved at once, so the app hears of it straight away. An action that would
-// replace an Axle export event says so in its list row and its form, and a quick one asks first, before anything is saved. What is
-// saved is always the whole list (changeBoosts): each change touches only its own entry.
+// usage first (an optional name, power or energy over a time, when it starts), then the battery actions (one form: a level, four tick
+// boxes, a day with From and Until; 2026-12-15), then the list: "Upcoming" (in force or still to come, each with edit in place and
+// cancel) and a folded "Past (N)" (ended within the last year, greyed, viewable and removable but not editable). Every add, edit or
+// cancel is saved at once, so the app hears of it straight away. An action that would replace an Axle export event says so in its list
+// row and its form. What is saved is always the whole list (changeBoosts): each change touches only its own entry.
 const props = defineProps({
   // Opened from the battery page, so the base modal level; raise it by 100 when opened from another modal.
   zIndex: { type: Number, default: 1000 },
@@ -179,7 +168,7 @@ const props = defineProps({
 
 const emit = defineEmits(['close'])
 
-const { batteryBoosts, loadSettings, changeBoosts, error: settingsError } = useDeviceSettings()
+const { batteryBoosts, batteryMinDischargePercent, loadSettings, changeBoosts, error: settingsError } = useDeviceSettings()
 const { formatTimeDisplay } = useFormatting()
 
 const saving = ref(false)
@@ -203,8 +192,13 @@ onMounted(async () => {
 
 onUnmounted(() => clearInterval(timer))
 
-const rows = computed(() => currentPlanEntries(batteryBoosts.value, now.value))
-const actionRows = computed(() => rows.value.filter(isBatteryAction))
+const split = computed(() => splitPlanEntries(batteryBoosts.value, now.value))
+const upcoming = computed(() => split.value.upcoming)
+const past = computed(() => split.value.past)
+// Only what is still to come can be replaced by a new action: what is over is kept history
+const actionRows = computed(() => upcoming.value.filter(isBatteryAction))
+// An old "discharge" with no level opens at the inverter's own minimum when the page knows it, else 20
+const dischargeDefault = computed(() => batteryMinDischargePercent.value ?? 20)
 
 const startAdd = (which) => {
   error.value = ''
@@ -263,59 +257,6 @@ async function cancelEntry(item) {
 
 // The warning on an action already set, so the list says it too (planned usage never has one)
 const warningFor = (item) => vppWarningText(vppEventsInTheWay(item, props.vppEvents, now.value), formatTimeDisplay, now.value)
-
-// ----- The quick actions -----
-
-const holdOpen = ref(false)
-const holdTime = ref('')
-// A quick action that would replace an Axle export event, waiting for "Go ahead"
-const pending = ref(null)
-const quickBusy = computed(() => saving.value || loadFailed.value || !!pending.value)
-
-function toggleHold() {
-  holdOpen.value = !holdOpen.value
-  if (holdOpen.value && !holdTime.value) holdTime.value = nextWholeHour(new Date())
-}
-
-function submitHold() {
-  const candidate = holdUntil(new Date(), holdTime.value)
-  if (!candidate) {
-    error.value = 'Choose a time to hold until.'
-    return
-  }
-  request(candidate)
-}
-
-// Checks it, asks first if it would replace an export event, and saves
-function request(candidate) {
-  error.value = ''
-  note.value = ''
-  const problem = validateOverride(candidate, new Date())
-  if (problem) {
-    error.value = problem
-    return
-  }
-  const clash = vppEventsInTheWay(candidate, props.vppEvents, new Date())
-  if (clash.length > 0) {
-    pending.value = { candidate, warning: vppWarningText(clash, formatTimeDisplay, new Date()) }
-    return
-  }
-  applyQuick(candidate)
-}
-
-function confirmPending() {
-  const { candidate } = pending.value
-  pending.value = null
-  applyQuick(candidate)
-}
-
-async function applyQuick(candidate) {
-  const result = await persist(list => addOverride(list, { ...candidate, id: candidate.id || newOverrideId() }, new Date(), { formatTime: formatTimeDisplay }))
-  if (!result) return
-  holdOpen.value = false
-  const set = describeOverride(candidate, formatTimeDisplay, now.value)
-  note.value = result.notes.length > 0 ? `${set}. ${result.notes.join('. ')}.` : `${set}.`
-}
 </script>
 
 <style scoped>
@@ -482,84 +423,29 @@ async function applyQuick(candidate) {
   color: var(--color-warning, #b9770e);
 }
 
-.quick {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  margin: 0 0 0.6rem;
+.plan-status.beyond {
+  font-style: italic;
+  opacity: 0.8;
 }
 
-.quick-buttons,
-.quick-hold,
-.quick-confirm-buttons {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.4rem;
+.plan-past {
+  margin-top: 0.75rem;
 }
 
-.quick-btn {
-  padding: 0.4rem 0.75rem;
-  border: 1px solid var(--border-color);
-  border-radius: 999px;
-  background: var(--bg-primary);
-  color: var(--text-primary);
-  font-size: 0.85rem;
+.plan-past > summary {
   cursor: pointer;
-  white-space: nowrap;
-}
-
-.quick-btn:hover:not(:disabled) {
-  background: var(--hover-bg);
-}
-
-.quick-btn.active {
-  border-color: #16a085;
-}
-
-.quick-btn:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-.quick-go {
-  background: var(--color-primary);
-  border-color: var(--color-primary);
-  color: white;
-}
-
-.quick-hold-field {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  font-size: 0.85rem;
+  padding: 0.35rem 0;
+  font-size: 0.9rem;
+  font-weight: 600;
   color: var(--text-secondary);
 }
 
-.quick-hold-field input {
-  padding: 0.35rem 0.5rem;
-  border: 1px solid var(--border-color);
-  border-radius: 6px;
-  background: var(--bg-secondary);
-  color: var(--text-primary);
-  font-size: 1rem;
+.plan-past .plan-list {
+  margin-top: 0.4rem;
 }
 
-.quick-confirm {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  margin: 0 0 0.6rem;
-  padding: 0.5rem 0.75rem;
-  background: var(--bg-primary);
-  border: 1px solid var(--color-warning, #f39c12);
-  border-radius: 8px;
-}
-
-.quick-confirm p {
-  margin: 0;
-  font-size: 0.9rem;
-  color: var(--text-primary);
+.plan-item.past {
+  opacity: 0.6;
 }
 
 .plan-buttons {
