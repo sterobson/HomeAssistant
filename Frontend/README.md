@@ -868,7 +868,8 @@ on the overview names them** where it shows the energy: "Planned usage: Oven 2 k
 **Pause car charging during VPP events** (owner, 2026-12-03; built, seen in the browser at 375x812 and desktop size against a stub API, which showed the saves below; not deployed): a checkbox
 beside "Expected car charging" (`pauseCarForVppEnabled` / `savePauseCarForVpp` in `useDeviceSettings`, device setting `carCharger.pauseForVpp`, on unless
 unticked), saved when ticked and shown with an error if the save fails. "Charger on/off switch" in battery setup → Car charger is `carCharger.chargerSwitchId`
-(empty is saved as null, and the app then uses `switch.hypervolt_charging` if Home Assistant has it). `BatterySetupModal` spreads the existing `carCharger` object
+(empty is saved as null, and the app then uses `switch.hypervolt_charging` if Home Assistant has it). **Since 2026-12-15 the pause locks the charger instead** (the "Charger lock" picker, below), and the on/off switch is used only
+by the wasted-solar charging; the checkbox's wording is unchanged. `BatterySetupModal` spreads the existing `carCharger` object
 when it saves, so the new fields survive an edit of the sensor. The checkbox's save keeps the rest of `carCharger`, `battery` and `heating`
 (read back from the stub's POST), and after a failed save it is put back to the stored setting by hand: Vue does not repaint a checkbox whose bound value did not
 change, so it otherwise showed unticked while the app still paused.
@@ -882,7 +883,9 @@ must carry the field or a save drops it, so a website deployed before it would u
 `BatterySetupModal`, both on unless unticked (a missing value reads as ticked) and saved with the rest of the modal, which spreads the existing `battery` and `carCharger` objects first so the
 other fields survive. "Export a little in each Power Down half hour so it counts" (`form.powerDownTopUp`, device setting `battery.powerDownTopUp`) sits beside the other Power Down
 checkboxes and is disabled when Power Downs are off. "Pause car charging during Power Down sessions" (`form.pauseForPowerDown`, `carCharger.pauseForPowerDown`) is in the Car charger tab, separate from the
-VPP pause checkbox (which lives on the battery page). What they do is in the NetDaemon app (CLAUDE.md, "Octopus Power Downs"); **deploy the Functions app first**, or a save drops both fields.
+VPP pause checkbox (which lives on the battery page). **"Charger lock"** (2026-12-15, `form.chargerLockId`, device setting `carCharger.chargerLockId`) is a picker beside "Charger on/off switch" in the same tab, saved
+empty as null (the app then uses `switch.hypervolt_lock_state` if Home Assistant has it): the app now **locks** the charger for a VPP event or a Power Down instead of switching charging off, and the on/off switch's
+hint now says it is only for the wasted-solar charging. Not opened in a browser. What they do is in the NetDaemon app (CLAUDE.md, "The car charger is locked for a VPP export event" and "Octopus Power Downs"); **deploy the Functions app first**, or a save drops all three fields.
 
 **Expected car charging** (owner, 2026-12-02; built, not yet deployed or tried on a real house, checked in the browser
 against a stub API): the "Expected car charging" button beside "Show next 7 days" opens
