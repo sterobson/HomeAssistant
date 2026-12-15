@@ -194,13 +194,14 @@ export function zoneShortChartLabel(zone) {
 }
 
 /**
- * The shorter labels to try, widest first, when the full chart label does not fit: the default's gaps keep "(default)"
- * as long as there is room ("Auto (default) ≥ 20%"), then the plain short label.
+ * The captions to try for an Auto zone's target line on the chart, widest first (owner, 2026-12-15: drawn like the "aim no
+ * higher than" line, a faint dashed line with a small caption): "target ≥ 20%", and for the default's gaps "Auto (default)
+ * target ≥ 20%" first while there is room. Empty for a manual zone, whose label is the pill from `zoneChartLabel`.
  */
-export function zoneChartLabelFallbacks(zone) {
-  if (!zone) return []
-  if (isAutoZone(zone) && zone.isDefault) return [`Auto (default) ≥ ${zone.targetPercent}%`, zoneShortChartLabel(zone)]
-  return [zoneShortChartLabel(zone)]
+export function autoTargetCaptions(zone) {
+  if (!zone || !isAutoZone(zone)) return []
+  const plain = `target ≥ ${zone.targetPercent}%`
+  return zone.isDefault ? [`Auto (default) ${plain}`, plain] : [plain]
 }
 
 /**
