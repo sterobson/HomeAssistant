@@ -118,7 +118,7 @@ const draft = reactive(props.entry ? overrideToForm(props.entry, undefined, prop
 const minDate = computed(() => overrideDateRange(props.now).min)
 const maxDate = computed(() => overrideDateRange(props.now).max)
 
-const flags = computed(() => actionFlags(draft))
+const flags = computed(() => actionFlags({ kind: 'level', chargeUp: draft.chargeUp, dischargeDown: draft.dischargeDown, hold: draft.hold, noExport: draft.noExport }))
 // The level box is greyed out when only hold and/or don't export are ticked; with nothing ticked it is still open
 const levelOff = computed(() => !takesLevel(flags.value) && (flags.value.hold || flags.value.noExport))
 
