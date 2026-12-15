@@ -1886,6 +1886,63 @@ around them. Code in [Services/Energy/Octoplus](Backend/App/Services/Energy/Octo
 - **Settings** (battery setup, both `DeviceSettingsDto` copies; null means on, except the trim, where null means off): `battery.powerDownEnabled` (the whole feature),
   `battery.powerDownSavingSessions` (a Saving Session under an id of its own; in integration 19.2.1 the two entities are one list, so it
   changes nothing today), `battery.powerDownExportTrim`.
+- **Top-up export, and the car's charging paused for a joined session** (owner, 2026-12-15; built, tested with fakes, committed on
+  `claude/powerdown-topup-2afb26`, **not deployed, never run on the real inverter or charger**). Why: a Power Down earns a Happy Hour token only when the
+  half hour's **net** grid import (import less export) is under Octopus's baseline. Measured on the owner's house on 2026-12-15, the inverter in self-use
+  leaks 10-16 Wh of import in a half hour and the baseline is that same leak (13.9 / 13.3 Wh per half hour that day, export baseline 0), so self-use alone is
+  a coin flip, while exporting 0.05-0.1 kWh in the half hour beats it clearly. But the car is usually plugged in on Super Eco, and a Super Eco charger
+  takes any forced export as surplus and starts (the reason `carAbsorbsExport` and `ExportDiversionGuard` exist), so the owner's decision was to pause the
+  charger for the session and export a small top-up.
+  - **One pause, one record, one owner of the switch.** `VppCarPause` / `CarChargerVppPause` was generalised, not duplicated: `CarPauseRecord.Source`
+    (`VppEvent` = 0, the default for records on disk from before; `PowerDown` = 1) and a `CarPauseWindow` (source, start, end) replace "the event". A VPP
+    export event comes first; otherwise a joined session running now (`IPowerDownExport.Running`, joined only: an offered one pauses nothing). A Power Down
+    window is paused when the switch reads **on** and the car is plugged in (`IsPluggedIn ?? LastKnownIsPluggedIn`) **or** charging, **whether or not it draws
+    current** (a car charging ruins the session, and in Super Eco the top-up would start it), and needs no battery energy or boost check (those are the
+    event's). Every existing guarantee is the same code: the 30 s read-back, only what the app paused is put back, the dispatch-aware resume (`InDispatch`),
+    "switched back on: off once more, then left alone", the record in `car-pause.json`. **A VPP event and a session back to back** (or the reverse) keep the
+    charger off with no "on" between: `CarPauseKind.Extend` moves the record to the new window. Setting `carCharger.pauseForPowerDown` (`bool?`, null = on,
+    **both** `DeviceSettingsDto` copies; a separate switch from `pauseForVpp` so neither turns the other off), checkbox "Pause car charging during Power Down
+    sessions" in battery setup → Car charger. Tests: `PowerDownCarPauseTests`, `CarPauseTests`.
+  - **`ICarChargerVppPause.IsPauseConfirmed(now)`** is true only when the app's own record is for a window still running, the switch reads **off**, and
+    30 s have passed since the command. `BatteryControlService.ReadCarAbsorbsExport` returns false while it is (the plan's `CarAbsorbsExport`, the swap to
+    self-use and the top-up all read it), for a VPP event's pause as well as a session's. **A charger that is off for any other reason does not count**
+    (no record): on the owner's Hypervolt the switch is off between Octopus dispatches by itself (HOME-ASSISTANT.md gotcha 54), so on a plugged-in Super Eco car
+    outside a dispatch the app pauses nothing (the switch is not on) and **the top-up does not run** (carAbsorbsExport is still true). That follows the brief's
+    wording, but it may mean the top-up rarely runs on that house; treating "off and plugged in" as safe is a one-line change once someone has seen that a
+    Hypervolt with its switch off does not start from an export (**unverified**).
+  - **The top-up** ([PowerDownTopUp.cs](Backend/App/Services/Energy/Octoplus/PowerDownTopUp.cs), pure `PowerDownTopUpRules` and `PowerDownTopUpTracker`;
+    controller side `UpdatePowerDownTopUpAsync`; tests `PowerDownTopUpRulesTests`, `PowerDownTopUpControlTests`): in each half hour (UTC :00 / :30, which
+    are also the local half hours) of a joined session that no VPP export event touches, force-discharge briefly so the half hour's net grid import ends at
+    least **0.05 kWh** under the baseline.
+    - **Baseline**: `IPowerDownBaselines` (`PowerDownBaselines`) reads `sensor.octopus_energy_electricity_*_octoplus_power_down_baseline` (import) and
+      `..._export_octoplus_power_down_baseline`, found by pattern; each `baselines` attribute is a list of `{start, end, baseline}` in kWh. Net = import less
+      export for the half hour's start. **Unknown is 0** (neither lists it), and the decision reason says "not known, taken as 0". Re-read once a half hour, and every
+      minute while unknown.
+    - **Measure**: the tracker integrates `IHomeBattery.LivePower` (`GridImportW` less `GridExportW`, trapezoid) from the half hour's start; the controller samples every
+      15 s while a session half hour runs (`ScheduleTopUpWake`), so each such pass is a full `SetBatteryState`. A gap over 90 s is not integrated across, and
+      unseen time counts as nothing (the leak is about 12 W, so it costs little). No live grid reading means no top-up ("unknown never judges").
+    - **Size**: a burst is wanted while `net so far > (baseline net - 0.05) - allowance`, the allowance being the time left in the half hour at the larger of 50 W and the
+      import seen outside bursts. It stops once net is at or under that line and the burst is at least 30 s old. Never starts before 90 s into the half hour (the pause
+      is confirmed by then: 30 s) or in the last minute, never more than **3 bursts** a half hour, 2 minutes apart, none over 3 minutes, and none when more than 0.4 kWh would be
+      needed (the house is importing far more than a top-up can undo). An import later in the half hour that pushes it back over starts another burst. With 12 W of
+      idle import it comes to one burst of about 65 s and 0.066 kWh at 3.68 kW (simulated in `PowerDownTopUpRulesTests`, not measured).
+    - **How it is applied**: Force Discharge (the inverter's own, at the export limit); **`SolaxRemoteExport` is not used** (unproven, off by default). It is laid over the
+      decision after the VPP plan and the owner's battery actions are applied, and is skipped if **any** such action is in force, so it never overrides one. Skipped, with
+      one Information line each time the reason changes, when: the battery is within 2% of the floor (`MinDischargePercent`, else 20) or of an Auto zone's Never below; the
+      VPP plan holds, charges, discharges or (Reserve) has less than reserve + 2%; the car is charging; **`carAbsorbsExport` is still true, which is a plugged-in Eco or Super
+      Eco car whose charging the app has not confirmed paused** (and the same with a quiet charger: its last known state is used); the grid readings are missing; the setting is off;
+      or `ExportDiversionGuard` has held exports off (a top-up that goes into the house is therefore stopped at the next pass after the guard trips: it needs the export in force
+      60 s and 15 s more, and a burst that is getting nowhere is cut at 3 minutes anyway). If something else already exports (the plan, a zone, a trimmed export) the tracker does
+      nothing and its own burst ends. The decision's cause is whatever decided before it (`auto`, `zone`), never `vpp`, and the reason is
+      "Power Down 17:00-18:00: exporting 0.06 kWh so this half hour is below the baseline (13.9 Wh)". One Information line per burst, with the net so far, the self-use import and the charge.
+    - **Setting** `battery.powerDownTopUp` (`bool?`, null = on, **both** `BatterySettingsDto` copies), checkbox "Export a little in each Power Down half hour so it counts" beside the other
+      Power Down ones, disabled when Power Downs are off. **The Auto plan does not model it** (it is about 0.07 kWh a half hour, so the plan and projection are left as they are).
+    - The car solar soak also stands aside for a session (`vppNear` is true for a joined session within its 10-minute lead and tail), so it never switches the charger on in one.
+  - **Unproven**: that a Hypervolt pauses and resumes from `switch.hypervolt_charging` in a session as in an event; that Force Discharge for about a minute lands in the grid meter
+    as the model expects and that the inverter's mode switch is quick enough for a 30-65 s burst; the 90 s, 30 s, 2 minutes, 3 bursts and 0.4 kWh numbers are chosen, not fitted; the
+    baseline sensors' real shape (read only through `tools/ha/octoplus.cjs` and the owner's report, never parsed by the app before); whether the net Octopus measures matches the
+    live sensors' integral; whether a Power Down paused with no dispatch and no charge leaves the car in a state Octopus is happy with afterwards. **Deploy order:** Functions first
+    (both `DeviceSettingsDto` copies must know `carCharger.pauseForPowerDown` and `battery.powerDownTopUp`, or a save drops them), then the NetDaemon app, then the website.
 - **How Octopus measures a Power Down** (its FAQ, <https://octopus.energy/blog/saving-sessions-faqs>, updated 20 October 2026, read
   2026-12-08; the owner pointed to it):
   - Homes with solar or a battery are measured **net of export**: export counts as part of typical use, and the reward is on the change
