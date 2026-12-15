@@ -1894,6 +1894,17 @@ around them. Code in [Services/Energy/Octoplus](Backend/App/Services/Energy/Octo
   - Baseline: for a weekday session, each half hour over the last 10 weekdays without a session or bank holiday; for a weekend session,
     the last 4 weekend days. Each half hour of a session is measured on its own.
   - Points are per kWh below the baseline (no cap stated; the rate comes with the invitation). Octopoints expire 3 years after earning.
+  - **What a token needs** (terms read 2026-12-15: Octoplus terms, Saving Sessions clauses 12, 17 and 21, Happy Hours v6.0 dated
+    15 December 2026, clause 3.3): one token for each Power Down where the home is below its baseline. No minimum kWh or percentage
+    is stated; the FAQ says any reduction "however small" counts. Whether one half hour below is enough is not stated. Clause 17 says
+    the baseline is up to 60 days (P376, no in-day adjustment), which contradicts the FAQ's 10 weekdays; trust the
+    `*_octoplus_power_down_baseline` sensors (`tools/ha/octoplus.cjs`) over either.
+  - **Plain self-use only just beats the baseline (meter half hours, read 2026-12-15).** In self-use the meter shows a steady import
+    of 10-16 Wh per half hour (about 25-30 W the inverter does not cancel), and at 17:00-18:00 on ordinary days it exports nothing.
+    So the baseline is that leak: 13.9 and 13.3 Wh on 2026-12-15, with an export baseline of 0. The sessions on 8 Dec (13 and 12 Wh)
+    and the second half of 14 Dec (13 Wh) were within 1-2 Wh of it. Exporting 0.05-0.1 kWh in each half hour beats it by a clear margin.
+    Only four ordinary days and that one hour were checked. The happy-hours sensor went 0 → 1 (two tokens) at 10:04 on 2026-12-15;
+    it is not known which two sessions earned them. With the car plugged in on Super Eco, a forced export goes into the car (gotcha 68).
   - Join before the session starts or it earns nothing. Notice is usually 2 to 6 hours; Power Downs are usually between 16:00 and 19:00.
   - Eligibility: a smart meter with 80% of half-hourly readings over the last 15 days.
   - The page has no rule against changing use on baseline days. The Happy Hours terms (clause 6.2) do name "artificial load inflation
