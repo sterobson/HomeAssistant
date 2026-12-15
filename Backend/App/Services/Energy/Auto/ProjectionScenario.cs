@@ -52,7 +52,9 @@ public record ProjectionScenario(double LoadFactor, double SolarFactor, bool Exp
     {
         SlotRule.ExportTo => new SlotRule.SelfUseOnly(),
         SlotRule.OwnerOverride { Inner: SlotRule.ExportTo } owner => owner with { Inner = new SlotRule.SelfUseOnly() },
-        SlotRule.OwnerOverride { Inner: SlotRule.Level level } owner => owner with { Inner = level with { DischargeDown = false, Underlying = WithoutExport(level.Underlying) } },
+        // The override's own no-export turns the level's discharge into self-use (the house uses the battery down to the level) and keeps
+        // its hold and charge as they were; the zone underneath loses its export too.
+        SlotRule.OwnerOverride { Inner: SlotRule.Level level } owner => owner with { NoExport = true, Inner = level with { Underlying = WithoutExport(level.Underlying) } },
         _ => rule,
     };
 

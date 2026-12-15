@@ -1105,9 +1105,13 @@ public static class AutoPlanner
     private static bool IsFullForCharging(double soc, AutoBattery battery) =>
         soc >= (battery.CapacityKwh * ChargeTaper.FullForChargingPercent / 100) - 1e-6;
 
-    /// <summary>A slot the plan chooses freely: no battery rule fixes it (an owner's override that only forbids export still leaves it free).</summary>
+    /// <summary>
+    /// A slot the plan chooses freely: no battery rule fixes it (an owner's override that only forbids export still leaves it free). A level
+    /// that charges, discharges or holds is not free, even inside its band: the owner's action fixes the slot, so the soft-target dip, a Happy
+    /// Hour's or Power Up's filter, the aim caps and the other free-slot rules leave it alone, as they leave a charge or discharge action alone.
+    /// </summary>
     private static bool IsFreeSlot(AutoSlot slot) =>
-        slot.Rule is SlotRule.Free or SlotRule.OwnerOverride { Inner: SlotRule.Free or SlotRule.Level { Underlying: SlotRule.Free } };
+        slot.Rule is SlotRule.Free or SlotRule.OwnerOverride { Inner: SlotRule.Free };
 
     /// <summary>Half a 0.1 kWh step: a charge this close to a level is at it (the planner's charge steps are not whole percents).</summary>
     private const double LevelToleranceKwh = 0.05;

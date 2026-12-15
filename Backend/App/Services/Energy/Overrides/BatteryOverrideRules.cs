@@ -22,7 +22,7 @@ internal static class BatteryOverrideRules
     private const double NearPercent = 0.5;
 
     public static OverrideApplication Apply(BatteryOverrideEffect effect, BatteryState state, BatteryState current, double? soc,
-        bool isCarCharging, double defaultFloorPercent, ref string? reachedId, bool vppExportEvent = false)
+        bool isCarCharging, double defaultFloorPercent, ref string? reachedId, bool vppExportEvent = false, bool autoPlanDecided = false)
     {
         if (effect.IsNone)
         {
@@ -32,7 +32,7 @@ internal static class BatteryOverrideRules
 
         if (effect.Level != null)
         {
-            return ApplyLevel(effect.Level, state, current, soc, isCarCharging, vppExportEvent, ref reachedId);
+            return ApplyLevel(effect.Level, state, current, soc, isCarCharging, vppExportEvent, autoPlanDecided, ref reachedId);
         }
 
         // The car-charging stop, when there is nothing to charge or discharge: the battery does not feed the car.
@@ -100,17 +100,24 @@ internal static class BatteryOverrideRules
     /// VPP export event the entry does not let through (see <see cref="BatteryOverride.KeepsVppExport"/>). The car-charging stop yields only to an
     /// active charge-up: a discharge never feeds the car.
     /// </summary>
+    /// <param name="autoPlanDecided">
+    /// <paramref name="state"/> is what the Auto plan said. The plan is made with the level in it, so just inside the level's band (reached, not yet 2% off)
+    /// it still says charge below the level or export above it, which is the level echoed back: left alone it would restart a charge at 1% under the
+    /// level instead of 2%. In that band such a state is replaced by self-use. A manual zone's own charge or export is not an echo and stands.
+    /// </param>
     private static OverrideApplication ApplyLevel(BatteryOverride level, BatteryState state, BatteryState current, double? soc, bool isCarCharging,
-        bool vppExportEvent, ref string? reachedId)
+        bool vppExportEvent, bool autoPlanDecided, ref string? reachedId)
     {
         BatteryState idle = isCarCharging ? BatteryState.Stopped : BatteryState.NormalTOU;
         bool filterExport = level.NoExport || (vppExportEvent && !level.DischargeDown);
 
-        OverrideApplication Standing()
+        OverrideApplication StandingWith(BatteryState standing, bool changed)
         {
-            bool exporting = filterExport && state is BatteryState.ForceDischarging or BatteryState.FeedInPriority;
-            return exporting ? new OverrideApplication(idle, true) : new OverrideApplication(state, false);
+            bool exporting = filterExport && standing is BatteryState.ForceDischarging or BatteryState.FeedInPriority;
+            return exporting ? new OverrideApplication(idle, true) : new OverrideApplication(standing, changed);
         }
+
+        OverrideApplication Standing() => StandingWith(state, false);
 
         if (!level.Moves)
         {
@@ -151,6 +158,16 @@ internal static class BatteryOverrideRules
             && ((level.ChargeUp && level.DischargeDown)
                 || (level.ChargeUp && charge <= target + NearPercent)
                 || (level.DischargeDown && charge >= target - NearPercent));
-        return holdNow ? new OverrideApplication(BatteryState.Stopped, true, BatteryOverrides.LevelActivity.Holding) : Standing();
+        if (holdNow)
+        {
+            return new OverrideApplication(BatteryState.Stopped, true, BatteryOverrides.LevelActivity.Holding);
+        }
+
+        // Inside the band after reaching the level, the Auto plan's force charge (below) or force discharge (above, and not a VPP event's)
+        // is the level echoed back: the latch decides, so it is self-use until the charge is 2% off.
+        bool echo = autoPlanDecided
+            && ((level.ChargeUp && charge < target && state == BatteryState.ForceCharging)
+                || (level.DischargeDown && charge > target && state == BatteryState.ForceDischarging && !vppExportEvent));
+        return echo ? StandingWith(idle, true) : Standing();
     }
 }

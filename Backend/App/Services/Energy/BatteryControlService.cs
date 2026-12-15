@@ -1075,7 +1075,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             BatteryOverrideEffect overrideEffect = BatteryOverrides.At(overrides, overrideNow);
             OverrideApplication applied = BatteryOverrideRules.Apply(overrideEffect, desiredHomeBatteryState, currentHomeBatteryState,
                 homeBatteryChargePct, isCarCharging, overrideFloorPercent, ref _overrideReachedId,
-                vppExportEvent: vppPlan.Action == VppPlanAction.Discharge);
+                vppExportEvent: vppPlan.Action == VppPlanAction.Discharge, autoPlanDecided: autoSlot != null);
             string overrideKey = overrideEffect.Key;
             bool overrideChanged = overrideKey != (_overrideDecisionKey ?? BatteryOverrideEffect.None.Key);
             string? overrideReason = DescribeOverride(overrideEffect, applied, overrideChanged, vppPlan, overrideNow);

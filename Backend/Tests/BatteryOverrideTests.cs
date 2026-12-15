@@ -1538,7 +1538,10 @@ public sealed class BatteryOverrideTests
         ProjectionScenario scenario = new(1, 1, ExportAllowed: false);
         List<AutoSlot> noExport = scenario.Apply(slots);
 
-        noExport[0].Rule.ShouldBeOfType<SlotRule.OwnerOverride>().Inner.ShouldBeOfType<SlotRule.Level>().DischargeDown.ShouldBeFalse();
+        // The level keeps its shape (its hold still applies); the override's own no-export turns its discharge into self-use.
+        SlotRule.OwnerOverride changed = noExport[0].Rule.ShouldBeOfType<SlotRule.OwnerOverride>();
+        changed.NoExport.ShouldBeTrue();
+        changed.Inner.ShouldBeOfType<SlotRule.Level>().Hold.ShouldBeTrue();
         AutoPlanner.Plan(noExport, scenario.Apply(Battery), 15).Slots.Where(p => p.Start < At(14, 0)).ShouldAllBe(p => p.Action != AutoAction.Export);
     }
 
@@ -1774,5 +1777,84 @@ public sealed class BatteryOverrideTests
         h.Scheduler.ClearReceivedCalls();
         (await h.PassAtAsync(Noon.AddHours(12).AddSeconds(2))).ShouldBe(BatteryState.NormalTOU);
         ScheduledDelays(h).ShouldContain(TimeSpan.FromHours(12) + TimeSpan.FromSeconds(1));
+    }
+
+    // ----- A level in an Auto zone: the plan echoes the level, and the controller's latch still applies -----
+
+    private static Harness AnAutoHarnessWhosePlanFollowsTheCharge(Func<double, AutoAction> action)
+    {
+        Harness h = new(Noon);
+        h.Zone(BatteryZoneAction.Auto, 20, "auto");
+        // The plan is made from the real charge each pass, and under a level it says charge below the level and export above it
+        h.Plans.GetPlanAsync(Arg.Any<AutoPlanRequest>(), Arg.Any<bool>())
+            .Returns(_ => Task.FromResult<AutoPlan?>(new AutoPlan([new PlannedSlot(Noon, 0.5, action(h.Soc), 10, 10, 0, 0.5, 0, 1, 0, 0, "x")], 0)));
+        h.Sut.Start();
+        return h;
+    }
+
+    [TestMethod]
+    public async Task InAnAutoZone_ALevelsChargeIsNotRestartedAtOnePercentBelow_ByThePlansEcho()
+    {
+        Harness h = AnAutoHarnessWhosePlanFollowsTheCharge(soc => soc < 80 ? AutoAction.Charge : AutoAction.SelfUse);
+        h.SetOverrides(LevelDto("l", At(11, 0), At(19, 0), 80, chargeUp: true));
+
+        h.Soc = 60;
+        (await h.PassAtAsync(Noon)).ShouldBe(BatteryState.ForceCharging);
+        h.Soc = 80;
+        (await h.PassAtAsync(Noon.AddMinutes(1))).ShouldBe(BatteryState.NormalTOU);
+        // The plan, made from the real charge, says charge again at 79; the level's own latch says not until 78
+        h.Soc = 79;
+        (await h.PassAtAsync(Noon.AddMinutes(2))).ShouldBe(BatteryState.NormalTOU);
+        h.Soc = 78;
+        (await h.PassAtAsync(Noon.AddMinutes(3))).ShouldBe(BatteryState.ForceCharging);
+    }
+
+    [TestMethod]
+    public async Task InAnAutoZone_ALevelsDischargeIsNotRestartedAtOnePercentAbove_ByThePlansEcho()
+    {
+        Harness h = AnAutoHarnessWhosePlanFollowsTheCharge(soc => soc > 40 ? AutoAction.Export : AutoAction.SelfUse);
+        h.SetOverrides(LevelDto("l", At(11, 0), At(19, 0), 40, dischargeDown: true));
+
+        h.Soc = 60;
+        (await h.PassAtAsync(Noon)).ShouldBe(BatteryState.ForceDischarging);
+        h.Soc = 40;
+        (await h.PassAtAsync(Noon.AddMinutes(1))).ShouldBe(BatteryState.NormalTOU);
+        h.Soc = 41;
+        (await h.PassAtAsync(Noon.AddMinutes(2))).ShouldBe(BatteryState.NormalTOU);
+        h.Soc = 42;
+        (await h.PassAtAsync(Noon.AddMinutes(3))).ShouldBe(BatteryState.ForceDischarging);
+    }
+
+    [TestMethod]
+    public async Task InAnAutoZone_ALevelWithBothDirections_DoesNotFlipBetweenChargeAndDischargeAroundItsLevel()
+    {
+        Harness h = AnAutoHarnessWhosePlanFollowsTheCharge(soc => soc < 50 ? AutoAction.Charge : soc > 50 ? AutoAction.Export : AutoAction.SelfUse);
+        h.SetOverrides(LevelDto("l", At(11, 0), At(19, 0), 50, chargeUp: true, dischargeDown: true));
+
+        h.Soc = 40;
+        (await h.PassAtAsync(Noon)).ShouldBe(BatteryState.ForceCharging);
+        h.Soc = 50;
+        (await h.PassAtAsync(Noon.AddMinutes(1))).ShouldBe(BatteryState.NormalTOU);
+        h.Soc = 51;
+        (await h.PassAtAsync(Noon.AddMinutes(2))).ShouldBe(BatteryState.NormalTOU);
+        h.Soc = 49;
+        (await h.PassAtAsync(Noon.AddMinutes(3))).ShouldBe(BatteryState.NormalTOU);
+        h.Soc = 52;
+        (await h.PassAtAsync(Noon.AddMinutes(4))).ShouldBe(BatteryState.ForceDischarging);
+    }
+
+    [TestMethod]
+    public async Task InAManualImportZone_ALevelsChargeUpLeavesTheZonesOwnChargeStanding_InsideItsBand()
+    {
+        Harness h = new(Noon);
+        h.Zone(BatteryZoneAction.Import, 100);
+        h.SetOverrides(LevelDto("l", At(11, 0), At(19, 0), 80, chargeUp: true));
+
+        h.Soc = 79;
+        (await h.PassAtAsync(Noon)).ShouldBe(BatteryState.ForceCharging);
+        h.Soc = 80;
+        (await h.PassAtAsync(Noon.AddMinutes(1))).ShouldBe(BatteryState.ForceCharging);
+        h.Soc = 79;
+        (await h.PassAtAsync(Noon.AddMinutes(2))).ShouldBe(BatteryState.ForceCharging);
     }
 }

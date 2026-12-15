@@ -1438,9 +1438,19 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
       `HoldOnly`, a no-export-only level the old don't-export, with `Underlying` kept): charge allowed only below T when `chargeUp`, export only above T when `dischargeDown`
       (the override's no-export turns it into self-use), hold per the flags, otherwise the rule the zones give. Slots are cut at the entry's start and end as before,
       and the rule is decided by the charge in the DP, with a 0.05 kWh tolerance around T (the plan's steps are 0.1 kWh, so a plan can run one slot past T, as it can for
-      a charge zone). The what-if's no-export removes `DischargeDown` and the underlying rule's export (`ProjectionScenario.WithoutExport`). The plan's reasons name the level
-      where it decides. A free-slot test (`IsFreeSlot`) counts a level over a free rule as free, so the soft-target dip and the other free-slot rules still apply where the
-      level does not decide.
+      a charge zone). The what-if's no-export sets the override's own no-export and strips the underlying rule's export (`ProjectionScenario.WithoutExport`), so the level keeps its
+      hold and charge and its discharge becomes self-use. The plan's reasons name the level where it decides. **A level that charges, discharges or holds is never a "free
+      slot"** (`IsFreeSlot`, soc-independent, so also inside its band): the soft-target dip, the Happy Hour and Power Up filters, the aim caps and the morning self-use rule leave
+      it alone, as they leave a charge or discharge action alone. (A first version widened `IsFreeSlot` to a level over a free rule; that let a Happy Hour filter remove
+      a level's discharge and a soft-target dip draw under the level, so it was narrowed.)
+    - **The Auto plan's echo does not bypass the 2% latch.** The plan is made with the level in it, so just inside the band (reached, not yet 2% off) it still says charge
+      below T or export above it. `ApplyLevel` is told the state came from the Auto plan (`autoPlanDecided`, true when `GetAutoSlotAsync` gave a slot) and replaces such a
+      force state in the level's own direction with self-use (Stopped while the car charges); a manual zone's own charge or export stands. A VPP discharge is not an echo.
+    - **Things that differ from the older kinds, on purpose:** old kinds were not converted to levels and keep their wording ("your battery boost"); a level at T does not force
+      self-use over everything as the charge kind does (whatever the zones, plan and VPP decided stands); a level `dischargeDown` over a VPP export event keeps exporting
+      below T (the old `discharge` kind stops at its floor); three overlapping entries are not strictly "newest wins" when an old hold, a level and a newer old no-export meet
+      (the level is older than the no-export, so it is dropped entirely and the old rules give hold plus no-export; a level wins only if it is newer than every old-kind entry in force); the 12-hour wake stretches were added by this work, since
+      one timer for a wait of months is unsafe, there was never an ahead-limit in code to remove.
     - **A year ahead, a year of history (owner, 2026-12-15):** nothing in the app or the Functions app limits how far ahead an entry may start (there was no such limit in
       code, only the page's: checked 2026-12-15); the planner counts one only once its slots are inside its horizon (`BuildSlots` stops at the horizon: 8 days for the
       projection), the controller only while it is in force. A boundary more than 12 hours away is waited for in 12-hour stretches (`ScheduleOverrideWake`,
