@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { normaliseBoosts } from './batteryOverrides.js'
 import {
+  BEYOND_THE_PLAN_TEXT,
   PLAN_TITLE,
+  beyondThePlan,
   currentPlanEntries,
+  splitPlanEntries,
   entryChip,
   entryHeadline,
   entryStatus,
@@ -15,6 +18,8 @@ const NOW = new Date('2026-12-02T12:10:00Z')
 const iso = (h, m = 0, day = 2) => new Date(Date.UTC(2026, 11, day, h, m)).toISOString()
 const planned = (id, startH, endH, extra = {}) => ({ id, kind: 'usage', kwh: 2, start: iso(startH), end: iso(endH), ...extra })
 const action = (id, kind, startH, endH, extra = {}) => ({ id, kind, start: iso(startH), end: iso(endH), created: iso(startH), ...extra })
+// A battery action as the page now writes it: a `level` entry with its four ticks
+const lvl = (id, flags, startH, endH, extra = {}) => action(id, 'level', startH, endH, { chargeUp: false, dischargeDown: false, hold: false, noExport: false, ...flags, ...extra })
 const read = (...list) => normaliseBoosts(list)
 const summary = (list, events = []) => planButtonSummary(read(...list), events, NOW, t => t)
 const event = { start: new Date(Date.UTC(2026, 11, 2, 15)), end: new Date(Date.UTC(2026, 11, 2, 16)), direction: 'export', optedOut: false }
@@ -36,8 +41,9 @@ describe('the one button', () => {
 
   it('shows an action in force as its own words, solid, and one still to come as "from"', () => {
     expect(summary([action('a', 'hold', 11, 16)])).toMatchObject({ detail: 'Hold until 16:00', count: 1, active: true })
-    expect(summary([action('a', 'charge', 14, 16)])).toMatchObject({ detail: 'Charge ↑ from 14:00', count: 1, active: false })
-    expect(summary([action('a', 'noExport', 14, 16)]).detail).toBe(`Don't export from 14:00`)
+    expect(summary([action('a', 'charge', 14, 16)])).toMatchObject({ detail: 'Battery to 100% ↑ from 14:00', count: 1, active: false })
+    expect(summary([action('a', 'noExport', 14, 16)]).detail).toBe('No export from 14:00')
+    expect(summary([lvl('a', { chargeUp: true }, 14, 16, { targetPercent: 80 })]).detail).toBe('Battery to 80% ↑ from 14:00')
   })
 
   it('puts what is in force first, whatever its kind, and counts the rest', () => {
@@ -55,11 +61,11 @@ describe('the one button', () => {
   })
 
   it('lists every one in the tooltip, planned usage and actions together, in force first', () => {
-    const s = summary([planned('p', 18, 19, { name: 'Oven' }), action('a', 'hold', 11, 16), action('b', 'noExport', 11, 24, { created: iso(11, 30) })])
+    const s = summary([planned('p', 18, 19, { name: 'Oven' }), action('a', 'hold', 11, 16), action('b', 'noExport', 20, 24, { created: iso(11, 30) })])
     expect(s.title.split('\n')).toEqual([
-      'Holding now: your battery action until 16:00',
-      'No battery export: your battery action until midnight',
-      'Planned usage: Oven, 2 kWh, today 18:00 to 19:00'
+      'Hold: your battery action until 16:00',
+      'Planned usage: Oven, 2 kWh, today 18:00 to 19:00',
+      'Later: No export from 20:00 until midnight'
     ])
     const running = summary([planned('p', 11, 13)])
     expect(running.title).toBe('Planned usage: 2 kWh, today 11:00 to 13:00 (under way)')
@@ -77,12 +83,13 @@ describe('the one button', () => {
 
   it('puts an up arrow after an action that raises the charge and a down arrow after one that lowers it, in the summary and the tooltip', () => {
     const up = summary([action('a', 'charge', 11, 16, { targetPercent: 80 })])
-    expect(up.detail).toBe('Charge to 80% ↑ until 16:00')
-    expect(up.title).toBe('Charging now ↑: your battery action until 16:00, to 80%')
-    const down = summary([action('a', 'discharge', 11, 16, { targetPercent: 20 })])
-    expect(down.detail).toBe('Discharge to 20% ↓ until 16:00')
-    expect(down.title).toContain('Discharging now ↓')
-    expect(summary([action('a', 'discharge', 14, 16)]).detail).toBe('Discharge ↓ from 14:00')
+    expect(up.detail).toBe('Battery to 80% ↑ until 16:00')
+    expect(up.title).toBe('Battery to 80% ↑: your battery action until 16:00')
+    const down = summary([lvl('a', { dischargeDown: true }, 11, 16, { targetPercent: 20 })])
+    expect(down.detail).toBe('Battery to 20% ↓ until 16:00')
+    expect(down.title).toContain('Battery to 20% ↓')
+    expect(summary([lvl('a', { chargeUp: true, dischargeDown: true }, 11, 16, { targetPercent: 50 })]).detail).toBe('Battery to 50% ↑↓ until 16:00')
+    expect(summary([action('a', 'discharge', 14, 16, { targetPercent: 30 })]).detail).toBe('Battery to 30% ↓ from 14:00')
     // None for hold, don't export or planned usage
     const plain = summary([action('a', 'hold', 11, 16), planned('p', 18, 19, { name: 'Oven' })])
     expect(`${plain.detail}
@@ -106,17 +113,18 @@ describe('the rows of the one list', () => {
 
   it('marks each with its kind', () => {
     expect(entryChip(list.find(e => e.id === 'p'))).toBe('Planned usage')
-    expect(entryChip(list.find(e => e.id === 'a'))).toBe('Charge')
-    expect(entryChip(read(action('d', 'discharge', 14, 15))[0])).toBe('Discharge')
-    expect(entryChip(read(action('n', 'noExport', 14, 15))[0])).toBe(`Don't export`)
-    expect(entryChip(read(action('h', 'hold', 14, 15))[0])).toBe('Hold')
+    // every battery action is one kind of thing now: its words, with arrows, are the headline
+    expect(entryChip(list.find(e => e.id === 'a'))).toBe('Battery action')
+    expect(entryChip(read(action('d', 'discharge', 14, 15))[0])).toBe('Battery action')
+    expect(entryChip(read(lvl('n', { noExport: true }, 14, 15))[0])).toBe('Battery action')
+    expect(entryChip(read(action('h', 'hold', 14, 15))[0])).toBe('Battery action')
   })
 
   it('carries the arrow in the row headline of an action that moves the charge, and in no other', () => {
     const rows = read(action('c', 'charge', 14, 16), action('d', 'discharge', 14, 16, { targetPercent: 20 }), action('h', 'hold', 14, 16), planned('p', 18, 19))
     const headline = (id) => entryHeadline(rows.find(e => e.id === id), t => t, NOW)
-    expect(headline('c')).toBe('Charge ↑ from 14:00 until 16:00')
-    expect(headline('d')).toBe('Discharge to 20% ↓ from 14:00 until 16:00')
+    expect(headline('c')).toBe('Battery to 100% ↑ from 14:00 until 16:00')
+    expect(headline('d')).toBe('Battery to 20% ↓ from 14:00 until 16:00')
     expect(headline('h')).not.toMatch(/[↑↓]/)
     expect(headline('p')).not.toMatch(/[↑↓]/)
   })
@@ -124,11 +132,74 @@ describe('the rows of the one list', () => {
   it('says each in its own words, when it runs and, for planned usage under way, how much is left', () => {
     const [q, a, p] = currentPlanEntries(list, NOW)
     expect(entryHeadline(p, t => t, NOW)).toBe('Oven: 2 kWh')
-    expect(entryHeadline(a, t => t, NOW)).toBe('Charge to 80% ↑ from 14:00 until 16:00')
+    expect(entryHeadline(a, t => t, NOW)).toBe('Battery to 80% ↑ from 14:00 until 16:00')
     expect(entryWhen(p, t => t, NOW)).toBe('Today 18:00–19:00')
     expect(entryWhen(a, t => t, NOW)).toBe('Starts 14:00')
     expect(entryStatus(q, NOW)).toBe('Under way: 0.83 kWh still to use')
     expect(entryStatus(a, NOW)).toBe('')
     expect(entryStatus(p, NOW)).toBe('')
+  })
+})
+
+describe('upcoming and past', () => {
+  const DAY = 86400000
+  const ago = (days, hours = 1) => ({ start: new Date(NOW.getTime() - days * DAY - hours * 3600000).toISOString(), end: new Date(NOW.getTime() - days * DAY).toISOString() })
+  const list = read(
+    planned('later', 18, 19, { name: 'Oven' }),
+    action('running', 'hold', 11, 16),
+    { id: 'yesterday', kind: 'usage', kwh: 1, ...ago(1) },
+    { id: 'lastMonth', kind: 'level', chargeUp: true, targetPercent: 80, ...ago(30) },
+    { id: 'almostAYear', kind: 'noExport', ...ago(364) },
+    { id: 'tooOld', kind: 'hold', ...ago(366) },
+    action('over', 'hold', 8, 10)
+  )
+
+  it('splits what is in force or to come, in start order, from what ended, newest first', () => {
+    const { upcoming, past } = splitPlanEntries(list, NOW)
+    expect(upcoming.map(e => e.id)).toEqual(['running', 'later'])
+    expect(past.map(e => e.id)).toEqual(['over', 'yesterday', 'lastMonth', 'almostAYear'])
+  })
+
+  it('leaves out of Past what ended more than a year ago, and has nothing for nothing', () => {
+    expect(splitPlanEntries(list, NOW).past.map(e => e.id)).not.toContain('tooOld')
+    expect(splitPlanEntries(undefined, NOW)).toEqual({ upcoming: [], past: [] })
+  })
+
+  it('moves an entry from Upcoming to Past the moment it ends', () => {
+    const one = read(action('a', 'hold', 11, 16))
+    expect(splitPlanEntries(one, new Date(Date.UTC(2026, 11, 2, 15, 59))).upcoming).toHaveLength(1)
+    const after = splitPlanEntries(one, new Date(Date.UTC(2026, 11, 2, 16)))
+    expect(after.upcoming).toHaveLength(0)
+    expect(after.past).toHaveLength(1)
+  })
+
+  it('leaves the button showing only what is in force or to come', () => {
+    expect(planButtonSummary(list, [], NOW, t => t).count).toBe(2)
+  })
+
+  it('says how a past row reads: its words and when it ended', () => {
+    const [over] = splitPlanEntries(list, NOW).past
+    expect(entryHeadline(over, t => t, NOW)).toBe('Hold, 08:00 to 10:00')
+    expect(entryWhen(over, t => t, NOW)).toBe('Ended 10:00')
+    const lastMonth = splitPlanEntries(list, NOW).past.find(e => e.id === 'lastMonth')
+    expect(entryHeadline(lastMonth, t => t, NOW)).toMatch(/^Battery to 80% ↑, Mon 2 Nov \d\d:\d\d to Mon 2 Nov \d\d:\d\d$/)
+  })
+})
+
+describe('entries beyond the 7-day plan', () => {
+  const startsOn = (day, month = 12, year = 2026) => ({ start: new Date(Date.UTC(year, month - 1, day, 10)), end: new Date(Date.UTC(year, month - 1, day, 12)) })
+
+  it('is false up to the end of the last day the plan covers (today + 7) and true after it', () => {
+    expect(beyondThePlan(startsOn(2), NOW)).toBe(false)
+    expect(beyondThePlan(startsOn(9), NOW)).toBe(false)
+    expect(beyondThePlan({ start: new Date('2026-12-09T23:59:00Z'), end: new Date('2026-12-10T01:00:00Z') }, NOW)).toBe(false)
+    expect(beyondThePlan({ start: new Date('2026-12-10T00:00:00Z'), end: new Date('2026-12-10T01:00:00Z') }, NOW)).toBe(true)
+    expect(beyondThePlan(startsOn(2, 11, 2027), NOW)).toBe(true)
+  })
+
+  it('has its own muted words, and only the start decides', () => {
+    expect(BEYOND_THE_PLAN_TEXT).toBe('Beyond the plan for now')
+    expect(beyondThePlan({ start: new Date('2026-12-08T10:00:00Z'), end: new Date('2026-12-12T10:00:00Z') }, NOW)).toBe(false)
+    expect(beyondThePlan(null, NOW)).toBe(false)
   })
 })

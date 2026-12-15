@@ -213,7 +213,7 @@ import BatteryPlanButton from '../components/BatteryPlanButton.vue'
 import BatteryPlanModal from '../components/BatteryPlanModal.vue'
 import { useDeviceSettings } from '../composables/useDeviceSettings.js'
 import { boostBandsForDay, currentBoosts } from '../utils/usageBoosts.js'
-import { currentOverrides, overrideBandsForDay } from '../utils/batteryOverrides.js'
+import { overrideBandsForDay } from '../utils/batteryOverrides.js'
 import Toast from '../components/Toast.vue'
 import { batteryApi } from '../services/batteryApi.js'
 import { batteryPlanApi } from '../services/batteryPlanApi.js'
@@ -943,8 +943,9 @@ const nowTimer = setInterval(() => { now.value = new Date() }, 60000)
 
 const { formatTimeDisplay } = useFormatting()
 
-// The owner's planned usage (extra use they said they'd have, see utils/usageBoosts.js): the ones not yet over, marked on the
-// shown day's chart and drawn on the 7-day overview. Read here so they show without opening the editor.
+// The owner's planned usage (extra use they said they'd have, see utils/usageBoosts.js): the ones not yet over feed the 7-day overview,
+// and every one kept (a year after it ends) is marked on the shown day's chart, so a past day shows what was set then.
+// Read here so they show without opening the editor.
 const { usageBoosts, batteryOverrides, pauseCarForVppEnabled, savePauseCarForVpp, loadSettings: loadDeviceSettings, reloadSettings: reloadDeviceSettings } = useDeviceSettings()
 
 // The car pause switch (owner, 2026-12-03): saved as soon as it is ticked, and put back if the save fails.
@@ -966,10 +967,10 @@ async function onPauseCarChange(box) {
 }
 loadDeviceSettings()
 const liveBoosts = computed(() => currentBoosts(usageBoosts.value, now.value))
-const boostBands = computed(() => boostBandsForDay(liveBoosts.value, dateString.value))
-// The owner's action boosts (charge, hold, discharge, don't export; utils/batteryOverrides.js): the ones not yet over, marked on the shown day's chart. The
-// Boost button (in the date row; what is in force shows on it) and the modal behind it read the same settings.
-const overrideBands = computed(() => overrideBandsForDay(currentOverrides(batteryOverrides.value, now.value), dateString.value))
+const boostBands = computed(() => boostBandsForDay(usageBoosts.value, dateString.value))
+// The owner's battery actions (utils/batteryOverrides.js), ended ones included: marked on the shown day's chart, as they would have looked
+// that day. The plan button (in the date row; what is in force shows on it) and the dialog behind it read the same settings.
+const overrideBands = computed(() => overrideBandsForDay(batteryOverrides.value, dateString.value))
 
 const vppNotices = computed(() => unfinishedVppEvents(vppEvents.value, now.value).map(event => ({
   key: event.start.toISOString() + event.direction,

@@ -1,7 +1,7 @@
 // The pure rules behind the battery page's one "Planned usage and battery actions" button and dialog (owner, 2026-12-14: planned usage
 // and the battery actions belong in one button and one dialog; the old "Boost" button was confusing only because of its name). The
 // list the settings hold, `battery.usageBoosts`, has both kinds in it: planned usage (`kind: 'usage'`, utils/plannedUsage.js) and the
-// battery actions charge, hold, discharge and don't export (utils/batteryOverrides.js). This file is what ties them together:
+// battery actions, a level with four tick boxes (utils/batteryOverrides.js). This file is what ties them together:
 //
 //   - the button's text: the first thing in force or waiting, "+N" for the rest, an orange warning when an action would replace
 //     a VPP export event, and the tooltip that lists everything
@@ -10,13 +10,15 @@
 // Everything is on the house's wall clock in Europe/London, as the rest of the page is.
 
 import { HOUSE_TIME_ZONE } from './vppEvents.js'
+import { localDayWindow } from './batteryDecisions.js'
+import { lastProjectionDay } from './projection.js'
+import { isKept } from './usageBoosts.js'
 import {
-  KIND_LABELS,
+  actionInForce,
   bannerText,
   currentOverrides,
   describeInstant,
   describeOverride,
-  effectAt,
   isActionKind,
   kindText,
   overrideStatusText,
@@ -41,16 +43,11 @@ export const PLAN_TITLE = 'Planned usage and battery actions'
 /** The short word on the button when nothing is set (desktop only: a phone shows the icon). */
 export const PLAN_BUTTON_WORD = 'Plan'
 
-/** What marks a row of the list as the kind it is: "Planned usage", "Charge", "Hold", "Discharge", "Don't export". */
-export const KIND_CHIPS = {
-  charge: 'Charge',
-  hold: 'Hold',
-  discharge: 'Discharge',
-  noExport: KIND_LABELS.noExport
-}
+/** What marks a battery action in the list: its words (with the arrows) are the row's headline, so the chip only names the kind of thing. */
+export const BATTERY_ACTION_CHIP = 'Battery action'
 
-/** The chip for an entry of the one list. */
-export const entryChip = (entry) => (isPlannedUsage(entry) ? PLANNED_USAGE_LABEL : KIND_CHIPS[entry?.kind] || '')
+/** The chip for an entry of the one list: "Planned usage" or "Battery action". */
+export const entryChip = (entry) => (isPlannedUsage(entry) ? PLANNED_USAGE_LABEL : isBatteryAction(entry) ? BATTERY_ACTION_CHIP : '')
 
 /** Whether an entry is one of the battery actions (as against planned usage). */
 export const isBatteryAction = (entry) => !!entry && isActionKind(entry.kind)
@@ -75,6 +72,27 @@ export function entryWhen(entry, formatTime = t => t, now = new Date(), timeZone
 /** The row's third line: how much of planned usage under way is left, '' for anything else. */
 export const entryStatus = (entry, now = new Date()) => (isPlannedUsage(entry) ? plannedStatusText(entry, now) : '')
 
+/**
+ * The list the dialog shows, split (owner, 2026-12-15): `upcoming` is what is in force or still to come, in start order;
+ * `past` is what ended within the last 365 days, newest first. Anything older, or not planned usage or a battery action, is in neither.
+ */
+export function splitPlanEntries(entries, now = new Date()) {
+  const known = (Array.isArray(entries) ? entries : []).filter(e => e && (isPlannedUsage(e) || isBatteryAction(e)))
+  return {
+    upcoming: known.filter(e => e.end > now).sort((a, b) => a.start - b.start || a.end - b.end),
+    past: known.filter(e => e.end <= now && isKept(e, now)).sort((a, b) => b.end - a.end || b.start - a.start)
+  }
+}
+
+/** Whether an entry starts after the last day the 7-day plan covers, so the plan cannot act on it yet ("Beyond the plan for now"). */
+export function beyondThePlan(entry, now = new Date(), timeZone = HOUSE_TIME_ZONE) {
+  const window = localDayWindow(lastProjectionDay(now, timeZone), timeZone)
+  return !!window && !!entry && entry.start instanceof Date && entry.start >= window.end
+}
+
+/** What a row says when `beyondThePlan`. */
+export const BEYOND_THE_PLAN_TEXT = 'Beyond the plan for now'
+
 const byStart = (a, b) => a.start - b.start || a.end - b.end
 
 /**
@@ -86,7 +104,7 @@ const byStart = (a, b) => a.start - b.start || a.end - b.end
  *   active   whether one is in force now (the outline is solid), as against only waiting (dashed)
  *   warning  the VPP warning of the first battery action that would replace an export event, '' if none does
  *   title    every one, a line each, then the warning, for the tooltip and a screen reader
- * Planned usage is in force while it is under way; an action is in force by the app's own rule (`effectAt`: of two that disagree the
+ * Planned usage is in force while it is under way; an action is in force by the app's own rule (`actionInForce`: of two that overlap the
  * newer wins), so one that has been replaced is not listed here either. In force comes first, then what is to come, soonest first.
  * @param {Array} entries every kind, as normaliseBoosts reads them
  * @param {Array} vppEvents the Axle events as the page holds them
@@ -94,8 +112,7 @@ const byStart = (a, b) => a.start - b.start || a.end - b.end
 export function planButtonSummary(entries, vppEvents = [], now = new Date(), formatTime = t => t, timeZone = HOUSE_TIME_ZONE) {
   const live = currentPlanEntries(entries, now)
   const actions = currentOverrides(live, now).filter(isBatteryAction)
-  const effect = effectAt(actions, now)
-  const actionsInForce = [effect.mode, effect.noExport].filter(Boolean)
+  const actionsInForce = [actionInForce(actions, now)].filter(Boolean)
   const ids = new Set(actionsInForce.map(a => a.id))
   const planned = live.filter(isPlannedUsage)
   const inForce = [...planned.filter(p => p.start <= now), ...actionsInForce].sort(byStart)
@@ -112,7 +129,7 @@ export function planButtonSummary(entries, vppEvents = [], now = new Date(), for
     const short = plannedUsageName(first) || `${formatKwh(first.kwh)} kWh`
     detail = running ? `${short} until ${describeInstant(first.end, formatTime, now, timeZone)}` : `${short} ${describeInstant(first.start, formatTime, now, timeZone)}`
   } else {
-    detail = running ? describeOverride(first, formatTime, now, timeZone) : `${kindText(first, { later: true })} from ${describeInstant(first.start, formatTime, now, timeZone)}`
+    detail = running ? describeOverride(first, formatTime, now, timeZone) : `${kindText(first)} from ${describeInstant(first.start, formatTime, now, timeZone)}`
   }
 
   const warned = all

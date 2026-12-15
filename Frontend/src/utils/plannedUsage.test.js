@@ -190,11 +190,12 @@ describe('validating the form', () => {
     expect(ok({ mode: 'energy', energy: '0.001' })).toBe('The energy must be at least 0.01 kWh.')
   })
 
-  it('wants a day and a time, within the days the prediction covers', () => {
+  it('wants a day and a time, within a year ahead', () => {
     expect(ok({ date: '' })).toBe('Choose a day and a time to start.')
     expect(ok({ time: '' })).toBe('Choose a day and a time to start.')
-    expect(ok({ date: '2026-12-09', time: '10:00' })).toBe('')
-    expect(ok({ date: '2026-12-10', time: '10:00' })).toMatch(/last day the prediction covers/)
+    expect(ok({ date: '2026-12-10', time: '10:00' })).toBe('')
+    expect(ok({ date: '2027-12-02', time: '10:00' })).toBe('')
+    expect(ok({ date: '2027-12-03', time: '10:00' })).toMatch(/more than a year ahead/)
   })
 
   it('refuses a new one that starts in the past, but not one starting this minute, and not an edit of one under way', () => {

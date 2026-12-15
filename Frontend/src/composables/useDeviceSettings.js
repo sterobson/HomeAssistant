@@ -273,10 +273,15 @@ async function savePauseCarForVpp(enabled) {
 // planned usage (extra use at a known time, for the Auto plan and the prediction) and the action boosts (charge now, hold,
 // discharge, don't export, each for a while). `batteryBoosts` is all of them, start-ordered, as { id, kind, start: Date, end: Date,
 // kwh (usage), targetPercent, created }; `usageBoosts` and `batteryOverrides` are its two halves. One that has ended is still in
-// it until the next save drops it, so filter with currentBoosts / currentOverrides before showing or counting.
+// it, and kept a year after (the next save drops older ones), so filter with currentBoosts / currentOverrides before counting what is still live.
 const batteryBoosts = computed(() => normaliseBoosts(settings.value?.battery?.usageBoosts))
 const usageBoosts = computed(() => normaliseUsageBoosts(settings.value?.battery?.usageBoosts))
 const batteryOverrides = computed(() => batteryBoosts.value.filter(b => b.kind !== 'usage'))
+// The inverter's own discharge minimum as the battery settings hold it (or null): where an old "discharge" with no level opens in the form
+const batteryMinDischargePercent = computed(() => {
+  const n = Number(settings.value?.battery?.minDischargePercent)
+  return Number.isFinite(n) && settings.value?.battery?.minDischargePercent != null && n >= 0 && n <= 100 ? n : null
+})
 
 // Changes the boosts: fetches the settings afresh, hands the current list (every kind) to `change`, which returns { list, notes }
 // (see addOverride), saves what it returns as the one list, keeping everything else in the blob, and returns that result. Fetched
@@ -380,6 +385,7 @@ export function useDeviceSettings() {
     saveForecastTuningSolar,
     batteryBoosts,
     batteryOverrides,
+    batteryMinDischargePercent,
     changeBoosts,
     BOILER_CONTROL_PATHS
   }

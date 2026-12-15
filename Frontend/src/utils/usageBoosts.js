@@ -20,7 +20,7 @@
 
 import { HOUSE_TIME_ZONE, parseInstant, vppBandsForDay, wallClock } from './vppEvents.js'
 import { localDayWindow } from './batteryDecisions.js'
-import { lastProjectionDay } from './projection.js'
+import { dateKeyPlus } from './projection.js'
 import { PLANNED_USAGE_LABEL, PLANNED_USAGE_WORD } from './boostWord.js'
 
 // What the page calls these lives in boostWord.js, so renaming is a change in one place.
@@ -31,6 +31,18 @@ export const MAX_BOOST_KWH = 100
 
 /** An entry lasts at most a day: it is for a short while, not a change in habits (that is what average use is for). */
 export const MAX_BOOST_HOURS = 24
+
+/** How far ahead an entry may be planned (owner, 2026-12-15: up to a year). */
+export const YEAR_AHEAD_DAYS = 365
+
+/** How long an entry is kept after it ends, so it shows in the Past list and on past days' charts (owner, 2026-12-15: a year). */
+export const PAST_KEEP_DAYS = 365
+
+const DAY_MS = 86400000
+
+/** Whether an entry is still worth keeping at `now`: it has not ended, or ended within the last PAST_KEEP_DAYS days. */
+export const isKept = (entry, now = new Date()) =>
+  !!entry && entry.end instanceof Date && entry.end.getTime() > now.getTime() - PAST_KEEP_DAYS * DAY_MS
 
 /** The longest a name may be. */
 export const MAX_NAME_LENGTH = 20
@@ -89,12 +101,13 @@ export const currentBoosts = (boosts, now = new Date()) =>
 export const hasBoosts = (boosts, now = new Date()) => currentBoosts(boosts, now).length > 0
 
 /**
- * What to save: the boosts that have not ended, in the shape the API takes. A boost that has ended is not kept, no history
- * (owner, 2026-12-02); the Functions app drops ended ones from what it stores too, so one disappears even if nobody saves.
+ * What to save: the boosts that have not ended or ended within the last 365 days, in the shape the API takes. Ended ones are kept
+ * for a year (owner, 2026-12-15, so the dialog can list them under Past and past days' charts can show them); older ones are dropped
+ * on save, and the Functions app drops them from what it stores too.
  */
 export function usageBoostsForSave(boosts, now = new Date()) {
   return (Array.isArray(boosts) ? boosts : [])
-    .filter(b => b && b.end instanceof Date && b.start instanceof Date && b.end > now)
+    .filter(b => b && b.start instanceof Date && isKept(b, now))
     .sort((a, b) => a.start - b.start || a.end - b.end)
     .map(b => {
       const saved = { id: b.id, kwh: Math.round(b.kwh * 100) / 100, start: b.start.toISOString(), end: b.end.toISOString() }
@@ -109,14 +122,14 @@ export function usageBoostsForSave(boosts, now = new Date()) {
 export const withoutBoost = (boosts, id) => (Array.isArray(boosts) ? boosts : []).filter(b => b.id !== id)
 
 /**
- * The days the date pickers offer: today to the last day the 7-day prediction covers (today + 7). A boost can be planned
- * that far ahead; one that runs past the end of that day is stored whole and counts only the part the prediction covers.
+ * The days the date pickers offer: today to today + 365. One that starts after the last day the 7-day prediction covers is stored
+ * and counts once the prediction reaches it (the list says "Beyond the plan for now").
  * @returns {{ min: string, max: string }} 'YYYY-MM-DD'
  */
-export const boostDateRange = (now = new Date(), timeZone = HOUSE_TIME_ZONE) => ({
-  min: wallClock(now, timeZone).date,
-  max: lastProjectionDay(now, timeZone)
-})
+export const boostDateRange = (now = new Date(), timeZone = HOUSE_TIME_ZONE) => {
+  const today = wallClock(now, timeZone).date
+  return { min: today, max: dateKeyPlus(today, YEAR_AHEAD_DAYS) }
+}
 
 /** A new boost's id. */
 export const newBoostId = () => makeId()
@@ -134,9 +147,9 @@ export function validateBoost(boost, now = new Date(), timeZone = HOUSE_TIME_ZON
   if (end <= start) return 'The end must be after the start.'
   if ((end - start) / HOUR_MS > MAX_BOOST_HOURS) return `${PLANNED_USAGE_LABEL} can last at most ${MAX_BOOST_HOURS} hours.`
   if (end <= now) return 'The end must be in the future.'
-  // It may run past the end of the last day (the part beyond is stored and counts once the prediction reaches it), but must start inside
-  const last = localDayWindow(lastProjectionDay(now, timeZone), timeZone)
-  if (last && start >= last.end) return `The start can't be after the last day the prediction covers.`
+  // It may be planned up to a year ahead; what is past the 7-day prediction is stored and counts once the prediction reaches it
+  const last = localDayWindow(boostDateRange(now, timeZone).max, timeZone)
+  if (last && start >= last.end) return `The start can't be more than a year ahead.`
   return ''
 }
 
@@ -210,7 +223,9 @@ export function dayWord(dateKey, todayKey) {
   if (dateKey === todayKey) return 'today'
   if (dateKey === dateKeyPlusOne(todayKey)) return 'tomorrow'
   const [y, m, d] = dateKey.split('-').map(Number)
-  return `${WEEKDAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()]} ${d} ${MONTHS[m - 1]}`
+  // A year ahead or behind needs its year, or "Fri 4 Dec" could be either
+  const year = String(todayKey).slice(0, 4) === String(y) ? '' : ` ${y}`
+  return `${WEEKDAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()]} ${d} ${MONTHS[m - 1]}${year}`
 }
 
 const trimNumber = (n) => String(Math.round(n * 10) / 10)
