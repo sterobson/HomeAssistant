@@ -574,15 +574,14 @@ raising the target past it pushes it up, but only while the zone is Auto, so a m
 at 100 the field is left out (a missing one means 100, and `updateRule` replaces the whole rule, so editing a zone back to 100 removes it), so a zone nobody limits saves exactly what it
 always did and an older Functions app that drops the field loses nothing. The zones list label gains ", aim no higher than 80%" under 100; the chart's own label does not.
 On the Battery % chart `drawAutoZoneCeiling` ([utils/batteryZonesCanvas.js](src/utils/batteryZonesCanvas.js), smoke-tested) draws a faint dashed line at the level across each
-Auto segment, the default's gaps included, with a small "aim ≤ 80%" caption on the widest segment, only where the level is under 100 (the floor or "never below" is not drawn, so
-there was no existing level style to follow; the chart has no legend or tooltip entries for levels, so none was added). **Deploy order: Functions first** (both rule and blob DTO copies must know
+Auto segment, the default's gaps included, with a small "aim ≤ 80%" caption on the widest segment, only where the level is under 100 ("never below" is not drawn; the target is drawn in the same style, below; the chart has no legend or tooltip entries for levels, so none was added). **Deploy order: Functions first** (both rule and blob DTO copies must know
 the fields or a save drops them), then the app, then the website; the website before the app shows the slider but nothing acts on it.
 
 **Auto zones and the Auto plan** (built 2026-12-01, backend not yet live). A battery rule's `action` is `import`,
 `export` or **`auto`**: inside an Auto zone the NetDaemon app plans the battery itself, and `targetPercent` is the
 charge it aims to stay at or above ("Target", 20% for a new one; **soft**: the plan dips below it only where there is no alternative, such as covering the house through the evening peak instead of buying at 35.6p) and `neverBelowPercent` ("Never below", 15% for a new one, 0 is off, never more than the target: the slider stops there
 and lowering the target lowers it; it is the **hard floor** the plan never goes under, and under it the app charges the battery from the grid back up to the target, CLAUDE.md "An Auto zone has a Target % and a Never below %",
-built 2026-12-04, soft target built and tested with fakes the same day, not deployed; the editor's text under each slider says which is which, and the zones list's "Outside zones" help says so too); `rateMode` means nothing for it (hidden in the editor, saved as it
+built 2026-12-04, soft target built and tested with fakes the same day, not deployed; the editor's text under each slider says which is which, and the default row in the zones list carries the same help under "Aim no higher than"); `rateMode` means nothing for it (hidden in the editor, saved as it
 was). A manual zone overlapping an Auto zone wins over it, so the zone rules in
 [utils/batteryZones.js](src/utils/batteryZones.js) (tested; `useBatteryRules` re-exports `isMinuteInZone` and uses its
 `hasOverlap`) never count an overlap with an Auto zone, a click opens the manual zone before the Auto one around it,
@@ -591,7 +590,12 @@ drag across it; a click opens the Auto zone). Since the chart cannot start a zon
 is added from the zones list (**Add auto zone**: 00:00 to 00:00, which resolves to the whole day here and in the app's
 `BatteryZoneResolver`, aiming for 20%). On the chart an Auto zone is drawn first, in `--color-auto` (a fixed
 indigo in `index.html`, never red or green), as a wash that is stronger below its target line (the soft target: the plan may
-dip below it, down to Never below, which the chart does not draw), labelled "Auto, target 20%" (its short form "Auto ≥ 20%" is the aim, not a promise), with no arrow ([utils/batteryZonesCanvas.js](src/utils/batteryZonesCanvas.js), smoke-tested), and
+dip below it, down to Never below, which the chart does not draw). **The target line is drawn like the "aim no higher than" one (owner, 2026-12-15: much preferred to
+what it replaced, a solid line with a bordered pill):** the same faint dashed line, colour, alpha and 10px caption, "target ≥ 20%" (a promise it is not: it is the aim), on the zone's widest
+segment when it fits, **above** its line (below it when the line is too near the top) so it never meets the aim caption, which sits under its own line. The default's gaps read
+"Auto (default) target ≥ 20%", falling back to "target ≥ 20%" as the stretch narrows (`autoTargetCaptions` in [utils/batteryZones.js](src/utils/batteryZones.js), tested; `drawAutoZoneFloor` in
+[utils/batteryZonesCanvas.js](src/utils/batteryZonesCanvas.js), smoke-tested). No arrow. A target within about 12px of the aim line, and so a caption above the target
+landing on the aim caption under its line, is not handled. Manual zones keep their solid line, arrow and pill, and click, hover and drag are untouched; the Auto zone
 it never starts a manual zone's trajectory. The zones list labels and colours it the same way. `GET battery-plan` also
 carries the plan's `slots` (every half hour from now to the end of tomorrow), read by `normaliseAutoPlan` in
 [utils/autoPlan.js](src/utils/autoPlan.js) (tested, GMT and BST days and midnight), separately from the VPP lines.
@@ -612,18 +616,26 @@ API, never against a real house). **Since 2026-12-14 the Auto default also has "
 field as missing, so after a failed load a cached self-use came back as Auto 20/15) and a cache that predates the level, or a failed load with no cache, leaves the level out of the
 save (`outsideMaxKnown` in `useBatteryRules`; the list sends back its 100% with every other edit, which does not count as choosing it), so a failed load never posts a value the
 owner did not choose (`useBatteryRules.test.js`). What the battery does at times no zone covers: **Self-use** (the inverter's own, as
-before) or **Auto, target N%, never below M%** (the app's planner, defaults 20% and 15%; the zones list has a number box for each, and the labels read "Auto, target 20%, never below 15%", the chart's just "Auto, target 20%"). **Auto is the default**: a house whose rules
+before) or **Auto, target N%, never below M%** (the app's planner, defaults 20% and 15%; the zones list has a number box for each, in its default row, and the labels read "Auto, target 20%, never below 15%", the chart's just "Auto, target 20%"). **Auto is the default**: a house whose rules
 blob has no `defaultBehaviour` reads as Auto at 20%, in the page and in the NetDaemon app alike (`outsideZonesFromApi`).
-The setting lives in the zones list (`ZonesListModal`, "Outside zones", two radio rows; the number commits on change
-or Enter and snaps into 0–100) and is saved in the same blob as the rules: `useBatteryRules` holds
+**The setting is the first row of the zones list (owner, 2026-12-15, replacing a separate "Outside zones" section with two radio rows below the list, and the "No zones
+configured." empty state, which was misleading when a default Auto zone is already in force).** `ZonesListModal` always shows it first, whatever the drawn zones are: an
+accent-tinted row "Auto (default)", "Wherever no other zone covers", with "All day" on the right; three labelled boxes (Target, Never below, Aim no higher than, in
+a row that stacks nothing at 375px: no horizontal overflow, measured 343 of 343px), the help text under "Aim no higher than"; and a tick box "Use the inverter's self-use
+instead". Ticked, the row reads "Self-use (default)" and "Wherever no other zone covers: the inverter's own self-use", the boxes are hidden and the tick box stays to switch back.
+A muted line under it says "Zones you draw on the chart, or add here, override the default for their times." "Add auto zone" stays in the footer. It is a layout change only: the
+tick box calls the same `choose('selfUse' | 'auto')` the radios did, the number boxes the same commit-on-change/Enter functions, so the events (`update-outside-zones`) and the
+`useBatteryRules` calls are exactly as before (seen against a stub API at 375x812 and desktop width: ticking saved `defaultBehaviour: 'selfUse'` with the levels unchanged, raising the
+target to 99 saved a max of 99). The number commits on change
+or Enter and snaps into 0–100. It is saved in the same blob as the rules: `useBatteryRules` holds
 `outsideZones: { behaviour: 'auto' | 'selfUse', autoMinPercent }`, caches it beside the rules, posts it as
 `{ rules, defaultBehaviour, defaultAutoMinPercent }` on **every** save (the blob is replaced whole, so leaving it out
 would reset a saved self-use), except until they have come from the API, the cache or the owner (a failed load then
 leaves them out, and the Functions app keeps what is stored), and reverts it with the rules when a save fails. **A load is never saved back**
 (fixed 2026-12-04): the watcher that auto-saves flushes after `loadFromApi` returns, so the load waits `nextTick()` before clearing its `loading` flag;
 before that every load re-posted the rules, and a failed load posted the empty fallback over the stored ones (`useBatteryRules.test.js`, against a mocked API). On the Battery % chart the gaps are drawn
-as Auto zones marked "Auto (default), target N%" (falling back to "Auto (default) ≥ N%" and then "Auto ≥ N%"
-as the stretch narrows): `uncoveredZones` in [utils/batteryZones.js](src/utils/batteryZones.js) (tested) is the
+as Auto zones whose target line is captioned "Auto (default) target ≥ N%" (falling back to "target ≥ N%"
+as the stretch narrows; see "Auto zones" above): `uncoveredZones` in [utils/batteryZones.js](src/utils/batteryZones.js) (tested) is the
 complement of every zone, a drawn Auto zone included (it keeps its own minimum), as stand-in zones with `isDefault`.
 They are **drawn only**: the chart's click, hover, drag and smart-selection still read `props.zones`, so clicking a gap
 still starts a new zone, and the stand-ins carry no edge icons. Self-use draws nothing, as before. The planned usage

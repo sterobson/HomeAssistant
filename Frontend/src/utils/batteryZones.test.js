@@ -19,7 +19,7 @@ import {
   outsideZonesLabel,
   outsideZonesToApi,
   uncoveredZones,
-  zoneChartLabelFallbacks,
+  autoTargetCaptions,
   hasOverlap,
   isAutoZone,
   isMinuteInZone,
@@ -213,12 +213,12 @@ describe('the outside-zones setting', () => {
     expect(zoneActionLabel(allDayAuto)).toBe('Auto, target 20%')
   })
 
-  it('keeps the default marker in the shorter chart label while it fits', () => {
+  it('captions an Auto zone\'s target line, keeping the default marker while it fits', () => {
     const standIn = zone(DEFAULT_ZONE_ID, 0, 1440, 'auto', 35, { isDefault: true })
-    expect(zoneChartLabelFallbacks(standIn)).toEqual(['Auto (default) ≥ 35%', 'Auto ≥ 35%'])
-    expect(zoneChartLabelFallbacks(allDayAuto)).toEqual(['Auto ≥ 20%'])
-    expect(zoneChartLabelFallbacks(nightImport)).toEqual(['95%'])
-    expect(zoneChartLabelFallbacks(null)).toEqual([])
+    expect(autoTargetCaptions(standIn)).toEqual(['Auto (default) target ≥ 35%', 'target ≥ 35%'])
+    expect(autoTargetCaptions(allDayAuto)).toEqual(['target ≥ 20%'])
+    expect(autoTargetCaptions(nightImport)).toEqual([])
+    expect(autoTargetCaptions(null)).toEqual([])
   })
 
   it('counts as Auto for the usage boost note', () => {

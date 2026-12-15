@@ -49,53 +49,63 @@ describe('drawAutoZoneArea', () => {
 })
 
 describe('drawAutoZoneFloor', () => {
-  it('draws the floor and the full label above it when it fits', () => {
+  it('draws the target as a faint dashed line, in the aim line\'s style, with the caption above it', () => {
     const { ctx, calls } = stubContext()
-    drawAutoZoneFloor(ctx, chartArea, { startPx: 100, endPx: 500, floorY: 340 }, 'Auto, keeps at least 20%', 'Auto ≥ 20%', colours)
+    drawAutoZoneFloor(ctx, chartArea, { startPx: 100, endPx: 500, floorY: 340 }, 'target ≥ 20%', colours)
+    expect(calls).toContainEqual(['setLineDash', [5, 4]])
+    expect(calls).toContainEqual(['set', 'globalAlpha', 0.55])
+    expect(calls).toContainEqual(['set', 'font', '10px sans-serif'])
     expect(calls).toContainEqual(['moveTo', 100, 340])
     expect(calls).toContainEqual(['lineTo', 500, 340])
-    expect(calls).toContainEqual(['fillText', 'Auto, keeps at least 20%', 300, expect.any(Number)])
-    expect(calls.some(c => c[0] === 'fillText' && c[3] < 340)).toBe(true)
+    expect(calls).toContainEqual(['set', 'textBaseline', 'bottom'])
+    expect(calls).toContainEqual(['fillText', 'target ≥ 20%', 105, 338])
+    // No pill: nothing is filled or boxed
+    expect(calls.some(c => c[0] === 'fill' || c[0] === 'roundRect' || c[0] === 'rect')).toBe(false)
     expect(balanced(calls)).toBe(true)
   })
 
-  it('falls back to the short label, then to none, as the zone narrows', () => {
-    const short = stubContext()
-    drawAutoZoneFloor(short.ctx, chartArea, { startPx: 100, endPx: 170, floorY: 340 }, 'Auto, keeps at least 20%', 'Auto ≥ 20%', colours)
-    expect(short.calls).toContainEqual(['fillText', 'Auto ≥ 20%', expect.any(Number), expect.any(Number)])
+  it('tries a list of captions widest first, so the default keeps its marker while there is room', () => {
+    const captions = ['Auto (default) target ≥ 20%', 'target ≥ 20%']
+    const wide = stubContext()
+    drawAutoZoneFloor(wide.ctx, chartArea, { startPx: 100, endPx: 400, floorY: 340 }, captions, colours)
+    expect(wide.calls).toContainEqual(['fillText', 'Auto (default) target ≥ 20%', 105, 338])
 
-    const none = stubContext()
-    drawAutoZoneFloor(none.ctx, chartArea, { startPx: 100, endPx: 120, floorY: 340 }, 'Auto, keeps at least 20%', 'Auto ≥ 20%', colours)
-    expect(none.calls.some(c => c[0] === 'fillText')).toBe(false)
-  })
-
-  it('tries a list of shorter labels widest first, so the default keeps its marker while there is room', () => {
-    const labels = ['Auto (default) ≥ 20%', 'Auto ≥ 20%']
     const medium = stubContext()
-    drawAutoZoneFloor(medium.ctx, chartArea, { startPx: 100, endPx: 220, floorY: 340 }, 'Auto (default), keeps at least 20%', labels, colours)
-    expect(medium.calls).toContainEqual(['fillText', 'Auto (default) ≥ 20%', expect.any(Number), expect.any(Number)])
-
-    const short = stubContext()
-    drawAutoZoneFloor(short.ctx, chartArea, { startPx: 100, endPx: 170, floorY: 340 }, 'Auto (default), keeps at least 20%', labels, colours)
-    expect(short.calls).toContainEqual(['fillText', 'Auto ≥ 20%', expect.any(Number), expect.any(Number)])
+    drawAutoZoneFloor(medium.ctx, chartArea, { startPx: 100, endPx: 220, floorY: 340 }, captions, colours)
+    expect(medium.calls).toContainEqual(['fillText', 'target ≥ 20%', 105, 338])
 
     const none = stubContext()
-    drawAutoZoneFloor(none.ctx, chartArea, { startPx: 100, endPx: 120, floorY: 340 }, 'Auto (default), keeps at least 20%', labels, colours)
+    drawAutoZoneFloor(none.ctx, chartArea, { startPx: 100, endPx: 120, floorY: 340 }, captions, colours)
     expect(none.calls.some(c => c[0] === 'fillText')).toBe(false)
+    expect(none.calls.some(c => c[0] === 'stroke')).toBe(true)
   })
 
-  it('puts the label below a floor too near the top', () => {
+  it('puts the caption below a line too near the top', () => {
     const { ctx, calls } = stubContext()
-    drawAutoZoneFloor(ctx, chartArea, { startPx: 100, endPx: 500, floorY: 30 }, 'Auto, keeps at least 95%', null, colours)
-    const text = calls.find(c => c[0] === 'fillText')
-    expect(text[3]).toBeGreaterThan(30)
+    drawAutoZoneFloor(ctx, chartArea, { startPx: 100, endPx: 500, floorY: 30 }, 'target ≥ 95%', colours)
+    expect(calls).toContainEqual(['set', 'textBaseline', 'top'])
+    expect(calls).toContainEqual(['fillText', 'target ≥ 95%', 105, 32])
   })
 
-  it('draws only the floor on a segment without a label', () => {
+  it('draws only the line on a segment without a caption, and nothing for an empty one', () => {
     const { ctx, calls } = stubContext()
-    drawAutoZoneFloor(ctx, chartArea, { startPx: 100, endPx: 500, floorY: 340 }, null, 'Auto ≥ 20%', colours)
+    drawAutoZoneFloor(ctx, chartArea, { startPx: 100, endPx: 500, floorY: 340 }, null, colours)
     expect(calls.some(c => c[0] === 'fillText')).toBe(false)
     expect(calls.filter(c => c[0] === 'stroke').length).toBe(1)
+
+    const empty = stubContext()
+    drawAutoZoneFloor(empty.ctx, chartArea, { startPx: 100, endPx: 100, floorY: 340 }, 'target ≥ 20%', colours)
+    expect(empty.calls).toEqual([])
+  })
+
+  it('keeps its caption above its own line and the aim caption under the aim line, so they do not meet', () => {
+    const { ctx, calls } = stubContext()
+    drawAutoZoneFloor(ctx, chartArea, { startPx: 100, endPx: 500, floorY: 340 }, 'target ≥ 20%', colours)
+    drawAutoZoneCeiling(ctx, chartArea, { startPx: 100, endPx: 500, ceilingY: 60 }, 'aim ≤ 90%', colours)
+    const target = calls.find(c => c[0] === 'fillText' && c[1] === 'target ≥ 20%')
+    const aim = calls.find(c => c[0] === 'fillText' && c[1] === 'aim ≤ 90%')
+    expect(target[3]).toBeLessThan(340)
+    expect(aim[3]).toBeGreaterThan(60)
   })
 })
 

@@ -109,7 +109,7 @@ import {
   zoneChartLabel,
   zoneShortChartLabel,
   zonesInDrawOrder,
-  zoneChartLabelFallbacks,
+  autoTargetCaptions,
   zoneMaxPercent,
   uncoveredZones
 } from '../utils/batteryZones.js'
@@ -1259,13 +1259,9 @@ const zoneRenderingPlugin = {
         : chartArea.bottom - (seg.targetPercent / 100) * areaHeight
 
       if (isAuto) {
-        // The floor it keeps and its label; no arrow
+        // The target it aims to keep, a faint dashed line with a small caption above it; no arrow
         drawAutoZoneFloor(ctx, chartArea, { startPx, endPx, floorY: targetY },
-          isLargest ? zoneChartLabel(zone) : null, zoneChartLabelFallbacks(zone), {
-            colour: themeColors.value.auto,
-            labelBackground: themeColors.value.bgTertiary,
-            labelText: themeColors.value.textPrimary
-          })
+          isLargest ? autoTargetCaptions(zone) : null, { colour: themeColors.value.auto })
         // "Aim no higher than", only where it limits something (under 100)
         const aimMax = zoneMaxPercent(seg)
         if (aimMax < 100) {

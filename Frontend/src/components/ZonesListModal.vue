@@ -11,7 +11,97 @@
       </div>
 
       <div class="zones-list-body">
-        <p v-if="items.length === 0" class="empty-state">No zones configured.</p>
+        <!-- What the battery does at times no zone covers (owner, 2026-12-02; the row form is from 2026-12-15): Auto, the
+             default, aiming for a target and never going below a lower level, or the inverter's own self-use. It is the
+             first row, always present, so a house with no drawn zones is never shown an empty list. Saved with the rules. -->
+        <div
+          class="default-row"
+          :class="{ 'default-row-auto': behaviour === 'auto' }"
+          data-testid="outside-zones"
+        >
+          <div class="default-row-head">
+            <div class="zone-item-action">
+              <span class="action-label" data-testid="outside-zones-title">{{ behaviour === 'auto' ? 'Auto (default)' : 'Self-use (default)' }}</span>
+              <span class="rule-type">{{ behaviour === 'auto' ? 'Wherever no other zone covers' : "Wherever no other zone covers: the inverter's own self-use" }}</span>
+            </div>
+            <div class="zone-item-times">
+              <span class="time-chip">All day</span>
+            </div>
+          </div>
+
+          <div v-if="behaviour === 'auto'" class="default-levels">
+            <label class="default-level">
+              <span class="default-level-text">Target</span>
+              <span class="outside-percent">
+                <input
+                  v-model="minDraft"
+                  class="outside-percent-input"
+                  type="number"
+                  inputmode="numeric"
+                  :min="MIN_PERCENT_RANGE.min"
+                  :max="MIN_PERCENT_RANGE.max"
+                  step="1"
+                  aria-label="Target charge for Auto outside zones, in percent: what it aims to keep, which it may dip below when there is no alternative"
+                  data-testid="outside-min-percent"
+                  @change="commitMin"
+                  @keydown.enter.prevent="commitMin"
+                />
+                <span aria-hidden="true">%</span>
+              </span>
+            </label>
+            <label class="default-level">
+              <span class="default-level-text">Never below</span>
+              <span class="outside-percent">
+                <input
+                  v-model="neverBelowDraft"
+                  class="outside-percent-input"
+                  type="number"
+                  inputmode="numeric"
+                  :min="MIN_PERCENT_RANGE.min"
+                  :max="MIN_PERCENT_RANGE.max"
+                  step="1"
+                  aria-label="Never below charge for Auto outside zones, in percent: the plan never goes lower, and under it the battery is charged from the grid"
+                  data-testid="outside-never-below-percent"
+                  @change="commitNeverBelow"
+                  @keydown.enter.prevent="commitNeverBelow"
+                />
+                <span aria-hidden="true">%</span>
+              </span>
+            </label>
+            <label class="default-level">
+              <span class="default-level-text">Aim no higher than</span>
+              <span class="outside-percent">
+                <input
+                  v-model="maxDraft"
+                  class="outside-percent-input"
+                  type="number"
+                  inputmode="numeric"
+                  :min="minPercent"
+                  max="100"
+                  step="1"
+                  aria-label="Aim no higher than, for Auto outside zones, in percent: the plan aims for each day's highest charge to be at or under this by buying less beforehand. 100 is no limit."
+                  data-testid="outside-max-percent"
+                  @change="commitMax"
+                  @keydown.enter.prevent="commitMax"
+                />
+                <span aria-hidden="true">%</span>
+              </span>
+            </label>
+          </div>
+          <p v-if="behaviour === 'auto'" class="default-help" data-testid="outside-max-description">{{ maxPercentDescription(maxPercent) }}</p>
+
+          <label class="default-selfuse">
+            <input
+              type="checkbox"
+              :checked="behaviour === 'selfUse'"
+              data-testid="outside-self-use"
+              @change="choose($event.target.checked ? 'selfUse' : 'auto')"
+            />
+            <span>Use the inverter's self-use instead</span>
+          </label>
+        </div>
+        <p class="default-note">Zones you draw on the chart, or add here, override the default for their times.</p>
+
         <button
           v-for="item in items"
           :key="item.rule.id"
@@ -30,72 +120,6 @@
             <div v-else class="not-active">Not active today</div>
           </div>
         </button>
-      </div>
-
-      <!-- What the battery does at times no zone covers: the inverter's own self-use, or Auto aiming for a target and never going below a lower level
-           (owner, 2026-12-02; Auto is the default). Saved with the rules. -->
-      <div class="outside-zones" data-testid="outside-zones" role="radiogroup" aria-labelledby="outside-zones-title">
-        <div id="outside-zones-title" class="outside-zones-title">Outside zones</div>
-        <p class="outside-zones-help">What the battery does at times no zone covers. Auto aims to stay at or above its target, and goes lower only when there is no alternative, never below the lower level.</p>
-        <label class="outside-choice" :class="{ selected: behaviour === 'selfUse' }">
-          <input type="radio" name="outside-zones" value="selfUse" :checked="behaviour === 'selfUse'" @change="choose('selfUse')" />
-          <span class="outside-choice-text">Self-use</span>
-        </label>
-        <label class="outside-choice outside-choice-auto" :class="{ selected: behaviour === 'auto' }">
-          <input type="radio" name="outside-zones" value="auto" :checked="behaviour === 'auto'" @change="choose('auto')" />
-          <span class="outside-choice-text">Auto, target</span>
-          <span class="outside-percent">
-            <input
-              v-model="minDraft"
-              class="outside-percent-input"
-              type="number"
-              inputmode="numeric"
-              :min="MIN_PERCENT_RANGE.min"
-              :max="MIN_PERCENT_RANGE.max"
-              step="1"
-              aria-label="Target charge for Auto outside zones, in percent: what it aims to keep, which it may dip below when there is no alternative"
-              data-testid="outside-min-percent"
-              @change="commitMin"
-              @keydown.enter.prevent="commitMin"
-            />
-            <span aria-hidden="true">%</span>
-          </span>
-          <span class="outside-choice-text">never below</span>
-          <span class="outside-percent">
-            <input
-              v-model="neverBelowDraft"
-              class="outside-percent-input"
-              type="number"
-              inputmode="numeric"
-              :min="MIN_PERCENT_RANGE.min"
-              :max="MIN_PERCENT_RANGE.max"
-              step="1"
-              aria-label="Never below charge for Auto outside zones, in percent: the plan never goes lower, and under it the battery is charged from the grid"
-              data-testid="outside-never-below-percent"
-              @change="commitNeverBelow"
-              @keydown.enter.prevent="commitNeverBelow"
-            />
-            <span aria-hidden="true">%</span>
-          </span>
-          <span class="outside-choice-text">aim no higher than</span>
-          <span class="outside-percent">
-            <input
-              v-model="maxDraft"
-              class="outside-percent-input"
-              type="number"
-              inputmode="numeric"
-              :min="minPercent"
-              max="100"
-              step="1"
-              aria-label="Aim no higher than, for Auto outside zones, in percent: the plan aims for each day's highest charge to be at or under this by buying less beforehand. 100 is no limit."
-              data-testid="outside-max-percent"
-              @change="commitMax"
-              @keydown.enter.prevent="commitMax"
-            />
-            <span aria-hidden="true">%</span>
-          </span>
-        </label>
-        <p v-if="behaviour === 'auto'" class="outside-zones-help outside-max-help" data-testid="outside-max-description">{{ maxPercentDescription(maxPercent) }}</p>
       </div>
 
       <!-- An Auto zone may cover manual zones, which the chart's click and drag cannot start, so it is added here:
@@ -299,14 +323,6 @@ const items = computed(() => {
   padding: 0.5rem;
 }
 
-.empty-state {
-  text-align: center;
-  color: var(--text-secondary);
-  padding: 1.5rem;
-  margin: 0;
-  font-size: 0.9rem;
-}
-
 .zone-item {
   display: flex;
   align-items: center;
@@ -388,56 +404,77 @@ const items = computed(() => {
   color: var(--text-primary);
 }
 
-.outside-zones {
-  padding: 0.75rem 1rem 0.5rem;
-  border-top: 1px solid var(--border-color);
-}
-
-.outside-zones-title {
-  font-weight: 600;
-  font-size: 0.95rem;
-  color: var(--text-primary);
-}
-
-.outside-zones-help {
-  margin: 0.15rem 0 0.5rem;
-  font-size: 0.78rem;
-  color: var(--text-secondary);
-}
-
-.outside-max-help {
-  margin: 0.2rem 0 0;
-}
-
-.outside-choice {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  min-height: 44px;
-  padding: 0.4rem 0.75rem;
-  margin: 0.3rem 0;
+/* The default row: what the battery does where no zone covers. Tinted with the Auto colour while it is Auto. */
+.default-row {
+  margin: 0.35rem 0;
+  padding: 0.6rem 0.9rem;
   background: var(--bg-tertiary);
   border: 1px solid var(--border-color);
   border-left: 4px solid var(--border-color);
   border-radius: 8px;
-  cursor: pointer;
   color: var(--text-primary);
 }
 
-.outside-choice.selected {
-  border-color: var(--color-auto, #7986cb);
-  background: var(--bg-secondary);
+.default-row-auto {
+  border-left-color: var(--color-auto, #7986cb);
+  background: color-mix(in srgb, var(--color-auto, #7986cb) 14%, var(--bg-tertiary));
 }
 
-.outside-choice input[type='radio'] {
+.default-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.default-levels {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: end; /* a label that wraps ("Aim no higher than") must not push its box below the others */
+  gap: 0.6rem;
+  margin-top: 0.6rem;
+}
+
+.default-level {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.default-level-text {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.default-help {
+  margin: 0.5rem 0 0;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.default-selfuse {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 44px;
+  margin-top: 0.25rem;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.default-selfuse input[type='checkbox'] {
   accent-color: var(--color-auto, #7986cb);
+  width: 1.1rem;
+  height: 1.1rem;
   margin: 0;
 }
 
-.outside-choice-text {
-  font-size: 0.9rem;
-  font-weight: 600;
+.default-note {
+  margin: 0.2rem 0.25rem 0.5rem;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
 }
 
 .outside-percent {
@@ -448,7 +485,9 @@ const items = computed(() => {
 }
 
 .outside-percent-input {
-  width: 4.2rem;
+  flex: 1;
+  width: 100%;
+  min-width: 0;
   padding: 0.3rem 0.4rem;
   font-size: 1rem;
   text-align: right;
