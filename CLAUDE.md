@@ -899,9 +899,16 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
     as one floor always did (the active Auto zone's, or the highest-target Auto zone's).
   - **How "no alternative" works in the DP: an action rule plus a penalty, both needed.** Below the target (a free slot only): *export and feed-in first are not offered*, and a
     battery energy export takes only what is above the target (`availableToGrid`); *self-use may draw the band, but every kWh drawn from below the target costs
-    `AutoPlanner.BelowTargetPenalty` more in the plan's decision cost* (never in the real cost): the largest of 2p, 30% of the plan's cheapest import, and the best profit the plan can make by
-    exporting outside a VPP event and buying back (export x 0.95 less cheapest import / 0.95, plus 1p): **4.4p on Intelligent Go** (12 x 0.95 - 7.6 / 0.95 = 3.4, plus 1), 4.65p on a 15.5p night
-    with a 12p export, more where export beats the night rate. A ban on exporting alone is not enough, and the first version (2.3p) was wrong: with the band nearly free the plan
+    the slot's `AutoPlanner.BelowTargetPenalties[t]` more in the plan's decision cost* (never in the real cost): the largest of 2p, 30% of the plan's cheapest import (plan-wide), and the best profit the plan can make by
+    exporting **in a slot at or before this one** (outside a VPP event) and buying back (export x 0.95 less cheapest import / 0.95, plus 1p): **4.4p on Intelligent Go** (12 x 0.95 - 7.6 / 0.95 = 3.4, plus 1, the
+    same in every slot, so the owner's plans do not move: `OnIntelligentGo_ThePenaltyIsTheSameInEverySlot`), 4.65p on a 15.5p night
+    with a 12p export, more where export beats the night rate. `BelowTargetPenalty` (one number) is the last slot's value, the most any slot can have. **Only earlier exports count (2026-12-16; built, tested with
+    fakes, not deployed):** substitution means selling first and covering the house from the band afterwards, so an export after the dip cannot be paid for by it (the night refill comes first). The
+    plan-wide best export made Kevin's Flux evening hold at 20% and import at the 25.6p day rate: tomorrow's 29.0p peak export against the 15.5p night gave a flat 12.25p, more than the ~8p a dip at 25.6p
+    saves, so only the 35.8p peak dipped; from 23% it held and exported the spare 3% at 10.6p at 01:30 instead of using it. Per slot, tonight's penalty is 4.7p (the 10.6p export only), so it dips; the
+    penalty climbs to 12.25p only from the 16:00 peak onwards. Tests: `OnFlux_*` and `ThePenalty_CountsOnlyExportsAtOrBeforeTheSlot` in `SoftTargetTests` (15 kWh, 15%/20%); putting the plan-wide term back
+    failed three of them, and `OnFlux_FarAboveTheTargetAtThePeak_TheSameEnergyIsExportedAsWithTheBandOff` pins that the band is still not sold at the peak. **Cheapest import is still plan-wide**
+    (it is what the battery is next refilled at, and that refill may lie beyond the slot). A ban on exporting alone is not enough, and the first version (2.3p) was wrong: with the band nearly free the plan
     (1) sat at the floor all day on a flat price (the quarter penny that favours using charge over keeping it, `TerminalPencePerKwh`), (2) skipped a cheap top-up, and (3) **sold the band by
     substitution**: from 12 kWh at 19:00 it exported 0.55 kWh more at 12p (11.4p earned, 8p to buy back) and covered the last half hour before the night window from the band, a dip
     with an alternative. Caught by `AboveTheTarget_TheSameEnergyIsExported_…` once it started from a battery with energy to spare. A VPP event's bonus is deliberately not counted in

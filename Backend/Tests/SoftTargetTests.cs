@@ -255,6 +255,94 @@ public sealed class SoftTargetTests
             .ShouldBe(AutoPlanner.BelowTargetCheapestShare * 7.6, 0.001);
     }
 
+    [TestMethod]
+    public void ThePenalty_CountsOnlyExportsAtOrBeforeTheSlot()
+    {
+        // Flux: the 29p peak export comes at 16:00 tomorrow, after tonight's slots, so tonight's penalty has only the 10.6p export to go on.
+        List<AutoSlot> slots = FluxFrom(Flux19, 48);
+        double[] penalties = AutoPlanner.BelowTargetPenalties(slots, FluxSoft());
+        double cheapest = 15.5;
+        double evening = Math.Max(AutoPlanner.BelowTargetCheapestShare * cheapest, (10.6377 * 0.95) - (cheapest / 0.95) + AutoPlanner.BelowTargetMarginPence);
+
+        penalties[0].ShouldBe(evening, 0.001, "19:00 tonight: only the 10.6p evening export is behind it");
+        penalties[0].ShouldBeLessThan(10, "a dip at 25.6p saves about 8p over the 15.5p night, more than this");
+        penalties[^1].ShouldBe((29.0119 * 0.95) - (cheapest / 0.95) + AutoPlanner.BelowTargetMarginPence, 0.001, "by tomorrow's peak every export counts");
+        penalties[^1].ShouldBe(AutoPlanner.BelowTargetPenalty(slots, FluxSoft()), 0.0001, "the plan-wide figure is the last slot's");
+        penalties.Zip(penalties.Skip(1)).ShouldAllBe(p => p.Second >= p.First - 1e-9, "only more exports join, so it never falls");
+    }
+
+    [TestMethod]
+    public void OnIntelligentGo_ThePenaltyIsTheSameInEverySlot()
+    {
+        // One export price all through: the best export before any slot is the same one, so the owner's plans do not move.
+        double[] penalties = AutoPlanner.BelowTargetPenalties(Tonight(), Soft());
+
+        penalties.ShouldAllBe(p => Math.Abs(p - 4.4) < 0.001);
+    }
+
+    [TestMethod]
+    public void OnFlux_FromTheTarget_ThePlanUsesTheBandThroughTheEveningRatherThanBuyAt256p()
+    {
+        AutoPlan plan = AutoPlanner.Plan(FluxFrom(Flux19, 48), FluxSoft(), 15 * 0.20, AutoAction.SelfUse);
+        IEnumerable<PlannedSlot> beforeNight = plan.Slots.Where(s => s.Start < Flux19.AddHours(7));   // before 02:00
+
+        beforeNight.Min(s => s.SocEndKwh).ShouldBeLessThan((15 * 0.20) - 0.3, "the band is used before the night window");
+        plan.Slots.Min(s => s.SocEndKwh).ShouldBeGreaterThanOrEqualTo((15 * 0.15) - 0.02, "and never lower than Never below");
+
+        // The house uses far more than the band holds (about 0.75 kWh), so some evening import is unavoidable; the band takes what it can of it.
+        AutoPlan hard = AutoPlanner.Plan(FluxFrom(Flux19, 48), FluxHard(), 15 * 0.20, AutoAction.SelfUse);
+        double softImport = beforeNight.Sum(s => s.ImportKwh);
+        double hardImport = hard.Slots.Where(s => s.Start < Flux19.AddHours(7)).Sum(s => s.ImportKwh);
+        (hardImport - softImport).ShouldBeGreaterThan(0.6, "about the band's 0.75 kWh less is bought at the 25.6p day rate");
+        plan.Slots.First(s => s.SocEndKwh < (15 * 0.20) - 0.3).Action.ShouldBe(AutoAction.SelfUse);
+    }
+
+    [TestMethod]
+    public void OnFlux_From23Percent_ThePlanSelfUsesRatherThanHoldAndExportTheSpareAt106p()
+    {
+        AutoPlan plan = AutoPlanner.Plan(FluxFrom(Flux19, 48), FluxSoft(), 15 * 0.23, AutoAction.SelfUse);
+        IEnumerable<PlannedSlot> beforeNight = plan.Slots.Where(s => s.Start < Flux19.AddHours(7));
+
+        plan.Slots[0].Action.ShouldBe(AutoAction.SelfUse, "the evening is covered from the battery");
+        beforeNight.ShouldAllBe(s => s.Action != AutoAction.Hold, "it does not hold at the target and import");
+        beforeNight.Sum(s => s.ExportKwh).ShouldBeLessThan(0.05, "and it does not sell the spare 3% at 10.6p before the night window");
+        plan.Slots.Take(2).ShouldAllBe(s => s.SocEndKwh < s.SocStartKwh - 0.4, "it covers the house from the battery: the spare 3%, then the band");
+        plan.Slots.Take(4).Min(s => s.SocEndKwh).ShouldBe(15 * 0.15, 0.03, "down to Never below, no lower");
+    }
+
+    [TestMethod]
+    public void OnFlux_FarAboveTheTargetAtThePeak_TheSameEnergyIsExportedAsWithTheBandOff()
+    {
+        // 60% at 15:00: the 29p peak (16:00-19:00) sells what is above the target and no more. The band is not sold by substitution.
+        List<AutoSlot> slots = FluxFrom(Flux15, 48);
+        AutoPlan soft = AutoPlanner.Plan(slots, FluxSoft(), 15 * 0.60, AutoAction.SelfUse);
+        AutoPlan hard = AutoPlanner.Plan(slots, FluxHard(), 15 * 0.60, AutoAction.SelfUse);
+
+        double SoftPeak(AutoPlan p) => p.Slots.Where(s => s.Start >= Flux15.AddHours(1) && s.Start < Flux15.AddHours(4)).Sum(s => s.ExportKwh);
+        SoftPeak(soft).ShouldBe(SoftPeak(hard), 0.15, "the same export at the peak");
+        soft.Slots.Where(s => s.Start < Flux15.AddHours(4)).Min(s => s.SocEndKwh).ShouldBeGreaterThanOrEqualTo((15 * 0.20) - 0.1, "no dip until the peak is over");
+        soft.Slots.Min(s => s.SocEndKwh).ShouldBeGreaterThanOrEqualTo((15 * 0.15) - 0.02);
+    }
+
+    // Octopus Flux: import 15.5p 02:00-05:00, 35.8p 16:00-19:00, 25.6271p otherwise; export 4.5162p at night, 29.0119p at the peak, 10.6377p otherwise.
+    private static readonly DateTimeOffset Flux19 = new(2026, 12, 15, 19, 0, 0, TimeSpan.Zero);
+    private static readonly DateTimeOffset Flux15 = new(2026, 12, 15, 15, 0, 0, TimeSpan.Zero);
+
+    private static List<AutoSlot> FluxFrom(DateTimeOffset first, int halfHours) =>
+        Enumerable.Range(0, halfHours).Select(i =>
+        {
+            DateTimeOffset at = first.AddMinutes(30 * i);
+            int hour = at.Hour;
+            bool night = hour >= 2 && hour < 5;
+            bool peak = hour >= 16 && hour < 19;
+            return new AutoSlot(at, 0.5, night ? 15.5 : peak ? 35.8 : 25.6271, night ? 4.5162 : peak ? 29.0119 : 10.6377, 0, 0.5, false, false, new SlotRule.Free());
+        }).ToList();
+
+    /// <summary>Kevin's battery: 15 kWh, floor 15%, target 20%.</summary>
+    private static AutoBattery FluxSoft() => new(15, 15 * 0.15, 5, 8, 3.68, TargetKwh: 15 * 0.20);
+
+    private static AutoBattery FluxHard() => new(15, 15 * 0.20, 5, 8, 3.68);
+
     // ----- The controller -----
 
     private static BatteryZoneRules AutoGaps(int target = 20, int neverBelow = 15)
