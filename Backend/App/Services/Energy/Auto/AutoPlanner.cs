@@ -222,19 +222,53 @@ public static class AutoPlanner
     /// charge efficiency, plus <see cref="BelowTargetMarginPence"/>: 4.4p on Intelligent Go (3.4 + 1), more on a tariff whose export
     /// beats its night rate. All far below the gap that justifies a dip: tonight a kWh used at 35.6p instead of bought back at 7.6p
     /// is worth about 26p, so it dips; against a price that is flat, or one a few pence over the cheapest still to come, it does not.
+    /// <para>
+    /// **The penalty depends on the slot, and only exports at or before it count** (<see cref="BelowTargetPenalties"/>; 2026-12-16). Selling
+    /// the band by substitution means exporting first and covering the house from the band afterwards, so only an export <i>before</i> a dip
+    /// can be paid for by it. An export after the dip comes after the refill, and the band cannot be sold into it. The plan-wide best export
+    /// counted one that lay after: on Flux the next day's 29p peak against the 15.5p night made the penalty 12.25p all evening, so a dip at
+    /// 25.6p (worth about 8p) never happened and the plan imported at the day rate with the band unused. This method returns the penalty at
+    /// the end of the plan, where every export counts: the most any slot's penalty can be.
+    /// </para>
     /// </summary>
-    public static double BelowTargetPenalty(IReadOnlyList<AutoSlot> slots, AutoBattery battery)
+    public static double BelowTargetPenalty(IReadOnlyList<AutoSlot> slots, AutoBattery battery) =>
+        slots.Count == 0 ? BelowTargetMinPence : BelowTargetPenalties(slots, battery)[^1];
+
+    /// <summary>
+    /// The penalty for each slot (<see cref="BelowTargetPenalty"/>): the largest of <see cref="BelowTargetMinPence"/>,
+    /// <see cref="BelowTargetCheapestShare"/> of the plan's cheapest import, and the best export x discharge efficiency less cheapest import
+    /// over charge efficiency in the non-VPP slots up to and including this one, plus <see cref="BelowTargetMarginPence"/>. The cheapest
+    /// import stays plan-wide: it is what the battery is next refilled at, and a refill may lie beyond the slot. It is made once per plan,
+    /// outside the slot loop. With one export price all through (Intelligent Go's 12p) the value is the same from the first non-VPP slot on.
+    /// </summary>
+    public static double[] BelowTargetPenalties(IReadOnlyList<AutoSlot> slots, AutoBattery battery)
     {
+        double[] penalties = new double[slots.Count];
         if (slots.Count == 0)
         {
-            return BelowTargetMinPence;
+            return penalties;
         }
 
-        double cheapest = slots.Min(s => s.ImportPence);
-        double exportMargin = slots.Where(s => !s.IsVppExport)
-            .Select(s => (s.ExportPence * battery.DischargeEfficiency) - (cheapest / battery.ChargeEfficiency)).DefaultIfEmpty(double.MinValue).Max();
-        return Math.Max(Math.Max(BelowTargetMinPence, BelowTargetCheapestShare * cheapest),
-            exportMargin == double.MinValue ? 0 : exportMargin + BelowTargetMarginPence);
+        double cheapest = double.MaxValue;
+        for (int i = 0; i < slots.Count; i++)
+        {
+            cheapest = Math.Min(cheapest, slots[i].ImportPence);
+        }
+
+        double least = Math.Max(BelowTargetMinPence, BelowTargetCheapestShare * cheapest);
+        double rebuy = cheapest / battery.ChargeEfficiency;
+        double bestExportMargin = double.MinValue;
+        for (int i = 0; i < slots.Count; i++)
+        {
+            if (!slots[i].IsVppExport)
+            {
+                bestExportMargin = Math.Max(bestExportMargin, (slots[i].ExportPence * battery.DischargeEfficiency) - rebuy);
+            }
+
+            penalties[i] = Math.Max(least, bestExportMargin == double.MinValue ? 0 : bestExportMargin + BelowTargetMarginPence);
+        }
+
+        return penalties;
     }
 
     /// <summary>Whether the app's planner limits thin top-ups (<see cref="WithTopUpCaps"/>).</summary>
@@ -411,7 +445,7 @@ public static class AutoPlanner
         // later export, bought it at the first chance rather than the last (2026-12-03, ProfitExportTests). Planned from a floor on a step,
         // there is nothing between, and self-use at the floor is the same as holding there. The walk forward below uses the real floor.
         // The same goes for the soft target (4.08 kWh at 20%): on a step, a battery sitting at it is not "below" it by 0.02 kWh.
-        double belowTargetPence = BelowTargetPenalty(slots, battery);
+        double[] belowTargetPence = BelowTargetPenalties(slots, battery);
         double steppedTarget = battery.TargetKwh > battery.FloorKwh + 1e-9 ? Math.Ceiling((battery.TargetKwh / StepKwh) - 1e-9) * StepKwh : 0;
         AutoBattery stepped = battery with { FloorKwh = floorLevel * StepKwh, TargetKwh = steppedTarget };
 
@@ -442,7 +476,7 @@ public static class AutoPlanner
                 // An action's outcome doesn't depend on the action before it, so each is simulated once.
                 foreach (AutoAction action in allowed)
                 {
-                    Outcome o = Simulate(slot, stepped, soc, action, rebuyPence, arbitrageOk[t], eveningPence[t], belowTargetPence: belowTargetPence);
+                    Outcome o = Simulate(slot, stepped, soc, action, rebuyPence, arbitrageOk[t], eveningPence[t], belowTargetPence: belowTargetPence[t]);
 
                     // The charge a slot ends on is rarely a whole step. The cost ahead is read between the two steps either side of
                     // it (it is close to a straight line there), not at the nearer one: rounding gave away or took up to half a
@@ -488,7 +522,7 @@ public static class AutoPlanner
         {
             int level = Math.Clamp((int)Math.Round(socNow / StepKwh), 0, levels - 1);
             AutoAction action = Actions[choice[t, level, previous]];
-            Outcome o = Simulate(slots[t], battery, socNow, action, rebuyPence, arbitrageOk[t], eveningPence[t], belowTargetPence: belowTargetPence);
+            Outcome o = Simulate(slots[t], battery, socNow, action, rebuyPence, arbitrageOk[t], eveningPence[t], belowTargetPence: belowTargetPence[t]);
 
             // A "charge" under an "Aim no higher than" cap that buys nothing (the sun alone takes the battery to the cap) is self-use. The
             // DP picks it only to avoid the cost of changing action, but a controller that followed it would force-charge from the grid to
