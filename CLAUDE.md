@@ -897,26 +897,49 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
     `NeverBelowGuard.PlanLevels` works the two out from a zone's levels; `AutoPlanRequest.TargetPercent` carries the soft one (null: no band) beside `FloorPercent`, for both the plan
     the controller follows (`GetAutoSlotAsync`) and the projection (`ProjectionLevels`, which keeps `ProjectionFloorPercent` returning the target). One pair serves the whole plan,
     as one floor always did (the active Auto zone's, or the highest-target Auto zone's).
-  - **How "no alternative" works in the DP: an action rule plus a penalty, both needed.** Below the target (a free slot only): *export and feed-in first are not offered*, and a
-    battery energy export takes only what is above the target (`availableToGrid`); *self-use may draw the band, but every kWh drawn from below the target costs
-    the slot's `AutoPlanner.BelowTargetPenalties[t]` more in the plan's decision cost* (never in the real cost): the largest of 2p, 30% of the plan's cheapest import (plan-wide), and the best profit the plan can make by
-    exporting **in a slot at or before this one** (outside a VPP event) and buying back (export x 0.95 less cheapest import / 0.95, plus 1p): **4.4p on Intelligent Go** (12 x 0.95 - 7.6 / 0.95 = 3.4, plus 1, the
-    same in every slot, so the owner's plans do not move: `OnIntelligentGo_ThePenaltyIsTheSameInEverySlot`), 4.65p on a 15.5p night
-    with a 12p export, more where export beats the night rate. `BelowTargetPenalty` (one number) is the last slot's value, the most any slot can have. **Only earlier exports count (2026-12-16; built, tested with
-    fakes, not deployed):** substitution means selling first and covering the house from the band afterwards, so an export after the dip cannot be paid for by it (the night refill comes first). The
-    plan-wide best export made Kevin's Flux evening hold at 20% and import at the 25.6p day rate: tomorrow's 29.0p peak export against the 15.5p night gave a flat 12.25p, more than the ~8p a dip at 25.6p
-    saves, so only the 35.8p peak dipped; from 23% it held and exported the spare 3% at 10.6p at 01:30 instead of using it. Per slot, tonight's penalty is 4.7p (the 10.6p export only), so it dips; the
-    penalty climbs to 12.25p only from the 16:00 peak onwards. Tests: `OnFlux_*` and `ThePenalty_CountsOnlyExportsAtOrBeforeTheSlot` in `SoftTargetTests` (15 kWh, 15%/20%); putting the plan-wide term back
-    failed three of them, and `OnFlux_FarAboveTheTargetAtThePeak_TheSameEnergyIsExportedAsWithTheBandOff` pins that the band is still not sold at the peak. **Cheapest import is still plan-wide**
-    (it is what the battery is next refilled at, and that refill may lie beyond the slot). A ban on exporting alone is not enough, and the first version (2.3p) was wrong: with the band nearly free the plan
-    (1) sat at the floor all day on a flat price (the quarter penny that favours using charge over keeping it, `TerminalPencePerKwh`), (2) skipped a cheap top-up, and (3) **sold the band by
-    substitution**: from 12 kWh at 19:00 it exported 0.55 kWh more at 12p (11.4p earned, 8p to buy back) and covered the last half hour before the night window from the band, a dip
-    with an alternative. Caught by `AboveTheTarget_TheSameEnergyIsExported_…` once it started from a battery with energy to spare. A VPP event's bonus is deliberately not counted in
-    that margin, so an event (112p) **can** pay for a dip: the owner's priority is exporting in the event, and the band is at most about 1 kWh.
-    The penalty is far under the gap that justifies a dip: a kWh used at 35.6p instead of bought back at 7.6p is worth about 26p, so tonight dips; a flat price,
-    or one a few pence over the cheapest still to come, does not; during the cheap night window importing is the alternative, so the band is not drawn there. The charge is refilled
-    in the night window as before. Only **free slots** dip: a manual zone's slot (`SelfUseOnly`, `ChargeTo`, `ExportTo`) and an owner's boost keep the target as their floor,
-    **and a car-charging slot still only charges or holds** (the battery never feeds the car), so none of those change. The target is rounded up to a 0.1 kWh step like the floor.
+  - **The band is free for covering the house, and an export cap stops it buying back an export** (owner, 2026-12-16: "Target 20%, but don't bother topping up unless you get below
+    15%", and "no extra exports counting on the band": the plan never exports more because the band will cover the house later; the band is for the house only. Replaced the
+    below-target penalty of 2026-12-04 and its per-slot form of this morning (`4122d49`); built and tested with fakes, **not deployed, never run on a real inverter**). Below the target (a free
+    slot only): *export and feed-in first are not offered*, and a battery energy export takes only what is above the target (`availableToGrid`); *self-use may draw the band with **no price
+    on it***, down to Never below. **Why no price can do it:** a penalty large enough to stop selling the band by substitution (export now at 12p, cover the house from the band, buy the band
+    back at 7.6p) is also charged on plain house cover, because on Intelligent Go's flat 12p export the substitution margin is about 4.4p in **every** slot; so any price kept
+    the plan importing at the day rate with the band unused (the per-slot form of `4122d49` fixed Kevin's Flux evening but still charged Intelligent Go 4.4p a kWh for house cover). **So the plan is made twice**
+    (`AutoPlanner.PlanPrepared`, under every outer pass: `VppFirst`, `WithTopUpCaps`, `WithAimNoHigherCaps`, `WithVppMargin`; one pass where there is no band):
+    1. **Pass 1** plans with the target as a hard floor and no band: exactly the plan from before the soft target (`Hard()` in `SoftTargetTests`). Only what it sends to the grid in each slot is read.
+    2. **Pass 2** plans with the floor at Never below and the band free, with each free slot's **total export to the grid** capped at pass 1's figure (`AutoSlot.ExportCapKwh`, set only by
+       the planner, only on free slots, so a manual zone or an owner's override is untouched). This is the plan returned, with its reasons. The cap is enforced three ways:
+       `Simulate` clips the Export action's battery discharge to `cap - net`; `PlanActions` drops Export where it could add under 0.01 kWh (so **a slot with no export to make is never
+       labelled Export**: the controller force-discharges on the label alone); and it drops Hold and feed-in first where the sun's surplus alone is over the cap. **That last one is needed**
+       (`WithSun_NoSlotExportsMoreThanWithTheBandOff_...` fails without it): with the band free, a Hold on a surplus sells at the day's export price the sun the hard plan stored, and the band
+       covers the house later, the same substitution through the sun. Plain self-use and charge export a surplus as physics, not as a choice, so they are not capped (the battery in pass 2 is
+       usually lower, so they export no more).
+    Tests, all in `SoftTargetTests`: every slot's export is at most the hard plan's on Intelligent Go (seven starting charges), on Flux (six) and with sun, and the band is never
+    exported from; a capped slot never exports more than its cap; manual zones are identical. **What changed on flat prices:** the plan used to sit at the target and import
+    (`OnAFlatPrice_ThePlanDoesNotDip`, `ABatteryAlreadyUnderTheTarget_OnAFlatPrice_IsNotDrawnFurther`, both now `...IsDrawnDownToNeverBelow`): it now covers the house from the band
+    down to Never below and buys nothing to store it, which is the owner's rule; the quarter penny (`TerminalPencePerKwh`) that favours using charge over keeping it is what decides
+    there. The Flux test that said the peak exports "match" the hard plan's (`...TheSameEnergyIsExportedAsWithTheBandOff`) became "no slot exports more" (`...NoSlotExportsMoreThanWithTheBandOff`):
+    from 60% at 15:00 the new plan exports 5.2 kWh at the peak to the hard plan's 6.9, because it no longer charges 2.4 kWh at 25.6p for a 0.6p margin when the band carries the house after
+    the peak. `AboveTheTarget_TheSameEnergyIsExported_...` gained a per-slot check. **Cost:** a second DP: a 360-slot projection plans in about 40-60 ms against 30-50 ms with no band, and with
+    "Aim no higher than" on about 85-95 ms against 45-50 ms (Release, one noisy machine, 2026-12-16). **Unproven:** the controller's behaviour with the plan's partial-slot exports (a
+    capped Export is sent as a full force discharge until the next re-plan a minute later, which re-caps it from the real charge), and any real inverter.
+    **Replay** (`AutoReplay.CompareRules`, Release, 2026-12-16, 275 days of the owner's data, next 6 hours' forecasts refreshed; `AUTO_REPLAY_BAND=1` gives the owner's battery the 15%/20% band, which
+    the replay had not had before, so the older tables with no band are not comparable; income = exports less imports; the second house's data was **not available locally**, so the Flux row is the owner's data on
+    Flux prices with Kevin's 15 kWh battery, 2.25 kWh floor and 3 kWh target):
+
+    | Run | | Income | Solar lost | Cycles | Imported | Exported | Charged above cheapest |
+    |---|---|---|---|---|---|---|---|
+    | Owner, Intelligent Go, band | before (penalty) | £646.61 | 277.5 kWh | 262 | 5419 kWh | 8931 kWh | 0.0 kWh |
+    | | after (export cap) | £646.77 | 276.9 kWh | 261 | 5402 kWh | 8916 kWh | 0.0 kWh |
+    | Owner's data on Flux, Kevin's battery | before | £908.57 | 1.4 kWh | 248 | 2367 kWh | 6325 kWh | 115.7 kWh |
+    | | after | £909.09 | 1.4 kWh | 252 | 2329 kWh | 6281 kWh | 101.5 kWh |
+
+    **Reading it:** the new rule is worth +£0.16 on Intelligent Go and +£0.52 on Flux over 275 days, which is nothing in income, as it should be: the band is about 1 kWh. What it buys is the owner's
+    rule (the band is free for the house, no price on it, nothing exported on its account). Imports fall by 17 kWh and 38 kWh. Flux gains 4 cycles (the band is used more) and charges 14 kWh less above
+    the cheapest rate. Not replayed: January and February, the car, VPP events, Octoplus sessions, and the second house's own data.
+    A kWh used at 35.6p instead of bought back at 7.6p is worth about 26p, so tonight dips; during the cheap night window importing is the alternative, so the band is not drawn there. The charge is
+    refilled in the night window as before. Only **free slots** dip: a manual zone's slot (`SelfUseOnly`, `ChargeTo`, `ExportTo`) and an owner's boost keep the target as their floor,
+    **and a car-charging slot still only charges or holds** (the battery never feeds the car), so none of those change. The target is rounded up to a 0.1 kWh step like the floor. Where the
+    step rounding leaves no band (floor and target in one step) it is one pass, as before.
   - **VPP.** The plan's export in an event slot takes only what is above the target, as it always did (an event slot is still a free slot with the 112p price). The controller's own
     discharge overlay is unchanged and goes down to the inverter-minimum-based `MinDischargePercent` (default 20), whatever the Auto target.
   - **The controller needed no relaxing.** Nothing in `SetBatteryState` held an Auto zone at its target: the Auto path just sends the plan slot's action (`ToBatteryState`), so a planned dip is
@@ -930,11 +953,13 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
     minimum is under Never below, a forecast miss can drift the battery to 14%, and the guard then imports 14% to 20% at the day rate. `MinDischargePercent` in device settings (`battery`) is
     **not that setting and the planner never reads it**: it is the VPP planner's floor, the default of a discharge boost, and the projection's floor only when there is no Auto zone. Its stored value was not read
     (a device-settings GET can write back, see Functions); it defaults to 20.
-  - Tests: `SoftTargetTests` (17: tonight dips to the floor and no lower, a flat price does not, nothing exports or feeds in below the target even at 60p, exports above the target match the old plan's
-    from 12, 16 and 20 kWh with no dip before the night window, a cheap top-up is still taken, a manual zone keeps the target, a VPP event exports only above it (with a 0.1 kW charger: in an event slot the plan
-    otherwise buys at the peak rate to export), the car, Never below 0 is identical slot for slot, the controller sends self-use and asks for floor 15 / target 20, the guard still charges). Mutation checks:
-    penalty 0 fails the two flat-price tests; the export rule removed (no `availableToGrid`, no below-target ban) fails the 60p, the exports-above-the-target and the VPP tests; the 2.3p penalty fails the
-    exports-above-the-target test. Three older expectations in `DefaultBehaviourTests` changed from "floor == target" to "floor == Never below, `TargetPercent` == target".
+  - Tests: `SoftTargetTests` (25: tonight dips to the floor and no lower, a flat price covers the house from the band down to Never below, nothing exports or feeds in below the target even at 60p,
+    no slot exports more than the hard-target plan on Intelligent Go, Flux and with sun, a capped slot never exports more than its cap or is labelled Export, a manual zone is identical, a cheap
+    top-up is still taken, a VPP event exports only above the target (with a 0.1 kW charger: in an event slot the plan otherwise buys at the peak rate to export), the car, Never below 0 is identical
+    slot for slot, the controller sends self-use and asks for floor 15 / target 20, the guard still charges, and a timing of the two passes). **Mutation checks (2026-12-16):** no cap set in pass 2 fails five
+    (`AboveTheTarget_...`, both Flux no-more-export tests, the sun test, the Intelligent Go test); only the Hold/feed-in-on-surplus filter removed fails the sun test alone; the old per-slot penalty put back
+    (with no cap) fails the two flat-price tests, the Flux no-more-export test and the sun test, but **not** the Flux evening tests, which `4122d49` had already fixed. Three older expectations in
+    `DefaultBehaviourTests` changed from "floor == target" to "floor == Never below, `TargetPercent` == target".
   - **A drawn Auto zone whose target is under 15 now plans with a floor of 15** (the default Never below, applied by the mapper when none is saved; the page caps a saved Never below at the target, so only a
     zone saved before 2026-12-04 or by an older page is affected). The guard already charged under 15 whatever the plan said, so this only makes the plan agree with it; check Kevin's zones before deploying.
   - **Deploy order:** the NetDaemon app, then the website. No DTO changed, so Functions is untouched.
