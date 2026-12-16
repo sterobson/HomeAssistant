@@ -96,11 +96,15 @@ public abstract record SlotRule
 /// not a thin top-up's: the reasons say so, and the controller stops a charge at it.</param>
 /// <param name="RunFromBattery">Between the night's cheap rate and the sun coming up: the battery covers the house to make room
 /// for solar (<see cref="AutoPlanner.WithMorningSelfUse"/>).</param>
+/// <param name="ExportCapKwh">The most this slot may send to the grid in total (2026-12-16): the figure the same plan made with the soft
+/// target as a hard floor sent in it. Set only by the planner itself, on free slots, for the second of the two passes that plan a soft
+/// target's band (<see cref="AutoPlanner.PlanPrepared"/>), so the band covers the house and is never counted on to buy back an export.
+/// Null: no cap, which is every slot the caller hands in.</param>
 public record AutoSlot(DateTimeOffset Start, double Hours, double ImportPence, double ExportPence, double SolarKwh, double LoadKwh,
     bool IsVppExport, bool CarCharging, SlotRule Rule, double BoostKwh = 0, double BoostTotalKwh = 0, double ReserveKwh = 0,
     bool CarPaused = false, bool OctopusDispatch = false, bool CarAbsorbsExport = false, double ExportTrimKw = 0,
     PowerDownWindow? PowerDown = null, double FreeImportKwh = 0, PowerUpWindow? PowerUp = null, double? ChargeCapKwh = null,
-    bool RunFromBattery = false, IReadOnlyList<UsageBoostPart>? BoostParts = null, bool AimCapped = false);
+    bool RunFromBattery = false, IReadOnlyList<UsageBoostPart>? BoostParts = null, bool AimCapped = false, double? ExportCapKwh = null);
 
 /// <param name="SolarMargin">Forecast solar is planned as this share of itself.</param>
 /// <param name="LoadMargin">Forecast use is planned as this share of itself.</param>
@@ -126,9 +130,11 @@ public record AutoSlot(DateTimeOffset Start, double Hours, double ImportPence, d
 /// <param name="FloorKwh">The hard floor: the plan never takes the battery below it (an Auto zone's "Never below", or its target where that is off).</param>
 /// <param name="TargetKwh">
 /// The soft target (an Auto zone's "Target", owner 2026-12-04: "the target is just what it aims for, it is allowed to dip below if there's no
-/// alternative"): the plan aims to stay at or above it. Below it the battery may only cover the house's own use where that beats importing by
-/// more than <see cref="AutoPlanner.BelowTargetPenalty"/> a kWh, and it never exports, feeds in first or feeds the car. 0, or anything at or under
-/// <paramref name="FloorKwh"/>, means there is no band between them and the floor is the target, exactly as before.
+/// alternative"; and 2026-12-16: "Target 20%, but don't bother topping up unless you get below 15%"): the band between it and
+/// <paramref name="FloorKwh"/> is free for covering the house, so the plan does not buy to keep it full. It never exports, feeds in first or
+/// feeds the car from it, and it never exports more than the plan made with the target as a hard floor would
+/// (<see cref="AutoPlanner.PlanPrepared"/>: the band is for the house only). 0, or anything at or under <paramref name="FloorKwh"/>, means
+/// there is no band between them and the floor is the target, exactly as before.
 /// </param>
 /// <param name="LimitThinTopUps">Above the cheapest rate, buy no more than the house needs unless selling it clears
 /// <paramref name="MinArbitrageProfitPence"/> (<see cref="AutoPlanner.WithTopUpCaps"/>).</param>
@@ -195,81 +201,6 @@ public static class AutoPlanner
 
     /// <summary>The stretch after an event ends when power costs less than this share of its price when the event ended (a cheap window), or the sun covers the house.</summary>
     public const double EveningCheapRatio = 0.75;
-
-    /// <summary>
-    /// The least a kWh the battery gives the house from below its target must save for the plan to take it (<see cref="BelowTargetPenalty"/>),
-    /// in pence. A floor for the penalty, for a tariff whose cheapest import is itself tiny.
-    /// </summary>
-    public const double BelowTargetMinPence = 2;
-
-    /// <summary>The penalty is at least this share of the cheapest import in the plan, so it scales with the tariff (Flux's 15.5p night asks for more than Intelligent Go's 7.6p).</summary>
-    public const double BelowTargetCheapestShare = 0.3;
-
-    /// <summary>The penalty is at least this much over the best profit the plan can make by selling a kWh and buying it back (<see cref="BelowTargetPenalty"/>).</summary>
-    public const double BelowTargetMarginPence = 1;
-
-    /// <summary>
-    /// What the plan counts as lost for each kWh it takes from the battery below the target (owner, 2026-12-04: the target is soft, "it is
-    /// allowed to dip below if there's no alternative"). A decision cost only, never in the real cost. Why a penalty and not only a ban
-    /// on exporting below the target: with the band free, the plan would treat it as spare energy, and a dip would pay for itself in
-    /// three ways it must not. (1) On a flat price using charge beats keeping it by the quarter penny <see cref="TerminalPencePerKwh"/>
-    /// leaves, so it would sit at the floor all day. (2) A top-up at the cheapest rate would be skipped for the band. (3) **Selling the
-    /// band by substitution**: a kWh exported at 12p earns 11.4p and costs 8p to buy back at 7.6p, so the plan exported 0.55 kWh more
-    /// from 12 kWh and covered the last half hour before the night window from the band. The penalty is therefore the largest of:
-    /// <see cref="BelowTargetMinPence"/>; <see cref="BelowTargetCheapestShare"/> of the cheapest import (what the battery is next refilled
-    /// at: 2.3p on Intelligent Go, 4.7p on Flux); and the best profit the plan can make by exporting (outside a VPP event, whose
-    /// bonus is the owner's priority and may pay for a dip) and buying back, export x discharge efficiency less cheapest import over
-    /// charge efficiency, plus <see cref="BelowTargetMarginPence"/>: 4.4p on Intelligent Go (3.4 + 1), more on a tariff whose export
-    /// beats its night rate. All far below the gap that justifies a dip: tonight a kWh used at 35.6p instead of bought back at 7.6p
-    /// is worth about 26p, so it dips; against a price that is flat, or one a few pence over the cheapest still to come, it does not.
-    /// <para>
-    /// **The penalty depends on the slot, and only exports at or before it count** (<see cref="BelowTargetPenalties"/>; 2026-12-16). Selling
-    /// the band by substitution means exporting first and covering the house from the band afterwards, so only an export <i>before</i> a dip
-    /// can be paid for by it. An export after the dip comes after the refill, and the band cannot be sold into it. The plan-wide best export
-    /// counted one that lay after: on Flux the next day's 29p peak against the 15.5p night made the penalty 12.25p all evening, so a dip at
-    /// 25.6p (worth about 8p) never happened and the plan imported at the day rate with the band unused. This method returns the penalty at
-    /// the end of the plan, where every export counts: the most any slot's penalty can be.
-    /// </para>
-    /// </summary>
-    public static double BelowTargetPenalty(IReadOnlyList<AutoSlot> slots, AutoBattery battery) =>
-        slots.Count == 0 ? BelowTargetMinPence : BelowTargetPenalties(slots, battery)[^1];
-
-    /// <summary>
-    /// The penalty for each slot (<see cref="BelowTargetPenalty"/>): the largest of <see cref="BelowTargetMinPence"/>,
-    /// <see cref="BelowTargetCheapestShare"/> of the plan's cheapest import, and the best export x discharge efficiency less cheapest import
-    /// over charge efficiency in the non-VPP slots up to and including this one, plus <see cref="BelowTargetMarginPence"/>. The cheapest
-    /// import stays plan-wide: it is what the battery is next refilled at, and a refill may lie beyond the slot. It is made once per plan,
-    /// outside the slot loop. With one export price all through (Intelligent Go's 12p) the value is the same from the first non-VPP slot on.
-    /// </summary>
-    public static double[] BelowTargetPenalties(IReadOnlyList<AutoSlot> slots, AutoBattery battery)
-    {
-        double[] penalties = new double[slots.Count];
-        if (slots.Count == 0)
-        {
-            return penalties;
-        }
-
-        double cheapest = double.MaxValue;
-        for (int i = 0; i < slots.Count; i++)
-        {
-            cheapest = Math.Min(cheapest, slots[i].ImportPence);
-        }
-
-        double least = Math.Max(BelowTargetMinPence, BelowTargetCheapestShare * cheapest);
-        double rebuy = cheapest / battery.ChargeEfficiency;
-        double bestExportMargin = double.MinValue;
-        for (int i = 0; i < slots.Count; i++)
-        {
-            if (!slots[i].IsVppExport)
-            {
-                bestExportMargin = Math.Max(bestExportMargin, (slots[i].ExportPence * battery.DischargeEfficiency) - rebuy);
-            }
-
-            penalties[i] = Math.Max(least, bestExportMargin == double.MinValue ? 0 : bestExportMargin + BelowTargetMarginPence);
-        }
-
-        return penalties;
-    }
 
     /// <summary>Whether the app's planner limits thin top-ups (<see cref="WithTopUpCaps"/>).</summary>
     public static readonly bool LimitThinTopUps = false;
@@ -410,8 +341,53 @@ public static class AutoPlanner
     private static IReadOnlyList<AutoSlot> Prepare(IReadOnlyList<AutoSlot> slots, AutoBattery battery) =>
         WithTopUpCaps(WithVppMargin(slots, battery), battery);
 
+    /// <summary>
+    /// Plans the slots once, or twice where the battery has a soft target's band (owner, 2026-12-16: "Target 20%, but don't bother topping up
+    /// unless you get below 15%"; "no extra exports counting on the band"). The band is free for covering the house, so the plan never buys
+    /// to keep it full; but it must also never be sold by substitution (export more now, cover the house from the band later, buy the band
+    /// back at the night rate), and a price on the band cannot tell that from plain house cover: on a flat 12p export the substitution
+    /// margin is about 4.4p in every slot, so any penalty large enough to stop it also stops the cover (the old per-slot penalty, removed).
+    /// <list type="number">
+    /// <item><b>Pass 1</b>: the target as a hard floor and no band, which is exactly the plan from before the soft target. It is only read
+    /// for what it sends to the grid in each slot.</item>
+    /// <item><b>Pass 2</b>: the floor at Never below and the band free (self-use may draw it, with no price on it), but each free slot may send
+    /// no more to the grid than pass 1 did (<see cref="AutoSlot.ExportCapKwh"/>). The band therefore only ever covers the house, and the
+    /// below-target ban on exporting and feeding in first stays as well. This is the plan returned.</item>
+    /// </list>
+    /// It sits here, under every outer pass (<see cref="WithAimNoHigherCaps"/>, <see cref="WithTopUpCaps"/>, <see cref="VppFirst"/>,
+    /// <see cref="WithVppMargin"/>), so each of them gets the same two passes on the slots it prepared and none has to know about them.
+    /// With no band (Never below off, or no room between it and the target on the planner's 0.1 kWh steps) it is one pass and the plan is
+    /// what it always was. The cost is a second DP, and a pass 1 that skips the reasons.
+    /// </summary>
     private static AutoPlan PlanPrepared(IReadOnlyList<AutoSlot> slots, AutoBattery battery, double socKwh, AutoAction? currentAction,
         TimeZoneInfo? displayZone)
+    {
+        if (!HasBand(battery) || slots.Count == 0)
+        {
+            return PlanCore(slots, battery, socKwh, currentAction, displayZone, explain: true);
+        }
+
+        AutoPlan hard = PlanCore(slots, battery with { FloorKwh = battery.TargetKwh, TargetKwh = 0 }, socKwh, currentAction, displayZone, explain: false);
+        List<AutoSlot> capped = [.. slots];
+        for (int t = 0; t < capped.Count; t++)
+        {
+            // A slot a battery rule or the owner's override fixes is left as it is; only the plan's own choices are capped.
+            if (IsFreeSlot(capped[t]))
+            {
+                capped[t] = capped[t] with { ExportCapKwh = hard.Slots[t].ExportKwh };
+            }
+        }
+
+        return PlanCore(capped, battery, socKwh, currentAction, displayZone, explain: true);
+    }
+
+    /// <summary>Whether the battery has a band between Never below and the target on the planner's 0.1 kWh steps (what <see cref="PlanCore"/> sees).</summary>
+    private static bool HasBand(AutoBattery battery) =>
+        battery.TargetKwh > battery.FloorKwh + 1e-9
+        && Math.Ceiling((battery.TargetKwh / StepKwh) - 1e-9) > Math.Ceiling((battery.FloorKwh / StepKwh) - 1e-9) + 1e-9;
+
+    private static AutoPlan PlanCore(IReadOnlyList<AutoSlot> slots, AutoBattery battery, double socKwh, AutoAction? currentAction,
+        TimeZoneInfo? displayZone, bool explain)
     {
         // The epsilon matters: 20.4 / 0.1 is 203.99999999999997 in doubles, so without it the top step was 20.3 kWh and a full
         // battery (20.4) was clamped to it, its last 0.1 kWh invisible to the plan (a hold looked the same as self-use there).
@@ -445,7 +421,6 @@ public static class AutoPlanner
         // later export, bought it at the first chance rather than the last (2026-12-03, ProfitExportTests). Planned from a floor on a step,
         // there is nothing between, and self-use at the floor is the same as holding there. The walk forward below uses the real floor.
         // The same goes for the soft target (4.08 kWh at 20%): on a step, a battery sitting at it is not "below" it by 0.02 kWh.
-        double[] belowTargetPence = BelowTargetPenalties(slots, battery);
         double steppedTarget = battery.TargetKwh > battery.FloorKwh + 1e-9 ? Math.Ceiling((battery.TargetKwh / StepKwh) - 1e-9) * StepKwh : 0;
         AutoBattery stepped = battery with { FloorKwh = floorLevel * StepKwh, TargetKwh = steppedTarget };
 
@@ -476,7 +451,7 @@ public static class AutoPlanner
                 // An action's outcome doesn't depend on the action before it, so each is simulated once.
                 foreach (AutoAction action in allowed)
                 {
-                    Outcome o = Simulate(slot, stepped, soc, action, rebuyPence, arbitrageOk[t], eveningPence[t], belowTargetPence: belowTargetPence[t]);
+                    Outcome o = Simulate(slot, stepped, soc, action, rebuyPence, arbitrageOk[t], eveningPence[t]);
 
                     // The charge a slot ends on is rarely a whole step. The cost ahead is read between the two steps either side of
                     // it (it is close to a straight line there), not at the nearer one: rounding gave away or took up to half a
@@ -522,7 +497,7 @@ public static class AutoPlanner
         {
             int level = Math.Clamp((int)Math.Round(socNow / StepKwh), 0, levels - 1);
             AutoAction action = Actions[choice[t, level, previous]];
-            Outcome o = Simulate(slots[t], battery, socNow, action, rebuyPence, arbitrageOk[t], eveningPence[t], belowTargetPence: belowTargetPence[t]);
+            Outcome o = Simulate(slots[t], battery, socNow, action, rebuyPence, arbitrageOk[t], eveningPence[t]);
 
             // A "charge" under an "Aim no higher than" cap that buys nothing (the sun alone takes the battery to the cap) is self-use. The
             // DP picks it only to avoid the cost of changing action, but a controller that followed it would force-charge from the grid to
@@ -549,7 +524,8 @@ public static class AutoPlanner
             Outcome o = outcomes[t];
             AutoSlot slot = slots[t];
             planned.Add(new PlannedSlot(slot.Start, slot.Hours, chosen[t], o.SocStart, o.SocEnd, slot.SolarKwh * battery.SolarMargin,
-                slot.LoadKwh * battery.LoadMargin, o.Import, o.Export, o.Clipped, o.CostPence, Explain(slots, outcomes, chosen, t, battery, displayZone ?? TimeZoneInfo.Utc, arbitrageOk, evening),
+                slot.LoadKwh * battery.LoadMargin, o.Import, o.Export, o.Clipped, o.CostPence,
+                explain ? Explain(slots, outcomes, chosen, t, battery, displayZone ?? TimeZoneInfo.Utc, arbitrageOk, evening) : string.Empty,
                 slot.AimCapped ? slot.ChargeCapKwh : null));
         }
 
@@ -1130,10 +1106,32 @@ public static class AutoPlanner
         // Below the soft target the battery never exports or feeds in first (2026-12-04): those send its energy to the grid, and nothing
         // below the target is spare. Only where the plan is free: a battery rule or the owner's override fixes the slot as it always did.
         bool belowTarget = IsFreeSlot(slot) && battery.TargetKwh > battery.FloorKwh + 1e-9 && soc < battery.TargetKwh - 1e-6;
+
+        // The export cap of the second pass over a soft target's band (PlanPrepared). Export is clipped in Simulate, so it is only dropped
+        // here where it could add nothing; hold and feed-in first send the sun's surplus to the grid whatever the battery has room for, so
+        // they are dropped where that alone is more than the cap: otherwise the plan would sell, at the day's export price, sun that the hard
+        // plan stored, and cover the house from the band later (the same substitution, through the sun).
+        bool exportCapped = false;
+        bool surplusOverCap = false;
+        if (slot.ExportCapKwh is { } cap)
+        {
+            double net = (slot.SolarKwh * battery.SolarMargin) - ((slot.LoadKwh * battery.LoadMargin) + slot.ReserveKwh);
+            exportCapped = cap - Math.Max(0, net) < MinBatteryExportKwh;
+            surplusOverCap = Math.Min(Math.Max(0, net), battery.ExportLimitKw * slot.Hours) > cap + ExportCapToleranceKwh;
+        }
+
         AutoAction[] kept = [.. allowed.Where(a => (nearlyFull || a != AutoAction.FeedIn) && (!full || a != AutoAction.Charge)
-            && !(belowTarget && a is AutoAction.Export or AutoAction.FeedIn))];
+            && !(belowTarget && a is AutoAction.Export or AutoAction.FeedIn)
+            && !(exportCapped && a == AutoAction.Export)
+            && !(surplusOverCap && a is AutoAction.Hold or AutoAction.FeedIn))];
         return kept.Length > 0 ? kept : allowed;
     }
+
+    /// <summary>An export that would send the grid less battery energy than this is no export (the same threshold as the "export the battery can't make" penalty).</summary>
+    private const double MinBatteryExportKwh = 0.01;
+
+    /// <summary>Rounding on an export cap: the plan's own figures are doubles, and a plan must not be refused its own export.</summary>
+    private const double ExportCapToleranceKwh = 1e-6;
 
     /// <summary>At or over <see cref="ChargeTaper.FullForChargingPercent"/> of capacity: the battery takes next to nothing, so nothing is bought to charge it.</summary>
     private static bool IsFullForCharging(double soc, AutoBattery battery) =>
@@ -1190,7 +1188,7 @@ public static class AutoPlanner
 
     /// <summary>One slot's energy flows for an action, as the inverter would behave.</summary>
     private static Outcome Simulate(AutoSlot slot, AutoBattery b, double soc, AutoAction action, double rebuyPence, bool arbitrageAllowed = false,
-        double eveningPence = 0, bool withMargins = true, double belowTargetPence = 0)
+        double eveningPence = 0, bool withMargins = true)
     {
         double solar = slot.SolarKwh * (withMargins ? b.SolarMargin : 1);
         double load = (slot.LoadKwh * (withMargins ? b.LoadMargin : 1)) + (withMargins ? slot.ReserveKwh : 0);
@@ -1202,7 +1200,8 @@ public static class AutoPlanner
         // The soft target (2026-12-04). Only a free slot may draw the battery below it, and only to cover the house (self-use): an export
         // takes only what is above the target, as it always took only what was above the floor. A slot a battery rule fixes keeps the
         // target as its floor, so nothing about manual zones changes. With no band (target at or under the floor) the floors are one
-        // floor and nothing below differs.
+        // floor and nothing below differs. The band is free (2026-12-16): nothing is charged for drawing it, and PlanPrepared's export
+        // cap is what stops it being counted on to buy back an export.
         bool band = b.TargetKwh > b.FloorKwh + 1e-9;
         double aboveTarget = band ? b.TargetKwh : b.FloorKwh;
         double useFloor = band && IsFreeSlot(slot) ? b.FloorKwh : aboveTarget;
@@ -1290,6 +1289,12 @@ public static class AutoPlanner
                 // The trim is on the forced export only: solar surplus in the other modes goes out up to the limit.
                 double forcedCap = ForcedExportCapKw(slot, b) * slot.Hours;
                 fromBattery = Math.Min(Math.Min(dischargeMax, availableToGrid), Math.Max(0, forcedCap - net));
+                if (slot.ExportCapKwh is { } exportCap2)
+                {
+                    // The second pass over a band sends no more to the grid than the hard-target plan did in this slot (PlanPrepared).
+                    fromBattery = Math.Min(fromBattery, Math.Max(0, exportCap2 - net));
+                }
+
                 double toGrid = net + fromBattery;
                 if (toGrid >= 0)
                 {
@@ -1359,14 +1364,6 @@ public static class AutoPlanner
 
         // Wear: every kWh taken from the battery costs some of its life.
         decision += fromBattery / b.DischargeEfficiency * b.WearPencePerKwh;
-
-        // Below the soft target each kWh drawn costs BelowTargetPence more, so the plan dips only where that saves more than it (a decision
-        // cost, never in the real cost): the stored energy this slot takes from under the target.
-        if (band && belowTargetPence > 0 && fromBattery > 0)
-        {
-            double socAfter = soc - (fromBattery / b.DischargeEfficiency);
-            decision += Math.Max(0, Math.Min(soc, b.TargetKwh) - socAfter) * belowTargetPence;
-        }
 
         // An export the battery can't make (solar already fills the export limit) only throws away solar the battery
         // could have stored: never choose it over self-use for nothing.

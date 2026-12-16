@@ -108,22 +108,45 @@ public sealed class SoftTargetTests
     }
 
     [TestMethod]
-    public void OnAFlatPrice_ThePlanDoesNotDip()
+    public void OnAFlatPrice_TheHouseIsCoveredFromTheBand_DownToNeverBelow()
     {
-        // Importing is no dearer later, so nothing justifies leaving the target: the quarter penny that favours using charge is far under the penalty.
+        // The owner's rule (2026-12-16): "Target 20%, but don't bother topping up unless you get below 15%". Importing is no dearer later, but
+        // the band is free for the house, so it is used rather than bought: the plan runs the battery down to Never below and imports only
+        // what the battery cannot give. (Before 2026-12-16 a penalty on the band kept a flat price at the target, importing instead.)
         foreach (double start in new[] { 4.5, 6, 10, 20 })
         {
             AutoPlan soft = AutoPlanner.Plan(Flat(), Soft(), start, AutoAction.SelfUse);
-            Lowest(soft).ShouldBeGreaterThanOrEqualTo(Target - 0.05, $"start {start}");
+            AutoPlan hard = AutoPlanner.Plan(Flat(), Hard(), start, AutoAction.SelfUse);
+
+            Lowest(soft).ShouldBeGreaterThanOrEqualTo(Floor - 0.02, $"never below Never below (start {start})");
+            double use = soft.Slots.Sum(s => s.LoadKwh);
+            double covered = Math.Max(0, start - Floor) * 0.95;
+            soft.Slots.Sum(s => s.ImportKwh).ShouldBe(Math.Max(0, use - covered), 0.25, $"only what the battery cannot give is bought (start {start})");
+            if (start < 10)
+            {
+                Lowest(soft).ShouldBe(Floor, 0.05, $"the band is used (start {start})");
+            }
+
+            double bandUsed = hard.Slots.Sum(s => s.ImportKwh) - soft.Slots.Sum(s => s.ImportKwh);
+            if (start < 10)
+            {
+                bandUsed.ShouldBeGreaterThan(0.5, $"less is imported than with the target as the floor (start {start})");
+            }
+
+            soft.Slots.Where(s => s.Action == AutoAction.Charge).ShouldBeEmpty($"nothing is bought just to store it (start {start})");
         }
     }
 
     [TestMethod]
-    public void ABatteryAlreadyUnderTheTarget_OnAFlatPrice_IsNotDrawnFurther()
+    public void ABatteryAlreadyUnderTheTarget_OnAFlatPrice_IsDrawnDownToNeverBelow_AndNotBought_Back()
     {
+        // 17% on a flat price: the band covers the house to 15% and the plan does not top it up (the controller's own guard would only
+        // charge under Never below).
         AutoPlan soft = AutoPlanner.Plan(Flat(), Soft(), 3.5, AutoAction.SelfUse);
 
-        Lowest(soft).ShouldBeGreaterThanOrEqualTo(3.5 - 0.05);
+        Lowest(soft).ShouldBe(Floor, 0.05);
+        soft.Slots.Where(s => s.Action == AutoAction.Charge).ShouldBeEmpty();
+        soft.Slots.Take(2).Min(s => s.SocEndKwh).ShouldBeLessThan(3.5 - 0.3, "it draws the band at once");
     }
 
     [TestMethod]
@@ -172,6 +195,7 @@ public sealed class SoftTargetTests
             AutoPlan hard = AutoPlanner.Plan(slots, Hard(), start, AutoAction.SelfUse);
 
             soft.Slots.Sum(s => s.ExportKwh).ShouldBe(hard.Slots.Sum(s => s.ExportKwh), 0.15, $"start {start}");
+            AssertNoSlotExportsMore(soft, hard);
             soft.Slots.Where(s => s.Start < Start.AddHours(5.5)).Min(s => s.SocEndKwh).ShouldBeGreaterThanOrEqualTo(Target - 0.1, $"no dip before the night window (start {start})");
         }
     }
@@ -237,50 +261,6 @@ public sealed class SoftTargetTests
     }
 
     [TestMethod]
-    public void ThePenalty_ScalesWithTheTariff()
-    {
-        // Intelligent Go: 12p export x 0.95 less 7.6p / 0.95 is a 3.4p profit from selling and buying back, so the penalty is 4.4p.
-        AutoPlanner.BelowTargetPenalty(Tonight(), Soft()).ShouldBe(4.4, 0.001, "over the profit of selling the band's neighbour and buying it back");
-
-        // A 15.5p night with the same 12p export: nothing to make by exporting, so 30% of the cheapest import.
-        AutoPlanner.BelowTargetPenalty(Tonight().Select(s => s with { ImportPence = 15.5 + (s.ImportPence > 30 ? 20 : 0) }).ToList(), Soft())
-            .ShouldBe(15.5 * AutoPlanner.BelowTargetCheapestShare, 0.001, "Flux's 15.5p night asks for more");
-
-        // A 30p export (Flux's peak) against the 15.5p night: a 12.2p profit, so the penalty follows it.
-        AutoPlanner.BelowTargetPenalty(Tonight(export: 30).Select(s => s with { ImportPence = 15.5 + (s.ImportPence > 30 ? 20 : 0) }).ToList(), Soft())
-            .ShouldBe((30 * 0.95) - (15.5 / 0.95) + AutoPlanner.BelowTargetMarginPence, 0.001);
-
-        // A VPP event's bonus is not counted: it may pay for a dip.
-        AutoPlanner.BelowTargetPenalty(Tonight().Select(s => s with { ExportPence = 112, IsVppExport = true }).ToList(), Soft())
-            .ShouldBe(AutoPlanner.BelowTargetCheapestShare * 7.6, 0.001);
-    }
-
-    [TestMethod]
-    public void ThePenalty_CountsOnlyExportsAtOrBeforeTheSlot()
-    {
-        // Flux: the 29p peak export comes at 16:00 tomorrow, after tonight's slots, so tonight's penalty has only the 10.6p export to go on.
-        List<AutoSlot> slots = FluxFrom(Flux19, 48);
-        double[] penalties = AutoPlanner.BelowTargetPenalties(slots, FluxSoft());
-        double cheapest = 15.5;
-        double evening = Math.Max(AutoPlanner.BelowTargetCheapestShare * cheapest, (10.6377 * 0.95) - (cheapest / 0.95) + AutoPlanner.BelowTargetMarginPence);
-
-        penalties[0].ShouldBe(evening, 0.001, "19:00 tonight: only the 10.6p evening export is behind it");
-        penalties[0].ShouldBeLessThan(10, "a dip at 25.6p saves about 8p over the 15.5p night, more than this");
-        penalties[^1].ShouldBe((29.0119 * 0.95) - (cheapest / 0.95) + AutoPlanner.BelowTargetMarginPence, 0.001, "by tomorrow's peak every export counts");
-        penalties[^1].ShouldBe(AutoPlanner.BelowTargetPenalty(slots, FluxSoft()), 0.0001, "the plan-wide figure is the last slot's");
-        penalties.Zip(penalties.Skip(1)).ShouldAllBe(p => p.Second >= p.First - 1e-9, "only more exports join, so it never falls");
-    }
-
-    [TestMethod]
-    public void OnIntelligentGo_ThePenaltyIsTheSameInEverySlot()
-    {
-        // One export price all through: the best export before any slot is the same one, so the owner's plans do not move.
-        double[] penalties = AutoPlanner.BelowTargetPenalties(Tonight(), Soft());
-
-        penalties.ShouldAllBe(p => Math.Abs(p - 4.4) < 0.001);
-    }
-
-    [TestMethod]
     public void OnFlux_FromTheTarget_ThePlanUsesTheBandThroughTheEveningRatherThanBuyAt256p()
     {
         AutoPlan plan = AutoPlanner.Plan(FluxFrom(Flux19, 48), FluxSoft(), 15 * 0.20, AutoAction.SelfUse);
@@ -311,17 +291,141 @@ public sealed class SoftTargetTests
     }
 
     [TestMethod]
-    public void OnFlux_FarAboveTheTargetAtThePeak_TheSameEnergyIsExportedAsWithTheBandOff()
+    public void OnFlux_FarAboveTheTargetAtThePeak_NoSlotExportsMoreThanWithTheBandOff()
     {
-        // 60% at 15:00: the 29p peak (16:00-19:00) sells what is above the target and no more. The band is not sold by substitution.
+        // 60% at 15:00: the 29p peak (16:00-19:00) sells what is above the target. The band is not sold by substitution: no slot exports more
+        // than the hard-target plan does (it may export less, as the band now carries the house after the peak where the hard plan could not).
         List<AutoSlot> slots = FluxFrom(Flux15, 48);
         AutoPlan soft = AutoPlanner.Plan(slots, FluxSoft(), 15 * 0.60, AutoAction.SelfUse);
         AutoPlan hard = AutoPlanner.Plan(slots, FluxHard(), 15 * 0.60, AutoAction.SelfUse);
 
-        double SoftPeak(AutoPlan p) => p.Slots.Where(s => s.Start >= Flux15.AddHours(1) && s.Start < Flux15.AddHours(4)).Sum(s => s.ExportKwh);
-        SoftPeak(soft).ShouldBe(SoftPeak(hard), 0.15, "the same export at the peak");
-        soft.Slots.Where(s => s.Start < Flux15.AddHours(4)).Min(s => s.SocEndKwh).ShouldBeGreaterThanOrEqualTo((15 * 0.20) - 0.1, "no dip until the peak is over");
+        AssertNoSlotExportsMore(soft, hard, 15 * 0.20);
+        soft.Slots.Where(s => s.Start < Flux15.AddHours(3.5)).Min(s => s.SocEndKwh).ShouldBeGreaterThanOrEqualTo((15 * 0.20) - 0.1, "no dip until the last export at the peak is over (after it the band carries the peak's house use)");
         soft.Slots.Min(s => s.SocEndKwh).ShouldBeGreaterThanOrEqualTo((15 * 0.15) - 0.02);
+        soft.Slots.Where(s => s.Start >= Flux15.AddHours(1) && s.Start < Flux15.AddHours(4)).Sum(s => s.ExportKwh).ShouldBeGreaterThan(3, "the peak is still sold from what is above the target");
+    }
+
+    /// <summary>The substitution check: every slot sends no more to the grid than the plan with the target as a hard floor, and the band only ever covers the house.</summary>
+    private static void AssertNoSlotExportsMore(AutoPlan soft, AutoPlan hard, double target = Target)
+    {
+        for (int i = 0; i < soft.Slots.Count; i++)
+        {
+            soft.Slots[i].ExportKwh.ShouldBeLessThanOrEqualTo(hard.Slots[i].ExportKwh + 1e-6, $"slot {i} ({soft.Slots[i].Start:HH:mm})");
+        }
+
+        soft.Slots.Where(s => s.SocStartKwh < target - 0.05 || s.SocEndKwh < target - 0.05)
+            .ShouldAllBe(s => s.ExportKwh < 0.01 && s.Action != AutoAction.Export && s.Action != AutoAction.FeedIn, "nothing is exported from or below the band");
+        soft.Slots.Where(s => s.Action == AutoAction.Export).ShouldAllBe(s => s.ExportKwh >= 0.01 - 1e-6, "a slot with no export to make is never labelled Export");
+    }
+
+    [TestMethod]
+    public void OnIntelligentGo_NoSlotExportsMoreThanWithTheBandOff_FromAnyStartingCharge()
+    {
+        // 12p out, 7.6p back in at night: exporting more now and covering the last of the evening from the band is worth about 3.4p a kWh to a
+        // plan that may count on the band. It must not: every slot's export is at most the hard-target plan's, and the band covers the house only.
+        List<AutoSlot> slots = Tonight().Skip(2).ToList();
+        foreach (double start in new[] { 4.5, 6, 8, 10, 12, 16, 20 })
+        {
+            AutoPlan soft = AutoPlanner.Plan(slots, Soft(), start, AutoAction.SelfUse);
+            AutoPlan hard = AutoPlanner.Plan(slots, Hard(), start, AutoAction.SelfUse);
+
+            AssertNoSlotExportsMore(soft, hard);
+            Lowest(soft).ShouldBeGreaterThanOrEqualTo(Floor - 0.02, $"never below Never below (start {start})");
+        }
+    }
+
+    [TestMethod]
+    public void OnFlux_NoSlotExportsMoreThanWithTheBandOff_FromAnyStartingCharge()
+    {
+        foreach (double percent in new[] { 0.17, 0.20, 0.25, 0.40, 0.60, 0.90 })
+        {
+            List<AutoSlot> slots = FluxFrom(Flux15, 48);
+            AssertNoSlotExportsMore(AutoPlanner.Plan(slots, FluxSoft(), 15 * percent, AutoAction.SelfUse),
+                AutoPlanner.Plan(slots, FluxHard(), 15 * percent, AutoAction.SelfUse), 15 * 0.20);
+        }
+    }
+
+    [TestMethod]
+    public void WithSun_NoSlotExportsMoreThanWithTheBandOff_TheSunIsNotSoldToCoverTheHouseFromTheBand()
+    {
+        // Through the sun: a Hold on a surplus sells it at the day's export price where the hard plan stored it, and the band would then
+        // cover the house later. The cap is on the slot's whole export, so that is not available either.
+        DateTimeOffset nine = new(2026, 12, 4, 9, 0, 0, TimeSpan.Zero);
+        List<AutoSlot> slots = Enumerable.Range(0, 40).Select(i =>
+        {
+            DateTimeOffset at = nine.AddMinutes(30 * i);
+            double sun = at.Hour is >= 10 and < 15 ? 0.9 : 0;
+            bool night = at.TimeOfDay >= new TimeSpan(23, 30, 0) || at.TimeOfDay < new TimeSpan(5, 30, 0);
+            return new AutoSlot(at, 0.5, night ? 7.6 : 35.6, 12, sun, 0.3, false, false, new SlotRule.Free());
+        }).ToList();
+
+        foreach (double start in new[] { 4.5, 6, 9, 14 })
+        {
+            AssertNoSlotExportsMore(AutoPlanner.Plan(slots, Soft(), start, AutoAction.SelfUse), AutoPlanner.Plan(slots, Hard(), start, AutoAction.SelfUse));
+        }
+    }
+
+    [TestMethod]
+    public void ASlotWithAnExportCap_NeverExportsMoreThanTheCap_AndIsNeverLabelledExportWithNone()
+    {
+        // The mechanism on its own (no band, so the caps given are the caps used): 60p export would empty the battery in the first slots.
+        List<AutoSlot> slots = Tonight(halfHours: 6, export: 60).Select((s, i) => s with { ExportCapKwh = i switch { 0 => 0.0, 1 => 0.5, _ => (double?)null } }).ToList();
+        AutoPlan plan = AutoPlanner.Plan(slots, Hard(), 18, AutoAction.SelfUse);
+
+        plan.Slots[0].ExportKwh.ShouldBe(0, 1e-9);
+        plan.Slots[0].Action.ShouldNotBe(AutoAction.Export);
+        plan.Slots[1].ExportKwh.ShouldBeLessThanOrEqualTo(0.5 + 1e-6);
+        plan.Slots.Skip(2).Sum(s => s.ExportKwh).ShouldBeGreaterThan(1, "an uncapped slot still exports");
+    }
+
+    [TestMethod]
+    public void TheSecondPassOnlyCapsFreeSlots_AManualExportZoneIsUntouched()
+    {
+        // An export zone is fixed by its rule: the soft plan exports exactly as the hard one does there.
+        List<AutoSlot> slots = Tonight(halfHours: 8, rule: new SlotRule.ExportTo(Target));
+        AutoPlan soft = AutoPlanner.Plan(slots, Soft(), 12, AutoAction.SelfUse);
+        AutoPlan hard = AutoPlanner.Plan(slots, Hard(), 12, AutoAction.SelfUse);
+
+        soft.Slots.Select(s => (s.Action, Math.Round(s.SocEndKwh, 3), Math.Round(s.ExportKwh, 3)))
+            .ShouldBe(hard.Slots.Select(s => (s.Action, Math.Round(s.SocEndKwh, 3), Math.Round(s.ExportKwh, 3))));
+    }
+
+    [TestMethod]
+    public void AProjectionOfAWeek_WithTheBand_PlansTwice_AndStillFinishesInGoodTime()
+    {
+        // The two passes cost a second DP, and "aim no higher than" plans up to 7 times with each pass doubled. Prints the time of a
+        // 360-slot plan with and without the band, and with the aim level on (run in Release for a real figure).
+        List<AutoSlot> slots = Enumerable.Range(0, 360).Select(i =>
+        {
+            DateTimeOffset at = Start.AddMinutes(30 * i);
+            bool night = at.TimeOfDay >= new TimeSpan(23, 30, 0) || at.TimeOfDay < new TimeSpan(5, 30, 0);
+            double sun = at.Hour is >= 9 and < 15 ? 0.8 : 0;
+            return new AutoSlot(at, 0.5, night ? 7.6 : 35.6, 12, sun, 0.4, false, false, new SlotRule.Free());
+        }).ToList();
+
+        double Time(AutoBattery battery)
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                AutoPlanner.Plan(slots, battery, 10, AutoAction.SelfUse);   // warm up, so the JIT is done
+            }
+
+            System.Diagnostics.Stopwatch watch = System.Diagnostics.Stopwatch.StartNew();
+            for (int i = 0; i < 8; i++)
+            {
+                AutoPlanner.Plan(slots, battery, 10, AutoAction.SelfUse);
+            }
+
+            return watch.Elapsed.TotalMilliseconds / 8;
+        }
+
+        double hardMs = Time(Hard());
+        double softMs = Time(Soft());
+        double hardAimMs = Time(Hard() with { MaxKwh = Capacity * 0.95 });
+        double softAimMs = Time(Soft() with { MaxKwh = Capacity * 0.95 });
+        Console.WriteLine($"TIMING 360 slots: no band {hardMs:F0} ms, band {softMs:F0} ms; with aim no higher than 95%: no band {hardAimMs:F0} ms, band {softAimMs:F0} ms");
+        softMs.ShouldBeLessThan((hardMs * 6) + 500, "two passes, not an explosion");
+        softAimMs.ShouldBeLessThan((hardAimMs * 6) + 2000, "two passes in each of the aim passes");
     }
 
     // Octopus Flux: import 15.5p 02:00-05:00, 35.8p 16:00-19:00, 25.6271p otherwise; export 4.5162p at night, 29.0119p at the peak, 10.6377p otherwise.
