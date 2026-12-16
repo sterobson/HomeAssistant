@@ -21,7 +21,14 @@ namespace HomeAssistant.Tests;
 public sealed class AutoReplay
 {
     /// <summary>AUTO_REPLAY_SOLAR_MARGIN and AUTO_REPLAY_LOAD_MARGIN override the planner's margins, to compare.</summary>
-    private static readonly AutoBattery Battery = new(20.4, 4.08, 5, 8, 3.68,
+    /// <summary>
+    /// AUTO_REPLAY_BAND=1 gives the owner's battery the soft target's band (Never below 15%, target 20%), as an Auto zone with the defaults
+    /// has it (2026-12-16); without it the target is the floor, as the replay always had it.
+    /// </summary>
+    private static readonly bool Band = Environment.GetEnvironmentVariable("AUTO_REPLAY_BAND") == "1";
+
+    private static readonly AutoBattery Battery = new(20.4, Band ? 20.4 * 0.15 : 4.08, 5, 8, 3.68,
+        TargetKwh: Band ? 4.08 : 0,
         SolarMargin: Setting("AUTO_REPLAY_SOLAR_MARGIN", AutoPlanner.SolarMargin),
         LoadMargin: Setting("AUTO_REPLAY_LOAD_MARGIN", AutoPlanner.LoadMargin),
         NoArbitrageAllDay: Environment.GetEnvironmentVariable("AUTO_REPLAY_NO_ARBITRAGE_ALL_DAY") == "1",
