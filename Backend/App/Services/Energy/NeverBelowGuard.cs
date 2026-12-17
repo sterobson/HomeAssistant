@@ -55,6 +55,16 @@ internal static class NeverBelowGuard
         maxPercent >= 100 || maxPercent <= Math.Max(floorPercent, softTargetPercent ?? floorPercent) ? null : maxPercent;
 
     /// <summary>
+    /// Whether a battery covering the house should be stopped because it is down to <paramref name="neverBelowPercent"/> (2026-12-17): from the
+    /// moment it is there, and, once stopped, until it is <see cref="BatteryControlService.HysteresisPercent"/> above it, so a reading that
+    /// creeps back up a point does not start it again. A level of 0 or less switches it off.
+    /// </summary>
+    internal static bool ShouldHoldAtLevel(double chargePercent, int neverBelowPercent, bool alreadyHolding) =>
+        neverBelowPercent > 0 && (alreadyHolding
+            ? chargePercent < neverBelowPercent + BatteryControlService.HysteresisPercent
+            : chargePercent <= neverBelowPercent);
+
+    /// <summary>
     /// Whether the guard wants the battery charged now. It starts when the charge is below <paramref name="neverBelowPercent"/> and, once
     /// charging, carries on until the charge reaches <see cref="RecoverToPercent"/>. A level of 0 or less switches it off.
     /// </summary>

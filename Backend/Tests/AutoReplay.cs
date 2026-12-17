@@ -1,4 +1,5 @@
 using HomeAssistant.Services.Energy.Auto;
+using Shouldly;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -278,9 +279,12 @@ public sealed class AutoReplay
     /// <param name="MaxPercent">"Aim no higher than" (2026-12-14), as a percentage of the capacity; 100 is no limit.</param>
     private sealed record Variant(string Name, bool LimitTopUps, bool MorningSelfUse, bool HoldTakesSun = false, int MaxPercent = 100);
 
+    private static readonly bool KeepForHouse = Environment.GetEnvironmentVariable("AUTO_REPLAY_KEEP") != "0";
+
     private sealed class VariantResult
     {
-        public double Cost, Import, Export, Clipped, Discharged, DearCharge, SocEnd;
+        public double Cost, Import, Export, Clipped, Discharged, DearCharge, SocEnd, Peak, EveningImport;
+        public int FullDays, FullDaysOnSunAlone, OverDays, OverDaysOnSunAlone;
         public List<(DateOnly Date, double Cost, double Solar)> Days = [];
     }
 
@@ -302,6 +306,8 @@ public sealed class AutoReplay
         }
 
         bool flux = tariff == "flux";
+        // Not something the app does: the sun is refused above the level (exported instead), to see what a hard limit would cost.
+        bool refuseSun = Environment.GetEnvironmentVariable("AUTO_REPLAY_REFUSE_SUN") == "1";
         AutoBattery battery = Environment.GetEnvironmentVariable("AUTO_REPLAY_BATTERY") == "kevin"
             ? new AutoBattery(15, 2.25, 5, 8, 7.6, TargetKwh: 3)
             : Battery;
@@ -317,7 +323,7 @@ public sealed class AutoReplay
         // percentages, default 100,95; the first is the one the others are compared with.
         Variant[] variants = Environment.GetEnvironmentVariable("AUTO_REPLAY_AIM") == "1"
             ? [.. (Environment.GetEnvironmentVariable("AUTO_REPLAY_AIM_LEVELS") ?? "100,95").Split(',')
-                .Select(level => new Variant($"aim no higher than {level.Trim()}%", false, false, false, int.Parse(level.Trim())))]
+                .Select(level => new Variant($"aim no higher than {level.Trim()}%", false, Environment.GetEnvironmentVariable("AUTO_REPLAY_MORNING") == "1", false, int.Parse(level.Trim())))]
             :
             [
                 new("off", false, false), new("no thin top-ups", true, false), new("morning self-use", false, true), new("both", true, true),
@@ -334,6 +340,7 @@ public sealed class AutoReplay
             foreach (Day day in days)
             {
                 double cost = 0;
+                double gridCharge = 0;
                 for (int half = 0; half < 48; half++)
                 {
                     DateTimeOffset at = new DateTimeOffset(day.Date.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero).AddMinutes(30 * half);
@@ -350,19 +357,45 @@ public sealed class AutoReplay
                     PlannedSlot? firstPlanned = AutoPlanner.Plan(planned, b, soc, last).First;
                     last = firstPlanned?.Action ?? AutoAction.SelfUse;
 
-                    AutoSlot first = AutoPlanner.WithTopUpCaps(planned, b)[0];
+                    AutoSlot first = AutoPlanner.WithTopUpCaps(AutoPlanner.WithHouseReserve(planned, b), b)[0];
+                    total.Peak = half == 0 ? soc : Math.Max(total.Peak, soc);
 
                     // The controller stops a charge at the level the plan gave its slot ("Aim no higher than").
                     double? aimCap = firstPlanned?.AimCapKwh;
                     double? chargeCap = aimCap == null ? first.ChargeCapKwh : Math.Min(aimCap.Value, first.ChargeCapKwh ?? double.MaxValue);
                     AutoSlot actual = Priced(SlotAt(byDate, at, Knowledge.Actual, at, new SlotRule.Free()), flux)
-                        with { ChargeCapKwh = chargeCap, RunFromBattery = first.RunFromBattery };
+                        with { ChargeCapKwh = chargeCap, RunFromBattery = first.RunFromBattery, KeepForHouseKwh = KeepForHouse ? first.KeepForHouseKwh : 0 };
                     AutoAction carriedOut = variant.HoldTakesSun && last == AutoAction.Hold && actual.SolarKwh > actual.LoadKwh ? AutoAction.SelfUse : last;
                     (AutoAction action, double socEnd, double import, double export, double clipped, double pence) =
                         AutoPlanner.Execute(actual, b, soc, carriedOut);
+                    double ceiling = Math.Max(b.MaxKwh, soc);
+                    if (refuseSun && b.MaxKwh > 0 && socEnd > ceiling + 1e-6)
+                    {
+                        // Full to the level part-way through the half hour: the rest of it is a hold, with the sun going to the grid.
+                        double part = (ceiling - soc) / (socEnd - soc);
+                        (_, double heldEnd, double heldImport, double heldExport, double heldClipped, double heldPence) =
+                            AutoPlanner.Execute(actual with { RunFromBattery = false }, b, soc, AutoAction.Hold);
+                        heldEnd.ShouldBe(soc, 1e-6);
+                        socEnd = ceiling;
+                        import = (import * part) + (heldImport * (1 - part));
+                        export = (export * part) + (heldExport * (1 - part));
+                        clipped = (clipped * part) + (heldClipped * (1 - part));
+                        pence = (pence * part) + (heldPence * (1 - part));
+                    }
+
+                    if (action == AutoAction.Charge)
+                    {
+                        gridCharge += Math.Max(0, socEnd - soc);
+                    }
+
                     if (action == AutoAction.Charge && actual.ImportPence > (flux ? 16 : 8))
                     {
                         total.DearCharge += Math.Max(0, socEnd - soc);
+                    }
+
+                    if (half is >= 38 or < 4)
+                    {
+                        total.EveningImport += import;
                     }
 
                     total.Import += import;
@@ -371,6 +404,18 @@ public sealed class AutoReplay
                     total.Discharged += Math.Max(0, soc - socEnd);
                     cost += pence;
                     soc = socEnd;
+                }
+
+                if (total.Peak > b.CapacityKwh * 0.985)
+                {
+                    total.FullDays++;
+                    total.FullDaysOnSunAlone += gridCharge < 0.1 ? 1 : 0;
+                }
+
+                if (b.MaxKwh > 0 && total.Peak > b.MaxKwh + 0.15)
+                {
+                    total.OverDays++;
+                    total.OverDaysOnSunAlone += gridCharge < 0.1 ? 1 : 0;
                 }
 
                 total.Cost += cost;
@@ -394,7 +439,7 @@ public sealed class AutoReplay
                 (results[0].Days.Where(which).Sum(d => d.Cost) - r.Days.Where(which).Sum(d => d.Cost)) / 100;
             Console.WriteLine($"RESULT | {variants[v].Name,-38} | income £{-r.Cost / 100,8:F2} | vs off £{(results[0].Cost - r.Cost) / 100,6:F2} " +
                 $"(sunny {Gain(d => d.Solar > sunny),6:F2}, dull {Gain(d => d.Solar < dull),6:F2}, cold {Gain(d => d.Date.Month >= 11 || d.Date.Month < 3 || (d.Date.Month == 3 && d.Date.Day <= 15)),6:F2}, December {Gain(d => d.Date.Month == 12),6:F2}) " +
-                $"| solar lost {r.Clipped,6:F1} | cycles {r.Discharged / battery.CapacityKwh,4:F0} | import {r.Import,6:F0} export {r.Export,6:F0} | charged above cheapest {r.DearCharge,6:F1} kWh | left at end {r.SocEnd,4:F1} kWh");
+                $"| solar lost {r.Clipped,6:F1} | cycles {r.Discharged / battery.CapacityKwh,4:F0} | import {r.Import,6:F0} export {r.Export,6:F0} | charged above cheapest {r.DearCharge,6:F1} kWh | left at end {r.SocEnd,4:F1} kWh | 19:00-02:00 import {r.EveningImport,5:F0} | days full {r.FullDays} ({r.FullDaysOnSunAlone} with no grid charge) | over the level {r.OverDays} ({r.OverDaysOnSunAlone} with no grid charge)");
         }
     }
 

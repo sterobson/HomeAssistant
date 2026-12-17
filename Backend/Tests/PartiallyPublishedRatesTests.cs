@@ -186,7 +186,8 @@ public sealed class PartiallyPublishedRatesTests
         {
             double total = day.Sum(x => x.Planned.SocEndKwh - x.Planned.SocStartKwh);
             double atNightRate = day.Where(x => Math.Abs(x.Slot.ImportPence - Night) < 0.01).Sum(x => x.Planned.SocEndKwh - x.Planned.SocStartKwh);
-            atNightRate.ShouldBeGreaterThan(total * 0.9, $"on {day.Key:yyyy-MM-dd}");
+            // 0.85, not 0.9, since 2026-12-17: less is sold at the peak, so less is bought overnight and the same top-up is a bigger share.
+            atNightRate.ShouldBeGreaterThan(total * 0.85, $"on {day.Key:yyyy-MM-dd}");
             nights++;
         }
 

@@ -302,7 +302,9 @@ public sealed class SoftTargetTests
         AssertNoSlotExportsMore(soft, hard, 15 * 0.20);
         soft.Slots.Where(s => s.Start < Flux15.AddHours(3.5)).Min(s => s.SocEndKwh).ShouldBeGreaterThanOrEqualTo((15 * 0.20) - 0.1, "no dip until the last export at the peak is over (after it the band carries the peak's house use)");
         soft.Slots.Min(s => s.SocEndKwh).ShouldBeGreaterThanOrEqualTo((15 * 0.15) - 0.02);
-        soft.Slots.Where(s => s.Start >= Flux15.AddHours(1) && s.Start < Flux15.AddHours(4)).Sum(s => s.ExportKwh).ShouldBeGreaterThan(3, "the peak is still sold from what is above the target");
+        // Until 2026-12-17 the peak sold everything above the target (over 3 kWh). The house needs all of it before the night rate at 02:00, so now
+        // none of it is sold (HouseReserveTests).
+        soft.Slots.Where(s => s.Start < Flux15.AddHours(11)).Sum(s => s.ExportKwh).ShouldBe(0, 0.01, "what the house needs until 02:00 is not sold at the peak");
     }
 
     /// <summary>The substitution check: every slot sends no more to the grid than the plan with the target as a hard floor, and the band only ever covers the house.</summary>

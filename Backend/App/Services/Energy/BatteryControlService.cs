@@ -177,6 +177,9 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
     /// <summary>A planned Auto charge is being held at "Aim no higher than" (<see cref="AimNoHigherGuard"/>).</summary>
     private bool _aimHolding;
 
+    /// <summary>The battery is being stopped at its Never below level, so self-use does not take it under (<see cref="NeverBelowGuard.ShouldHoldAtLevel"/>).</summary>
+    private bool _neverBelowHolding;
+
     private IDisposable? _feedInWake;
 
     /// <summary>Feed-in priority is not entered again before this: the house outgrew the sun while it was on (<see cref="FeedInGate"/>).</summary>
@@ -1010,6 +1013,22 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
                 {
                     _aimHolding = false;
                 }
+
+                // At Never below the plan has the battery stop and the house use the grid, but it calls that self-use, and an inverter whose own
+                // minimum is lower carries on discharging in self-use: it went to 14%, and the guard below bought it back up to 20% at the
+                // day rate (2026-12-17). So it is stopped there. Not while the sun covers the house: that is how it charges again.
+                _neverBelowHolding = autoSlot is { Action: AutoAction.SelfUse }
+                    && autoSlot.SolarKwh < autoSlot.LoadKwh
+                    && NeverBelowGuard.ShouldHoldAtLevel(homeBatteryChargePct.Value, activeZone!.NeverBelowPercent, _neverBelowHolding);
+                if (_neverBelowHolding)
+                {
+                    autoSlot = autoSlot! with
+                    {
+                        Action = AutoAction.Hold,
+                        Reason = $"Holding at {homeBatteryChargePct.Value:F0}%: the battery is down to its Never below {activeZone!.NeverBelowPercent}%, so the house uses the grid",
+                    };
+                    desiredHomeBatteryState = ToBatteryState(AutoAction.Hold, isCarCharging);
+                }
             }
 
             // "Never below" (owner, 2026-12-04): an Auto zone imports to charge the battery whenever its charge falls under the zone's level,
@@ -1043,6 +1062,7 @@ internal class BatteryControlService : IInverterHealthSource, IPriceHealthSource
             else if (!isAuto)
             {
                 _neverBelowCharging = false;
+                _neverBelowHolding = false;
             }
 
             // In a joined Power Down nothing is bought that need not be: a charge from a rule or an older plan waits, unless the battery

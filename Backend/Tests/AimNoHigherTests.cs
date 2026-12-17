@@ -82,16 +82,18 @@ public sealed class AimNoHigherTests
     }
 
     [TestMethod]
-    public void WhenTheForecastSunAloneTakesItOverTheLevel_NothingIsChanged()
+    public void WhenTheSunAloneTakesItOverTheLevel_TheBatteryIsUsedBeforehand_RatherThanHeldFull()
     {
-        // Full already, with far more sun than the house can use: there is no import to cut.
+        // Full already, with far more sun than the house can use: there is no import to cut and the day still goes over the level, but a battery
+        // held full all night (as it was until 2026-12-17, importing for the house meanwhile) has no room for any of the sun.
         List<AutoSlot> blazing = Day(i => i is >= 16 and < 30 ? 3.0 : 0, _ => 0.4);
         AutoPlan without = AutoPlanner.Plan(blazing, Battery, 20.4);
         AutoPlan with = AutoPlanner.Plan(blazing, Aiming, 20.4);
 
         Peak(with).ShouldBeGreaterThan(Level95);
-        with.Slots.Select(s => (s.Action, s.SocEndKwh, s.ImportKwh, s.ExportKwh, s.ClippedKwh))
-            .ShouldBe(without.Slots.Select(s => (s.Action, s.SocEndKwh, s.ImportKwh, s.ExportKwh, s.ClippedKwh)));
+        with.Slots[15].SocEndKwh.ShouldBeLessThan(without.Slots[15].SocEndKwh - 2, "more room when the sun comes up");
+        with.Slots.Take(16).Sum(s => s.ImportKwh).ShouldBeLessThan(without.Slots.Take(16).Sum(s => s.ImportKwh));
+        with.Slots.Sum(s => s.ClippedKwh).ShouldBeLessThanOrEqualTo(without.Slots.Sum(s => s.ClippedKwh) + 1e-6);
     }
 
     [TestMethod]
