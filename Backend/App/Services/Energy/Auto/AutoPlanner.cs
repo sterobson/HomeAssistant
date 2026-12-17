@@ -107,12 +107,13 @@ public abstract record SlotRule
 /// 2026-12-17: the plan's line "should not go above the 97%"). Past it the sun goes to the grid. Set only by the planner. Null: the battery's capacity.</param>
 /// <param name="BandClosed">The house may not plan on the charge between Never below and the target here: the slot comes after the next cheap rate,
 /// which can be used to avoid it (<see cref="AutoPlanner.PlanPrepared"/>). Set only by the planner.</param>
+/// <param name="FillToTarget">The cheap rate: a battery under its target is charged back up to it here. Set only by the planner.</param>
 public record AutoSlot(DateTimeOffset Start, double Hours, double ImportPence, double ExportPence, double SolarKwh, double LoadKwh,
     bool IsVppExport, bool CarCharging, SlotRule Rule, double BoostKwh = 0, double BoostTotalKwh = 0, double ReserveKwh = 0,
     bool CarPaused = false, bool OctopusDispatch = false, bool CarAbsorbsExport = false, double ExportTrimKw = 0,
     PowerDownWindow? PowerDown = null, double FreeImportKwh = 0, PowerUpWindow? PowerUp = null, double? ChargeCapKwh = null,
     bool RunFromBattery = false, IReadOnlyList<UsageBoostPart>? BoostParts = null, double? AimCapKwh = null, double? ExportCapKwh = null,
-    double KeepForHouseKwh = 0, double? CeilingKwh = null, bool BandClosed = false);
+    double KeepForHouseKwh = 0, double? CeilingKwh = null, bool BandClosed = false, bool FillToTarget = false);
 
 /// <param name="SolarMargin">Forecast solar is planned as this share of itself.</param>
 /// <param name="LoadMargin">Forecast use is planned as this share of itself.</param>
@@ -278,8 +279,8 @@ public static class AutoPlanner
         (IReadOnlyList<AutoSlot> Slots, AutoPlan Usual, AutoPlan Unpadded, double Excess, double Over) best = made;
         for (int pass = 0; pass < MaxAimPasses; pass++)
         {
-            IReadOnlyList<AutoSlot>? capped = WithAimNoHigherCaps(prepared, made.Unpadded, unpadded, zone, pass > 0)
-                ?? WithAimNoHigherCaps(prepared, made.Usual, unpadded, zone, pass > 0);
+            IReadOnlyList<AutoSlot>? capped = WithAimNoHigherCaps(prepared, made.Unpadded, unpadded, zone, pass > 0, battery.LoadMargin)
+                ?? WithAimNoHigherCaps(prepared, made.Usual, unpadded, zone, pass > 0, battery.LoadMargin);
             if (capped == null)
             {
                 break;
@@ -439,16 +440,23 @@ public static class AutoPlanner
 
             double need = 0;
             bool soldForLittle = false;
+            double cheapestAfter = double.MaxValue;
             for (int k = end - 1; k > t; k--)
             {
                 AutoSlot later = slots[k];
                 double net = (later.LoadKwh * battery.LoadMargin) - (later.SolarKwh * battery.SolarMargin);
                 if (net <= 0)
                 {
-                    need = Math.Max(0, need + (net * battery.ChargeEfficiency));
+                    // Not sun in a half hour that pays more than power costs after it: the plan sells that too, so it is not there for the house.
+                    cheapestAfter = Math.Min(cheapestAfter, later.ImportPence);
+                    if (later.ExportPence < cheapestAfter)
+                    {
+                        need = Math.Max(0, need + (net * battery.ChargeEfficiency));
+                    }
                 }
                 else if (!later.CarCharging && slot.ExportPence - later.ImportPence < battery.MinArbitrageProfitPence)
                 {
+                    cheapestAfter = Math.Min(cheapestAfter, later.ImportPence);
                     need += net / battery.DischargeEfficiency;
                     soldForLittle |= later.ImportPence < slot.ExportPence;
                 }
@@ -498,12 +506,12 @@ public static class AutoPlanner
 
         AutoPlan hard = PlanCore(slots, battery with { FloorKwh = battery.TargetKwh, TargetKwh = 0 }, socKwh, currentAction, displayZone, explain: false);
         List<AutoSlot> capped = [.. slots];
-        int closedFrom = NextCheapSlot(slots);
+        (int closedFrom, double cheapPence) = NextCheapSlot(slots);
         for (int t = 0; t < capped.Count; t++)
         {
             if (t >= closedFrom)
             {
-                capped[t] = capped[t] with { BandClosed = true };
+                capped[t] = capped[t] with { BandClosed = true, FillToTarget = capped[t].ImportPence <= cheapPence + 1e-9 };
             }
 
             // A slot a battery rule or the owner's override fixes is left as it is; only the plan's own choices are capped.
@@ -513,18 +521,65 @@ public static class AutoPlanner
             }
         }
 
+        CapLastCheapSlots(capped, battery);
         return PlanCore(capped, battery, socKwh, currentAction, displayZone, explain: true);
     }
 
-    /// <summary>The first slot, this one included, at the cheap rate of its next 24 hours (<see cref="CheapBandFraction"/>); the number of slots if the price never changes.</summary>
-    private static int NextCheapSlot(IReadOnlyList<AutoSlot> slots)
+    /// <summary>
+    /// Lets the last half hour of each cheap rate charge to exactly what the house takes from the battery before the next one, on top of the
+    /// target. A charge is otherwise a whole half hour at full rate (2.4 kWh), and before a very sunny day, when the morning needs only
+    /// 0.6 kWh and the sun fills the battery anyway, that cost more than it saved: the plan bought nothing and the morning went under the
+    /// target (2026-12-17). The earlier half hours, at the same price, are left to charge for anything more. Not with a VPP export event in the next
+    /// 24 hours, which comes first.
+    /// </summary>
+    private static void CapLastCheapSlots(List<AutoSlot> slots, AutoBattery battery)
+    {
+        for (int t = 0; t < slots.Count - 1; t++)
+        {
+            AutoSlot slot = slots[t];
+            if (!slot.FillToTarget || slots[t + 1].FillToTarget || !IsFreeSlot(slot) || slot.CarCharging || slot.FreeImportKwh > 0 || slot.PowerUp != null
+                || slots.Skip(t).TakeWhile(s => s.Start - slot.Start <= VppPreparationHorizon).Any(s => s.IsVppExport))
+            {
+                continue;
+            }
+
+            int end = t + 1;
+            while (end < slots.Count && !slots[end].FillToTarget)
+            {
+                end++;
+            }
+
+            double need = 0;
+            double cheapestAfter = double.MaxValue;
+            for (int k = end - 1; k > t; k--)
+            {
+                AutoSlot later = slots[k];
+                double net = (later.LoadKwh * battery.LoadMargin) + later.ReserveKwh - (later.SolarKwh * battery.SolarMargin);
+                cheapestAfter = Math.Min(cheapestAfter, later.ImportPence);
+                if (net > 0)
+                {
+                    need += later.CarCharging ? 0 : net / battery.DischargeEfficiency;
+                }
+                else if (later.ExportPence < cheapestAfter)
+                {
+                    need = Math.Max(0, need + (net * battery.ChargeEfficiency));
+                }
+            }
+
+            double cap = Math.Min(battery.CapacityKwh, Math.Max(battery.FloorKwh, battery.TargetKwh) + need);
+            slots[t] = slot with { ChargeCapKwh = Math.Min(cap, slot.ChargeCapKwh ?? double.MaxValue) };
+        }
+    }
+
+    /// <summary>The first slot, this one included, at the cheap rate of its next 24 hours (<see cref="CheapBandFraction"/>), and the most that rate is; the number of slots if the price never changes.</summary>
+    private static (int Slot, double CheapPence) NextCheapSlot(IReadOnlyList<AutoSlot> slots)
     {
         List<double> day = [.. slots.TakeWhile(s => s.Start - slots[0].Start < HouseReserveHorizon).Select(s => s.ImportPence)];
         double cheapest = day.Min();
         double dearest = day.Max();
         if (dearest - cheapest < 0.1)
         {
-            return slots.Count;
+            return (slots.Count, cheapest);
         }
 
         double cheap = cheapest + ((dearest - cheapest) * CheapBandFraction);
@@ -534,7 +589,7 @@ public static class AutoPlanner
             t++;
         }
 
-        return t;
+        return (t, cheap);
     }
 
     /// <summary>Whether the battery has a band between Never below and the target on the planner's 0.1 kWh steps (what <see cref="PlanCore"/> sees).</summary>
@@ -835,11 +890,13 @@ public static class AutoPlanner
     /// boosts and any battery rule (not free slots), and a day whose run-up holds one is not touched. A good export is one in a half hour
     /// where the 8p rule allows it <b>and</b> importing costs less than exporting pays (the same words the reasons use); Flux's evening
     /// peak, where import costs more than export pays, is not one.</item>
-    /// <item>A cap never goes under the floor or the target (the plan may charge up to them, as before).</item>
+    /// <item>A cap never goes under the floor or the target, nor under the target plus what the house takes before the sun is over it (with
+    /// the plan's usual margin, <paramref name="useMargin"/>): that charge is gone before the sun needs the room. Until 2026-12-17 a night before a
+    /// very sunny day was capped at the target itself, and every such morning took the battery from 20% to 15%.</item>
     /// </list>
     /// </summary>
     internal static IReadOnlyList<AutoSlot>? WithAimNoHigherCaps(IReadOnlyList<AutoSlot> slots, AutoPlan plan, AutoBattery battery, TimeZoneInfo zone,
-        bool correcting)
+        bool correcting, double useMargin)
     {
         int n = slots.Count;
         if (!AimNoHigherActive(battery) || n == 0 || plan.Slots.Count != n)
@@ -954,11 +1011,21 @@ public static class AutoPlanner
                 // house taking what it uses on the way (as if the battery had room).
                 double path = 0;
                 double sun = 0;
+                double usedPath = 0;
+                double lowest = 0;
+                double usedFirst = 0;
                 for (int j = k + 1; j <= dayEnd; j++)
                 {
+                    double padded = (slots[j].SolarKwh * battery.SolarMargin) - ((slots[j].LoadKwh * useMargin) + slots[j].ReserveKwh);
+                    usedPath += padded > 0 ? padded * battery.ChargeEfficiency : padded / battery.DischargeEfficiency;
+                    lowest = Math.Min(lowest, usedPath);
                     double net = (slots[j].SolarKwh * battery.SolarMargin) - ((slots[j].LoadKwh * battery.LoadMargin) + slots[j].ReserveKwh);
                     path += net > 0 ? net * battery.ChargeEfficiency : net / battery.DischargeEfficiency;
-                    sun = Math.Max(sun, path);
+                    if (path > sun)
+                    {
+                        sun = path;
+                        usedFirst = -lowest;
+                    }
                 }
 
                 double cap = dayLevel - sun;
@@ -970,7 +1037,7 @@ public static class AutoPlanner
                     cap = Math.Min(cap, before - excess);
                 }
 
-                cap = Math.Min(battery.CapacityKwh, Math.Max(keep, cap));
+                cap = Math.Min(battery.CapacityKwh, Math.Max(Math.Min(keep + usedFirst, dayLevel), cap));
                 double current = slot.AimCapKwh ?? double.MaxValue;
                 if (cap < current - 1e-6)
                 {
@@ -1267,6 +1334,22 @@ public static class AutoPlanner
     /// </summary>
     private static AutoAction[] PlanActions(AutoSlot slot, AutoAction[] allowed, double soc, AutoBattery battery)
     {
+        // Run below the target by a day that used more than planned: filled back to it while power is cheap (owner, 2026-12-17: the line "should not
+        // go below 20%"). Only then: at a dearer rate it is left until Never below.
+        if (slot.FillToTarget && IsFreeSlot(slot) && soc < battery.TargetKwh - 1e-6 && allowed.Contains(AutoAction.Charge))
+        {
+            return [AutoAction.Charge];
+        }
+
+        // At the target at the cheap rate, "self-use" in the plan is the house on the grid, but the inverter would go on discharging, be filled back, and
+        // round again. So it is held there.
+        if (slot.FillToTarget && IsFreeSlot(slot) && soc < battery.TargetKwh + (battery.CapacityKwh * 0.01) - 1e-6
+            && slot.SolarKwh * battery.SolarMargin < (slot.LoadKwh * battery.LoadMargin) + slot.ReserveKwh)
+        {
+            allowed = [.. allowed.Where(a => a is AutoAction.Charge or AutoAction.Hold)];
+            return allowed.Length > 0 ? allowed : [AutoAction.Hold];
+        }
+
         bool full = IsFullForCharging(soc, battery);
         bool nearlyFull = soc >= (battery.CapacityKwh * FeedInGate.MinimumChargePercent / 100) - 1e-6;
 

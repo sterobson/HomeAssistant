@@ -286,6 +286,39 @@ public sealed class HouseReserveTests
         Between(plan, 21, 22).Sum(s => s.ImportKwh).ShouldBe(0, 0.01, "not imported for until then");
     }
 
+    [TestMethod]
+    [DataRow(0.0, 0.2)]
+    [DataRow(0.6, 0.2)]
+    [DataRow(1.2, 0.25)]
+    [DataRow(2.0, 0.3)]
+    [DataRow(3.5, 0.25)]
+    public void CarriedOut_ReplanningEveryHalfHour_TwoDaysAsForecastStayBetweenTheTwo(double sunPeak, double load)
+    {
+        // Each plan on its own can look right while the next one gives way: at 04:30 the plan imported for the morning to stay over 20%, and at 05:00
+        // it ran the battery down instead. From Never below at the start of the cheap rate, as after an evening that used too much. The sun
+        // is up from 06:30 to 18:30, so some of it falls in the 29p peak, where it is sold.
+        double LongSun(double hour) => hour is < 6.5 or > 18.5 ? 0 : sunPeak * Math.Sin(Math.PI * (hour - 6.5) / 12);
+        List<AutoSlot> slots = [.. AutoPlanner.WithMorningSelfUse(
+            [.. Flux(2, 72, load: load).Select(s => s with { SolarKwh = LongSun(s.Start.TimeOfDay.TotalHours + 0.25) })], hour => 2 * LongSun(hour + 0.5), TimeZoneInfo.Utc)];
+        double soc = 2.25;
+        AutoAction last = AutoAction.SelfUse;
+        List<string> outside = [];
+        for (int i = 0; i < 96; i++)
+        {
+            PlannedSlot now = AutoPlanner.Plan([.. slots.Skip(i).Take(72)], Kevin, soc, last).First!;
+            // As the controller does by planning again every minute: an export stops at what is kept for the house, and the sun at the level.
+            double keep = AutoPlanner.WithHouseReserve([.. slots.Skip(i)], Kevin)[0].KeepForHouseKwh;
+            (last, soc, _, _, _, _) = AutoPlanner.Execute(
+                slots[i] with { ChargeCapKwh = now.Action == AutoAction.Charge ? now.SocEndKwh : now.AimCapKwh, CeilingKwh = Kevin.MaxKwh, KeepForHouseKwh = keep, BandClosed = slots[i].ImportPence < 16 }, Kevin, soc, now.Action);
+            if (soc < 3 - 0.11 || soc > Kevin.MaxKwh + 1e-6)
+            {
+                outside.Add($"{slots[i].Start:dd HH:mm} {now.Action} {soc:F2}");
+            }
+        }
+
+        outside.ShouldBeEmpty(string.Join("; ", outside));
+    }
+
     // ----- The controller: stopped at Never below, so self-use does not take it under and set off a charge at the day rate -----
 
     private static BatteryZoneRules AutoGaps()
