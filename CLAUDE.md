@@ -674,8 +674,10 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
     margin, time margin, taper and forecast draw added on 2026-12-03 (see the bullet above), a reserve/hold/charge overlay on the zone rules rather than a
     price. Unifying them would mean making the Auto planner decide inside zones whose rules it must obey, and replacing the reserve and hold lines on the
     chart and the decision records; proposed to the owner rather than done.
-- **Two planner rules built, replayed over nine months and left switched off** (2026-12-10; `AutoPlanner.LimitThinTopUps` and
-  `AutoPlanner.MorningSelfUse`, both `false`; not deployed).
+- **Two planner rules built and replayed over nine months** (2026-12-10; `AutoPlanner.LimitThinTopUps` and
+  `AutoPlanner.MorningSelfUse`). Both were off until 2026-12-17. **Now `MorningSelfUse` is on everywhere, and the thin top-up limit
+  applies wherever an "Aim no higher than" level is set** (the switch stays `false`, so without a level it is still the owner's open
+  call); see "The evening and the day's peak" below. Not deployed.
   - **Why the plan buys at 25.6p to sell at 29.0p on Flux** (about 0.6p a kWh after losses): the 8p rule judges the *export*
     half hour against the cheapest import at or before it (29.0p against the 15.5p night clears it), never the price actually
     paid, and the 2026-12-01 rule applies only where import is under export.
@@ -698,7 +700,7 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   - **Neither changes the solar lost** (277.6, 0, 0 and 189.4 kWh). Cycles: the limit takes 235 to 222 on the second house
     (236 to 220 day-ahead; 189 to 187 on the owner's data on Flux, 260 unchanged on Go), morning self-use adds at most 1.
     On the second house's 1-9 December alone every change is within 12p.
-  - **Why off:** the limit gives up the thin profit it was asked to stop (about 216 kWh less imported for £1.57 less income).
+  - **Why they were off:** the limit gives up the thin profit it was asked to stop (about 216 kWh less imported for £1.57 less income).
     Morning self-use gains under £1 and saves no solar. **The owner's call on the limit:** it saves 13 to 16 cycles (about
     195-240 kWh of discharge), roughly £7 to £22 at the 3.5-9p wear estimate the planner does not currently count.
   - **A tried idea not to build:** letting a holding battery take surplus sun (it would need the controller to watch live
@@ -707,6 +709,60 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   - **Not covered:** January and February (nothing recorded, and the hardest case for the morning rule), most of December,
     the car, VPP events and Octoplus sessions. The second house is replayed with York-area sunlight (as if its home location were right),
     an assumed 7.6 kW export limit (its history shows 6.2 kWh exported in an hour), and one set of Flux rates for all months.
+- **The evening and the day's peak** (owner, 2026-12-17, about the second house on Flux: "The export is supposed to target 20% as a minimum, so any
+  additional usage won't take him below that", and of the 97% level, "the maximum the plan targets, so what's the highest level the battery
+  will get to AT ALL that day, including solar". Built, tested with fakes, replayed; **not deployed, never run on a real inverter**.)
+  - **What had happened:** the plan sold down to the 20% target by 19:00 at 29.0p, the house then took the battery through the band, and it
+    imported at 25.6p until 02:00. By day it held its charge all morning, so the sun took it to 100% by noon.
+  - **The evening: exports keep the house's use back** (`AutoPlanner.WithHouseReserve`, `AutoSlot.KeepForHouseKwh`). A battery export in a
+    free slot leaves, above the target, what the house is forecast to use until the next cheap rate (within a quarter of the next 24 hours'
+    price range from the cheapest; later sun is credited, car slots left out). Use that can be bought back for 8p less than the export pays
+    (`MinArbitrageProfitPence`) is not kept for, and nothing is kept unless some of it would be bought back for less than the export pays, so
+    **Intelligent Go's 12p export and any one-price tariff keep nothing back**. VPP events, manual zones and the owner's actions are not held to it.
+    It is a hard limit, not a price: Export is not offered when nothing is left to sell, since the controller force-discharges on the label.
+    More use than forecast can still take the battery below the target. Sun in a half hour that pays more than power costs after it is not
+    credited, since the plan sells that too.
+  - **The day's peak, sun included** (`Plan`, `WithAimNoHigherCaps`, `AutoSlot.AimCapKwh`): the peak is judged with no safety margin on use (the
+    plan's 10% hid about 1 kWh by the afternoon), except with a VPP event ahead; a battery over its cap is used, not held; later passes lower
+    every cap alike (each night slot used to be tied to its own planned charge, so the charge stopped and started and ran past 05:00); and
+    `MorningSelfUse` runs the house from the battery until the sun is up.
+  - **The plan's line stays between the target and the level** (owner, the same day: the line, "which includes solar and estimated usage", "should not go
+    above the 97%" and "should not go below 20%"; "but if we use more power than planned near the end of the day, we won't import specifically to
+    avoid going below 20%", only below 15%).
+    - *Over it:* sun beyond the level is sold, not stored (`WithCeiling`, `AutoSlot.CeilingKwh`): the plan holds there, which the inverter does as
+      Stopped, so house load spikes are met from the grid meanwhile. Laid over the final plan only, or no room would be left for the sun. Not
+      within 24 hours before a VPP export event, nor in a Happy Hour, a Power Up or a slot a rule fixes. A charge already over it is not sold down.
+    - *Under it:* the Never below to target band is open only until the next cheap rate (`BandClosed`, `NextCheapSlot`); after that the plan has to
+      charge enough there instead. On one price it stays open. A battery under the target at the cheap rate is charged back to it and held
+      (`FillToTarget`), the aim's caps leave what the house uses before the sun is over it, and the last cheap half hour charges to exactly what is
+      needed before the next cheap rate (`CapLastCheapSlots`), since a whole half hour or nothing came out as nothing before a very sunny day.
+    - **Judge a plan by carrying it out, not by looking at one:** each plan looked right while the next gave way (at 04:30 it imported
+      for the morning, at 05:00 it ran the battery to 15% instead), on 193 of 273 nights in the replay.
+      `CarriedOut_ReplanningEveryHalfHour_...` does that. A day that needs more than the battery holds can still be planned under the target.
+  - **Stopped at Never below** (`NeverBelowGuard.ShouldHoldAtLevel`, `SetBatteryState`): at the level, with self-use planned and the sun not covering
+    the house, the battery is stopped until it is 2% above. The plan calls that self-use, but an inverter with a lower minimum of its own (his is
+    10%) carries on to 14%, which sets off the Never below charge to 20% at the day rate. That is the likely cause of the charge seen on
+    his chart at about 00:10 on 2026-12-17; read from the chart only, not from his logs.
+  - **Cost** (`CompareRules`, the owner's March to November 2026 data, 274 days, with the second house's battery and Flux prices; before = `923830b`):
+
+    | Run | | Income | Cycles | Imported | Imported 19:00-02:00 | Charged above cheapest |
+    |---|---|---|---|---|---|---|
+    | Flux, 97% | before | £904.91 | 245 | 2216 kWh | 635 kWh | 119.8 kWh |
+    | | after | £826.52 | 218 | 1295 kWh | 134 kWh | 0.1 kWh |
+    | Flux, 100% | before | £911.47 | 252 | 2303 kWh | 635 kWh | 101.5 kWh |
+    | | after | £845.46 | 234 | 1516 kWh | 134 kWh | 115.4 kWh |
+    | Intelligent Go, 100% | before | £647.90 | 260 | 5381 kWh | 3640 kWh | 0.0 kWh |
+    | | after | £647.54 | 260 | 5383 kWh | 3718 kWh | 0.0 kWh |
+    | Intelligent Go, 97% | before | £598.67 | 201 | 3994 kWh | 2314 kWh | 0.0 kWh |
+    | | after | £569.68 | 182 | 3232 kWh | 908 kWh | 0.0 kWh |
+
+    So the rules cost about 29p a day on Flux at 97%, and **a level under 100% is expensive on
+    Intelligent Go** (£78 over the nine months). At 97% no day goes over the level (before: at least 225 of 274 did). 111 of 273 nights still go under
+    19%: at 05:00 seven of those were planned to (two November days that need more than a full battery, five by under 0.4 kWh, not
+    explained), and of the other 104, 100 used more or had less sun than forecast. Not replayed: the second house's own data, January, February, December, the car, VPP events.
+  - Tests: `HouseReserveTests`. Changed pins: `AimNoHigherTests` (a full battery is no longer held all night before a sunny day),
+    `SoftTargetTests` (from 60% on Flux nothing is sold at the peak: the house needs it), `PartiallyPublishedRatesTests` (0.9 to 0.85).
+    **Deploy: the NetDaemon app only** (no DTO changed).
 - **The page draws a planned smart charge's price before the stored prices have it** (owner, 2026-12-03: "why no dip for the car charge
   the plan already prices at 7.6p?"; built, committed, **not deployed**). `AutoPlanService.BuildSlotsWithCar` prices a slot a
   planned dispatch overlaps at the cheapest import (`import = Math.Min(import, cheapest)`) **only once that dispatch is under way or starts
@@ -967,7 +1023,8 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   inverter).** A third level beside Target and Never below, default 100 (no limit): the plan aims to keep each local day's highest planned charge
   (grid charging and forecast sun together) at or under it by importing less beforehand. Kevin (Flux) would use 95 for headroom: on 2026-12-10/11 his
   plan charged to 100% overnight and the sun then had to be sold at about 10.6p. **Advisory:** more sun than forecast may fill the rest, and the plan
-  never exports or wastes solar to stay under it.
+  never exports or wastes solar to stay under it. **Changed 2026-12-17** (the peak, the correcting passes, holding over the level, thin top-ups:
+  "The evening and the day's peak" above); `AimCapped` is now `AimCapKwh`, and the replay table below is from before that.
   - **Settings.** `BatteryZoneRule.MaxPercent` and `BatteryZoneRules.DefaultAutoMaxPercent` (the gaps), both DTO copies as `maxPercent` /
     `defaultAutoMaxPercent` (int 0-100, **missing = 100**, applied in `BatteryRuleMapper`; the Functions app validates 0-100 and keeps a stored
     `defaultAutoMaxPercent` when a save omits it). `NeverBelowGuard.PlanMaxPercent` gives the plan's value: null (no limit) at 100 or at or under the
