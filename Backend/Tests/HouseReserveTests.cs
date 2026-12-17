@@ -230,6 +230,62 @@ public sealed class HouseReserveTests
         plan.Slots[0].Reason.ShouldBe("Self-use: the battery covers the house, making room for the sun (aim no higher than 97%)");
     }
 
+    // ----- The plan's line (owner, 2026-12-17): never over the level, never under the target unless the day used more than was planned for -----
+
+    [TestMethod]
+    [DataRow(0.0)]
+    [DataRow(0.6)]
+    [DataRow(1.2)]
+    [DataRow(2.0)]
+    [DataRow(3.5)]
+    public void ThePlansLine_StaysBetweenTwentyAndNinetySevenPercent_HoweverMuchSun(double sunPeak)
+    {
+        foreach (double load in new[] { 0.1, 0.2 })
+        {
+            foreach (double fromHour in new[] { 2.0, 5.0, 12.0, 19.0 })
+            {
+                foreach (double soc in fromHour == 2 ? new[] { 3.0, 14.0 } : new[] { 14.0 })
+                {
+                    AutoPlan plan = AutoPlanner.Plan(AutoPlanner.WithMorningSelfUse(Flux(fromHour, 72, sunPeak, load), hour => 2 * Sun(hour + 0.5, sunPeak), TimeZoneInfo.Utc),
+                        Kevin, soc, AutoAction.SelfUse);
+
+                    string from = $"from {fromHour}h on {soc} kWh, {load} kWh a half hour";
+                    plan.Slots.Max(s => s.SocEndKwh).ShouldBeLessThanOrEqualTo((15 * 0.97) + 1e-6, from);
+                    plan.Slots.Min(s => s.SocEndKwh).ShouldBeGreaterThanOrEqualTo(3 - 0.051, from);
+                }
+            }
+        }
+    }
+
+    [TestMethod]
+    public void AtTheLevelWithSunToSpare_TheBatteryIsHeld_SoTheSunIsSold_AndItSaysSo()
+    {
+        AutoPlan plan = AutoPlanner.Plan(Flux(11.5, 48, sunPeak: 3.5, load: 0.2), Kevin, 15 * 0.97, AutoAction.SelfUse);
+
+        plan.Slots[0].Action.ShouldBe(AutoAction.Hold, "self-use on the inverter would go on storing it");
+        plan.Slots[0].ExportKwh.ShouldBeGreaterThan(2);
+        plan.Slots[0].Reason.ShouldBe("Holding at 97%: as full as it should get today, so the spare sun goes to the grid (aim no higher than 97%)");
+    }
+
+    [TestMethod]
+    public void WithAVppEventAhead_TheSunMayFillItPastTheLevel()
+    {
+        List<AutoSlot> slots = [.. Flux(9, 48, sunPeak: 2, load: 0.2).Select(s => s.Start >= Midnight.AddHours(17) && s.Start < Midnight.AddHours(18) ? s with { IsVppExport = true } : s)];
+
+        AutoPlanner.Plan(slots, Kevin, 12, AutoAction.SelfUse).Slots.Max(s => s.SocEndKwh).ShouldBeGreaterThan(15 * 0.975, "the event comes first");
+    }
+
+    [TestMethod]
+    public void WhenTheEveningUsesMoreThanPlanned_TheBatteryCarriesOnUnderTheTarget_AndNothingIsBoughtToStayOverIt()
+    {
+        // 21:00 on 22%, with 4 kWh still to be used before the 02:00 rate.
+        AutoPlan plan = AutoPlanner.Plan(Flux(21, 48), Kevin, 15 * 0.22, AutoAction.SelfUse);
+
+        Between(plan, 21, 26).ShouldAllBe(s => s.Action == AutoAction.SelfUse);
+        Between(plan, 21, 26).Min(s => s.SocEndKwh).ShouldBe(2.25, 0.03, "down to Never below, and no lower");
+        Between(plan, 21, 22).Sum(s => s.ImportKwh).ShouldBe(0, 0.01, "not imported for until then");
+    }
+
     // ----- The controller: stopped at Never below, so self-use does not take it under and set off a charge at the day rate -----
 
     private static BatteryZoneRules AutoGaps()

@@ -137,7 +137,8 @@ public sealed class AimNoHigherTests
         AutoPlan without = AutoPlanner.Plan(slots, Battery, 5);
         AutoPlan with = AutoPlanner.Plan(slots, Aiming, 5);
 
-        with.Slots.ShouldBe(without.Slots);
+        // After them the battery is over the level, and since 2026-12-17 the sun is then sold rather than stored.
+        with.Slots.Take(11).ShouldBe(without.Slots.Take(11));
     }
 
     [TestMethod]
