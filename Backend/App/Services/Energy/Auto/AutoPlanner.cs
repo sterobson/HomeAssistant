@@ -103,8 +103,6 @@ public abstract record SlotRule
 /// <param name="KeepForHouseKwh">What a battery export in this slot must leave above the target for the house (owner, 2026-12-17: "the export is
 /// supposed to target 20% as a minimum, so any additional usage won't take him below that"): the house's forecast use from here to the
 /// next cheap rate (<see cref="AutoPlanner.WithHouseReserve"/>). Set only by the planner. 0: nothing beyond the target.</param>
-/// <param name="CeilingKwh">The most anything, the sun included, may fill the battery to in this slot: the "Aim no higher than" level (owner,
-/// 2026-12-17: the plan's line "should not go above the 97%"). Past it the sun goes to the grid. Set only by the planner. Null: the battery's capacity.</param>
 /// <param name="BandClosed">The house may not plan on the charge between Never below and the target here: the slot comes after the next cheap rate,
 /// which can be used to avoid it (<see cref="AutoPlanner.PlanPrepared"/>). Set only by the planner.</param>
 /// <param name="FillToTarget">The cheap rate: a battery under its target is charged back up to it here. Set only by the planner.</param>
@@ -113,7 +111,7 @@ public record AutoSlot(DateTimeOffset Start, double Hours, double ImportPence, d
     bool CarPaused = false, bool OctopusDispatch = false, bool CarAbsorbsExport = false, double ExportTrimKw = 0,
     PowerDownWindow? PowerDown = null, double FreeImportKwh = 0, PowerUpWindow? PowerUp = null, double? ChargeCapKwh = null,
     bool RunFromBattery = false, IReadOnlyList<UsageBoostPart>? BoostParts = null, double? AimCapKwh = null, double? ExportCapKwh = null,
-    double KeepForHouseKwh = 0, double? CeilingKwh = null, bool BandClosed = false, bool FillToTarget = false);
+    double KeepForHouseKwh = 0, bool BandClosed = false, bool FillToTarget = false);
 
 /// <param name="SolarMargin">Forecast solar is planned as this share of itself.</param>
 /// <param name="LoadMargin">Forecast use is planned as this share of itself.</param>
@@ -300,22 +298,9 @@ public static class AutoPlanner
             }
         }
 
-        // The caps above leave room for the sun; where the sun alone is more than that, the rest of it is sold rather than stored, so the plan never
-        // goes over the level (owner, 2026-12-17). Only now: with it in place from the start no plan would be over, and no room would be left.
-        return PlanPrepared(WithCeiling(best.Slots, battery), battery, socKwh, currentAction, displayZone);
-    }
-
-    /// <summary>
-    /// The "Aim no higher than" level as a ceiling on what the sun may fill the battery to. Not where something that comes first needs the
-    /// room: a VPP export event within the next 24 hours, a Happy Hour, a joined Power Up, or a slot a battery rule or the owner's action fixes.
-    /// </summary>
-    private static IReadOnlyList<AutoSlot> WithCeiling(IReadOnlyList<AutoSlot> slots, AutoBattery battery)
-    {
-        List<DateTimeOffset> events = [.. slots.Where(s => s.IsVppExport).Select(s => s.Start)];
-        return [.. slots.Select(slot => slot.Rule is SlotRule.Free && !slot.IsVppExport && slot.FreeImportKwh <= 0 && slot.PowerUp == null
-            && !events.Any(e => e >= slot.Start && e - slot.Start <= HouseReserveHorizon)
-                ? slot with { CeilingKwh = battery.MaxKwh }
-                : slot)];
+        // The level is room for the sun, so that it is stored rather than sold at a low export price (owner, 2026-12-18). Sun beyond it, more
+        // than forecast or more than the caps could make room for, is still stored: it is never sold to stay under the level.
+        return best.Usual;
     }
 
     /// <summary>How far the plan's highest charge of each local day is over the level, summed over the days, and how much it is over it for how long (kWh x hours).</summary>
@@ -877,7 +862,7 @@ public static class AutoPlanner
     /// <list type="bullet">
     /// <item>The run-up is the day from its start to its peak (its last slot within 0.05 kWh of the highest). Every free slot in it is
     /// capped, charging or not, or the plan would simply buy the same energy at a dearer rate (Flux's 25.6p instead of the 15.5p night).</item>
-    /// <item>It only limits the grid charging. Sun beyond the level is sold by the ceiling laid over the final plan (<see cref="WithCeiling"/>).</item>
+    /// <item>It only limits the grid charging. Sun beyond the level is stored, never sold to stay under it (owner, 2026-12-18).</item>
     /// <item>A slot's cap is the level minus the sun still to come: the surplus the forecast puts in the battery from the end of that slot to the
     /// end of the day, counted as if the battery had room (the plan's own peak cannot be used: a full battery hides how much sun it
     /// turned away, so "peak less level" under-cuts). Grid charging fills to there and the sun's own excess is never held back
@@ -1376,14 +1361,6 @@ public static class AutoPlanner
             && ((soc - Math.Max(battery.FloorKwh, battery.TargetKwh) - slot.KeepForHouseKwh) * battery.DischargeEfficiency)
                 - Math.Max(0, (slot.LoadKwh * battery.LoadMargin) + slot.ReserveKwh - (slot.SolarKwh * battery.SolarMargin)) < MinBatteryExportKwh;
 
-        // At the "Aim no higher than" level with the sun over the house: self-use would go on storing it, so it is held, and the sun is sold.
-        if (slot.CeilingKwh is { } ceiling && soc >= ceiling - AimToleranceKwh - 1e-6
-            && (slot.SolarKwh * battery.SolarMargin) > (slot.LoadKwh * battery.LoadMargin) + slot.ReserveKwh)
-        {
-            AutoAction[] still = [.. allowed.Where(a => a == AutoAction.Export && !keptForHouse && !exportCapped)];
-            return [AutoAction.Hold, .. still];
-        }
-
         AutoAction[] kept = [.. allowed.Where(a => (nearlyFull || a != AutoAction.FeedIn) && (!full || a != AutoAction.Charge)
             && !(keptForHouse && a == AutoAction.Export)
             && !(belowTarget && a is AutoAction.Export or AutoAction.FeedIn)
@@ -1460,7 +1437,7 @@ public static class AutoPlanner
         double exportCap = b.ExportLimitKw * slot.Hours;
         double chargeMax = b.ChargeKw * slot.Hours;
         double dischargeMax = b.DischargeKw * slot.Hours;
-        double room = Math.Max(0, (Math.Min(b.CapacityKwh, slot.CeilingKwh ?? b.CapacityKwh) - soc) / b.ChargeEfficiency);
+        double room = Math.Max(0, (b.CapacityKwh - soc) / b.ChargeEfficiency);
 
         // The soft target (2026-12-04). Only a free slot may draw the battery below it, and only to cover the house (self-use): an export
         // takes only what is above the target, as it always took only what was above the floor. A slot a battery rule fixes keeps the
@@ -1681,12 +1658,6 @@ public static class AutoPlanner
             return actions[t] == AutoAction.Charge
                 ? "Happy Hour: charging while grid power is free"
                 : "Happy Hour: grid power is free, so the battery waits";
-        }
-
-        if (actions[t] == AutoAction.Hold && slot.CeilingKwh is { } ceiling && b.CapacityKwh > 0 && outcomes[t].SocStart >= ceiling - AimToleranceKwh - 1e-6
-            && slot.SolarKwh * b.SolarMargin > slot.LoadKwh * b.LoadMargin)
-        {
-            return $"Holding at {outcomes[t].SocStart / b.CapacityKwh * 100:0}%: as full as it should get today, so the spare sun goes to the grid (aim no higher than {b.MaxKwh / b.CapacityKwh * 100:0.#}%)";
         }
 
         // "Aim no higher than" is why a grid charge here stops, or does not start (2026-12-14).

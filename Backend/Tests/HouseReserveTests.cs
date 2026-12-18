@@ -230,7 +230,37 @@ public sealed class HouseReserveTests
         plan.Slots[0].Reason.ShouldBe("Self-use: the battery covers the house, making room for the sun (aim no higher than 97%)");
     }
 
-    // ----- The plan's line (owner, 2026-12-17): never over the level, never under the target unless the day used more than was planned for -----
+    // ----- The plan's line (owner, 2026-12-17 and 18): the night's charge leaves room for the day's sun under the level, so the sun is stored,
+    // never sold at the low export price while the battery has room; and never under the target unless the day used more than was planned for -----
+
+    /// <summary>What is wrong with a plan against the level: a day it charged from the grid and still planned over it, or sun sold cheaply with room left.</summary>
+    private static List<string> AgainstTheLevel(IReadOnlyList<PlannedSlot> slots, IReadOnlyList<AutoSlot> prices)
+    {
+        List<string> wrong = [];
+        foreach (IGrouping<DateTime, (PlannedSlot Slot, AutoSlot Price)> day in slots.Zip(prices).GroupBy(p => p.First.Start.Date))
+        {
+            List<(PlannedSlot Slot, AutoSlot Price)> list = [.. day];
+            int peakAt = list.FindIndex(p => p.Slot.SocEndKwh == list.Max(q => q.Slot.SocEndKwh));
+            int lastCharge = list.FindLastIndex(peakAt, p => p.Slot.Action == AutoAction.Charge);
+            double bought = list.Take(peakAt + 1).Where(p => p.Slot.Action == AutoAction.Charge).Sum(p => p.Slot.ImportKwh);
+            double lowestAfter = lastCharge < 0 ? 0 : list.Skip(lastCharge).Take(peakAt - lastCharge + 1).Min(p => p.Slot.SocEndKwh);
+            if (list[peakAt].Slot.SocEndKwh > Kevin.MaxKwh + 0.1 && bought > 0.05 && lowestAfter > Kevin.TargetKwh + 0.3)
+            {
+                wrong.Add($"{day.Key:dd}: charged {bought:F2} kWh from the grid and peaked at {list[peakAt].Slot.SocEndKwh:F2}");
+            }
+
+            foreach ((PlannedSlot slot, AutoSlot price) in list)
+            {
+                if (price.ExportPence < 15 && slot.Action != AutoAction.Export && slot.ExportKwh > 0.01 && slot.SocEndKwh < (15 * 0.985) - 1e-6
+                    && price.SolarKwh - price.LoadKwh < Kevin.ChargeKw * price.Hours / Kevin.ChargeEfficiency)
+                {
+                    wrong.Add($"{slot.Start:dd HH:mm}: sold {slot.ExportKwh:F2} kWh at {price.ExportPence}p with the battery on {slot.SocEndKwh:F2} ({slot.Action})");
+                }
+            }
+        }
+
+        return wrong;
+    }
 
     [TestMethod]
     [DataRow(0.0)]
@@ -238,19 +268,19 @@ public sealed class HouseReserveTests
     [DataRow(1.2)]
     [DataRow(2.0)]
     [DataRow(3.5)]
-    public void ThePlansLine_StaysBetweenTwentyAndNinetySevenPercent_HoweverMuchSun(double sunPeak)
+    public void ThePlansLine_LeavesRoomForTheSun_AndStaysOverTwentyPercent(double sunPeak)
     {
         foreach (double load in new[] { 0.1, 0.2 })
         {
             foreach (double fromHour in new[] { 2.0, 5.0, 12.0, 19.0 })
             {
-                foreach (double soc in fromHour == 2 ? new[] { 3.0, 14.0 } : new[] { 14.0 })
+                foreach (double soc in fromHour == 2 ? new[] { 3.0, 4.6, 14.0 } : new[] { 14.0 })
                 {
-                    AutoPlan plan = AutoPlanner.Plan(AutoPlanner.WithMorningSelfUse(Flux(fromHour, 72, sunPeak, load), hour => 2 * Sun(hour + 0.5, sunPeak), TimeZoneInfo.Utc),
-                        Kevin, soc, AutoAction.SelfUse);
+                    IReadOnlyList<AutoSlot> slots = AutoPlanner.WithMorningSelfUse(Flux(fromHour, 72, sunPeak, load), hour => 2 * Sun(hour + 0.5, sunPeak), TimeZoneInfo.Utc);
+                    AutoPlan plan = AutoPlanner.Plan(slots, Kevin, soc, AutoAction.SelfUse);
 
                     string from = $"from {fromHour}h on {soc} kWh, {load} kWh a half hour";
-                    plan.Slots.Max(s => s.SocEndKwh).ShouldBeLessThanOrEqualTo((15 * 0.97) + 1e-6, from);
+                    AgainstTheLevel(plan.Slots, slots).ShouldBeEmpty(from);
                     plan.Slots.Min(s => s.SocEndKwh).ShouldBeGreaterThanOrEqualTo(3 - 0.051, from);
                 }
             }
@@ -258,13 +288,14 @@ public sealed class HouseReserveTests
     }
 
     [TestMethod]
-    public void AtTheLevelWithSunToSpare_TheBatteryIsHeld_SoTheSunIsSold_AndItSaysSo()
+    public void AtTheLevelWithSunToSpare_TheSunIsStored_NotSold()
     {
+        // Owner, 2026-12-18: "The whole point is so solar doesn't make us export when we have the low export rate."
         AutoPlan plan = AutoPlanner.Plan(Flux(11.5, 48, sunPeak: 3.5, load: 0.2), Kevin, 15 * 0.97, AutoAction.SelfUse);
 
-        plan.Slots[0].Action.ShouldBe(AutoAction.Hold, "self-use on the inverter would go on storing it");
-        plan.Slots[0].ExportKwh.ShouldBeGreaterThan(2);
-        plan.Slots[0].Reason.ShouldBe("Holding at 97%: as full as it should get today, so the spare sun goes to the grid (aim no higher than 97%)");
+        plan.Slots[0].Action.ShouldBe(AutoAction.SelfUse);
+        plan.Slots[0].SocEndKwh.ShouldBeGreaterThan(15 * 0.97);
+        plan.Slots.TakeWhile(s => s.SocEndKwh < 15 * 0.985).ShouldAllBe(s => s.ExportKwh < 0.01);
     }
 
     [TestMethod]
@@ -301,18 +332,31 @@ public sealed class HouseReserveTests
         List<AutoSlot> slots = [.. AutoPlanner.WithMorningSelfUse(
             [.. Flux(2, 72, load: load).Select(s => s with { SolarKwh = LongSun(s.Start.TimeOfDay.TotalHours + 0.25) })], hour => 2 * LongSun(hour + 0.5), TimeZoneInfo.Utc)];
         double soc = 2.25;
+        double boughtToday = 0;
+        double lowestSinceCharge = soc;
         AutoAction last = AutoAction.SelfUse;
         List<string> outside = [];
         for (int i = 0; i < 96; i++)
         {
             PlannedSlot now = AutoPlanner.Plan([.. slots.Skip(i).Take(72)], Kevin, soc, last).First!;
-            // As the controller does by planning again every minute: an export stops at what is kept for the house, and the sun at the level.
+            // As the controller does by planning again every minute: an export stops at what is kept for the house.
             double keep = AutoPlanner.WithHouseReserve([.. slots.Skip(i)], Kevin)[0].KeepForHouseKwh;
-            (last, soc, _, _, _, _) = AutoPlanner.Execute(
-                slots[i] with { ChargeCapKwh = now.Action == AutoAction.Charge ? now.SocEndKwh : now.AimCapKwh, CeilingKwh = Kevin.MaxKwh, KeepForHouseKwh = keep, BandClosed = slots[i].ImportPence < 16 }, Kevin, soc, now.Action);
-            if (soc < 3 - 0.11 || soc > Kevin.MaxKwh + 1e-6)
+            double before = soc;
+            double export;
+            (last, soc, _, export, _, _) = AutoPlanner.Execute(
+                slots[i] with { ChargeCapKwh = now.Action == AutoAction.Charge ? now.SocEndKwh : now.AimCapKwh, KeepForHouseKwh = keep, BandClosed = slots[i].ImportPence < 16 }, Kevin, soc, now.Action);
+            boughtToday = slots[i].Start.TimeOfDay == TimeSpan.Zero ? 0 : boughtToday;
+            boughtToday += now.Action == AutoAction.Charge ? Math.Max(0, soc - before) : 0;
+            lowestSinceCharge = slots[i].Start.TimeOfDay == TimeSpan.Zero || now.Action == AutoAction.Charge ? soc : Math.Min(lowestSinceCharge, soc);
+            if (soc < 3 - 0.11 || (soc > Kevin.MaxKwh + 0.1 && boughtToday > 0.05 && lowestSinceCharge > Kevin.TargetKwh + 0.3))
             {
                 outside.Add($"{slots[i].Start:dd HH:mm} {now.Action} {soc:F2}");
+            }
+
+            if (slots[i].ExportPence < 15 && now.Action != AutoAction.Export && soc < (15 * 0.985) - 1e-6 && export > 0.01
+                && slots[i].SolarKwh - slots[i].LoadKwh < Kevin.ChargeKw * slots[i].Hours / Kevin.ChargeEfficiency)
+            {
+                outside.Add($"{slots[i].Start:dd HH:mm} sold {export:F2} kWh of sun at {slots[i].ExportPence}p on {soc:F2}");
             }
         }
 

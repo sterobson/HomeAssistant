@@ -364,7 +364,7 @@ public sealed class AutoReplay
                     double? aimCap = firstPlanned is { Action: AutoAction.Charge } charge ? Math.Min(charge.SocEndKwh, charge.AimCapKwh ?? double.MaxValue) : firstPlanned?.AimCapKwh;
                     double? chargeCap = aimCap == null ? first.ChargeCapKwh : Math.Min(aimCap.Value, first.ChargeCapKwh ?? double.MaxValue);
                     AutoSlot actual = Priced(SlotAt(byDate, at, Knowledge.Actual, at, new SlotRule.Free()), flux)
-                        with { ChargeCapKwh = chargeCap, RunFromBattery = first.RunFromBattery, KeepForHouseKwh = KeepForHouse ? first.KeepForHouseKwh : 0, CeilingKwh = b.MaxKwh > 0 ? b.MaxKwh : null };
+                        with { ChargeCapKwh = chargeCap, RunFromBattery = first.RunFromBattery, KeepForHouseKwh = KeepForHouse ? first.KeepForHouseKwh : 0 };
                     AutoAction carriedOut = variant.HoldTakesSun && last == AutoAction.Hold && actual.SolarKwh > actual.LoadKwh ? AutoAction.SelfUse : last;
                     (AutoAction action, double socEnd, double import, double export, double clipped, double pence) =
                         AutoPlanner.Execute(actual, b, soc, carriedOut);

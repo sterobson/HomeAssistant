@@ -729,9 +729,12 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
   - **The plan's line stays between the target and the level** (owner, the same day: the line, "which includes solar and estimated usage", "should not go
     above the 97%" and "should not go below 20%"; "but if we use more power than planned near the end of the day, we won't import specifically to
     avoid going below 20%", only below 15%).
-    - *Over it:* sun beyond the level is sold, not stored (`WithCeiling`, `AutoSlot.CeilingKwh`): the plan holds there, which the inverter does as
-      Stopped, so house load spikes are met from the grid meanwhile. Laid over the final plan only, or no room would be left for the sun. Not
-      within 24 hours before a VPP export event, nor in a Happy Hour, a Power Up or a slot a rule fixes. A charge already over it is not sold down.
+    - *Over it:* the level is met by charging less from the grid, **never by selling sun** (owner, 2026-12-18: "The whole point is so solar doesn't make us
+      export when we have the low export rate"). Sun beyond the level, more than forecast or more than the caps could make room for, is stored up to
+      full. A first version (17 Dec, deployed to the second house) held the battery at the level and sold the rest of the sun at 10.6p; it was removed
+      the next morning. Tests: `ThePlansLine_LeavesRoomForTheSun_...` and `CarriedOut_...` fail a day that charged from the grid past what the morning needed and
+      still went over the level, or that sold sun at the low rate with room left. On a very sunny day a small charge that keeps the morning over the
+      target is allowed, since the sun alone fills the battery past the level.
     - *Under it:* the Never below to target band is open only until the next cheap rate (`BandClosed`, `NextCheapSlot`); after that the plan has to
       charge enough there instead. On one price it stays open. A battery under the target at the cheap rate is charged back to it and held
       (`FillToTarget`), the aim's caps leave what the house uses before the sun is over it, and the last cheap half hour charges to exactly what is
@@ -757,7 +760,8 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
     | | after | £569.68 | 182 | 3232 kWh | 908 kWh | 0.0 kWh |
 
     So the rules cost about 29p a day on Flux at 97%, and **a level under 100% is expensive on
-    Intelligent Go** (£78 over the nine months). At 97% no day goes over the level (before: at least 225 of 274 did). 111 of 273 nights still go under
+    Intelligent Go** (£78 over the nine months). **These "after" figures are from the version that sold sun at the level**, so they are not this
+    version's; at 97% no day then went over the level (before: at least 225 of 274 did). 111 of 273 nights still go under
     19%: at 05:00 seven of those were planned to (two November days that need more than a full battery, five by under 0.4 kWh, not
     explained), and of the other 104, 100 used more or had less sun than forecast. Not replayed: the second house's own data, January, February, December, the car, VPP events.
   - Tests: `HouseReserveTests`. Changed pins: `AimNoHigherTests` (a full battery is no longer held all night before a sunny day),
