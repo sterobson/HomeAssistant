@@ -751,17 +751,19 @@ Background and sources are in [AXLE-VPP-RESEARCH.md](AXLE-VPP-RESEARCH.md).
     | Run | | Income | Cycles | Imported | Imported 19:00-02:00 | Charged above cheapest |
     |---|---|---|---|---|---|---|
     | Flux, 97% | before | £904.91 | 245 | 2216 kWh | 635 kWh | 119.8 kWh |
-    | | after | £826.52 | 218 | 1295 kWh | 134 kWh | 0.1 kWh |
+    | | after | £842.46 | 225 | 1299 kWh | 134 kWh | 0.1 kWh |
     | Flux, 100% | before | £911.47 | 252 | 2303 kWh | 635 kWh | 101.5 kWh |
     | | after | £845.46 | 234 | 1516 kWh | 134 kWh | 115.4 kWh |
     | Intelligent Go, 100% | before | £647.90 | 260 | 5381 kWh | 3640 kWh | 0.0 kWh |
     | | after | £647.54 | 260 | 5383 kWh | 3718 kWh | 0.0 kWh |
     | Intelligent Go, 97% | before | £598.67 | 201 | 3994 kWh | 2314 kWh | 0.0 kWh |
-    | | after | £569.68 | 182 | 3232 kWh | 908 kWh | 0.0 kWh |
+    | | after | £571.71 | 183 | 3204 kWh | 900 kWh | 0.0 kWh |
 
-    So the rules cost about 29p a day on Flux at 97%, and **a level under 100% is expensive on
-    Intelligent Go** (£78 over the nine months). **These "after" figures are from the version that sold sun at the level**, so they are not this
-    version's; at 97% no day then went over the level (before: at least 225 of 274 did). 111 of 273 nights still go under
+    So the rules cost about 23p a day on Flux at 97% and 24p at 100%, nearly all of it the evening rule; the 97% level itself costs £3 over
+    the nine months against 100% (replayed 2026-12-18, after the sun-selling was removed; that version made £826.52 at 97%). **A level under 100%
+    is expensive on Intelligent Go** (£76 over the nine months). At 97%, 211 days still went over the level, 99 of them with no grid charge at all
+    (the sun alone); the replay plans on forecasts and carries out what really happened, so more sun than forecast puts a day over, as intended.
+    Measured on the sun-selling version: 111 of 273 nights still go under
     19%: at 05:00 seven of those were planned to (two November days that need more than a full battery, five by under 0.4 kWh, not
     explained), and of the other 104, 100 used more or had less sun than forecast. Not replayed: the second house's own data, January, February, December, the car, VPP events.
   - Tests: `HouseReserveTests`. Changed pins: `AimNoHigherTests` (a full battery is no longer held all night before a sunny day),
